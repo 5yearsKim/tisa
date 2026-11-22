@@ -49,6 +49,28 @@ ExecutionResult Execute(const ValidatedProgram& program,
                         const std::string& instruction,
                         const std::vector<Integer>& operands, State& state);
 
+struct EncodedCommand {
+  std::uint8_t funct;
+  std::uint64_t rs1;
+  std::uint64_t rs2;
+
+  // The opcode and source register numbers are supplied by the target.
+  std::uint32_t InstructionWord(unsigned opcode, unsigned rs1_register,
+                                unsigned rs2_register) const;
+};
+
+struct DecodedCommand {
+  std::string instruction;
+  std::vector<Integer> operands;
+};
+
+// These check the encoding and operand types. Execute checks preconditions.
+// Invalid encodings and operand values throw std::invalid_argument.
+EncodedCommand Encode(const ValidatedProgram& program,
+                      const std::string& instruction,
+                      const std::vector<Integer>& operands);
+DecodedCommand Decode(const ValidatedProgram& program, EncodedCommand command);
+
 }  // namespace tisa
 
 #endif  // TISA_SEMANTICS_H_

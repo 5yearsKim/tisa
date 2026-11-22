@@ -177,6 +177,64 @@ void TestValidation() {
   Reject("state { buf: i8[6] } @", "line 1:");
 
   Reject(R"(
+    state { bank: i32 }
+    instruction bad(a: u32) {
+      requires a < 2
+      reads none
+      writes bank
+      ensures bank' = scalar(a)
+      encoding {
+        format rocc_rs1_rs2
+        funct = 1
+        rs1 = a
+        rs2 = 0
+        rs2[31:32] = 1
+      }
+    }
+  )",
+         "overlapping encoding fields");
+
+  Reject(R"(
+    state { bank: i32 }
+    instruction bad(a: u32) {
+      requires a <= 2
+      reads none
+      writes bank
+      ensures bank' = scalar(a)
+      encoding {
+        format rocc_rs1_rs2
+        funct = 1
+        rs1 = 0
+        rs2[0:1] = a
+        rs2[1:64] = 0
+      }
+    }
+  )",
+         "can exceed its encoding field");
+
+  Reject(R"(
+    state { tiles: Tile<i8, 2, 2>[2] }
+    instruction bad() {
+      requires 0 < 1
+      reads tiles[0]
+      writes tiles[1]
+      ensures tiles'[1] = tiles[1 : 3, 0 : 2]
+    }
+  )",
+         "outside declared reads");
+
+  Reject(R"(
+    state { tiles: Tile<i8, 2, 2>[2] }
+    instruction bad() {
+      requires 0 < 1
+      reads tiles[0]
+      writes tiles[1 : 3, 0 : 1]
+      ensures tiles'[1 : 3, 0 : 1] = tiles[0 : 1, 0 : 2]
+    }
+  )",
+         "rectangle shape mismatch");
+
+  Reject(R"(
     state { ptr: i32 acc: Tile<i32, 1, 1>[2] }
     instruction bad() {
       requires 0 <= ptr && ptr < 2

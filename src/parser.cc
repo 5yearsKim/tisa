@@ -63,21 +63,36 @@ auto ParseFile(const std::filesystem::path& path, ParseSource parse_source) {
   }
 }
 
-Integer Decimal(std::string_view digits) {
+Integer ParseLiteral(std::string_view digits) {
+  unsigned base = 10;
+  if (digits.size() >= 2 && (digits[1] == 'x' || digits[1] == 'X')) {
+    digits.remove_prefix(2);
+    base = 16;
+  }
   Integer value = 0;
   for (char digit : digits) {
-    value *= 10;
-    value += digit - '0';
+    value *= base;
+    if (digit >= 'a' && digit <= 'f') {
+      value += digit - 'a' + 10;
+    } else if (digit >= 'A' && digit <= 'F') {
+      value += digit - 'A' + 10;
+    } else {
+      value += digit - '0';
+    }
   }
   return value;
 }
 
-std::size_t Dimension(antlr4::tree::TerminalNode* token) {
-  const Integer value = Decimal(token->getText());
+std::size_t Size(std::string_view text) {
+  const Integer value = ParseLiteral(text);
   if (value > std::numeric_limits<std::size_t>::max()) {
-    throw std::invalid_argument("state dimension is too large");
+    throw std::invalid_argument("integer is too large");
   }
   return value.convert_to<std::size_t>();
+}
+
+std::size_t Dimension(antlr4::tree::TerminalNode* token) {
+  return Size(token->getText());
 }
 
 Bank Translate(TisaParser::BankContext* bank) {
@@ -102,26 +117,68 @@ std::vector<Bank> Translate(TisaParser::StateBlockContext* state) {
   return banks;
 }
 
-IndexExpr Translate(TisaParser::IndexExprContext* context) {
-  IndexExpr terms;
-  for (auto* term : context->indexTerm()) {
-    if (term->ID()) {
-      terms.emplace_back(term->ID()->getText());
-    } else {
-      terms.emplace_back(Decimal(term->UINT()->getText()));
-    }
+IndexExpr Translate(TisaParser::IndexExprContext* context);
+
+IndexExpr Translate(TisaParser::IndexAtomContext* atom) {
+  if (atom->ID()) {
+    return {atom->ID()->getText()};
   }
-  return terms;
+  if (atom->UINT()) {
+    return {ParseLiteral(atom->UINT()->getText())};
+  }
+  const auto args = atom->indexExpr();
+  if (args.size() == 1) {
+    return Translate(args.front());
+  }
+  IndexArithmetic operation{IndexArithmetic::Kind::kSelectEqual, {}};
+  for (auto* arg : args) {
+    operation.args.push_back(Translate(arg));
+  }
+  return {std::move(operation)};
+}
+
+IndexExpr Translate(TisaParser::IndexFactorContext* factor) {
+  auto lhs = Translate(factor->indexAtom());
+  if (!factor->op) {
+    return lhs;
+  }
+  const auto kind = factor->op->getText() == "/"
+                        ? IndexArithmetic::Kind::kDivide
+                        : IndexArithmetic::Kind::kRemainder;
+  IndexArithmetic operation{kind, {}};
+  operation.args.push_back(std::move(lhs));
+  operation.args.push_back({ParseLiteral(factor->divisor->getText())});
+  return {std::move(operation)};
+}
+
+IndexExpr Translate(TisaParser::IndexExprContext* context) {
+  const auto factors = context->indexFactor();
+  auto lhs = Translate(factors.front());
+  for (std::size_t i = 0; i < context->ops.size(); ++i) {
+    const auto kind = context->ops[i]->getText() == "+"
+                          ? IndexArithmetic::Kind::kAdd
+                          : IndexArithmetic::Kind::kSubtract;
+    IndexArithmetic operation{kind, {}};
+    operation.args.push_back(std::move(lhs));
+    operation.args.push_back(Translate(factors[i + 1]));
+    lhs = IndexExpr{std::move(operation)};
+  }
+  return lhs;
 }
 
 Location Translate(antlr4::tree::TerminalNode* bank,
-                   const std::vector<TisaParser::IndexExprContext*>& indices) {
+                   TisaParser::SelectionContext* selection) {
   Location location{bank->getText(), {}, std::nullopt};
-  if (!indices.empty()) {
-    location.start = Translate(indices[0]);
+  if (!selection) {
+    return location;
   }
-  if (indices.size() == 2) {
+  const auto indices = selection->indexExpr();
+  location.start = Translate(indices[0]);
+  if (indices.size() >= 2) {
     location.end = Translate(indices[1]);
+  }
+  if (indices.size() == 4) {
+    location.columns = IndexRange{Translate(indices[2]), Translate(indices[3])};
   }
   return location;
 }
@@ -130,7 +187,7 @@ std::vector<Location> Translate(TisaParser::LocationsContext* context) {
   std::vector<Location> locations;
   if (context) {
     for (auto* location : context->location()) {
-      locations.push_back(Translate(location->ID(), location->indexExpr()));
+      locations.push_back(Translate(location->ID(), location->selection()));
     }
   }
   return locations;
@@ -140,7 +197,7 @@ Expression Translate(TisaParser::ExpressionContext* context);
 
 Expression Translate(TisaParser::PrimaryContext* primary) {
   if (auto* location = primary->location()) {
-    return {Translate(location->ID(), location->indexExpr()), std::nullopt};
+    return {Translate(location->ID(), location->selection()), std::nullopt};
   }
   if (auto* scalar = primary->indexExpr()) {
     return {Translate(scalar), std::nullopt};
@@ -151,7 +208,7 @@ Expression Translate(TisaParser::PrimaryContext* primary) {
     for (auto* row : literal->row()) {
       auto& values = tile.rows.emplace_back();
       for (auto* number : row->integer()) {
-        Integer value = Decimal(number->UINT()->getText());
+        Integer value = ParseLiteral(number->UINT()->getText());
         if (number->getStart()->getText() == "-") {
           value = -value;
         }
@@ -167,6 +224,12 @@ Expression Translate(TisaParser::PrimaryContext* primary) {
     kind = Operation::Kind::kMatmul;
   } else if (name == "scale_int") {
     kind = Operation::Kind::kScale;
+  } else if (name == "pad_tile") {
+    kind = Operation::Kind::kPad;
+  } else if (name == "crop_tile") {
+    kind = Operation::Kind::kCrop;
+  } else if (name == "transpose_if") {
+    kind = Operation::Kind::kTransposeIf;
   }
   Operation operation{kind, {}};
   for (auto* arg : primary->expression()) {
@@ -188,27 +251,96 @@ Expression Translate(TisaParser::ExpressionContext* context) {
   return {std::move(addition), std::nullopt};
 }
 
+Comparison Translate(TisaParser::ComparisonContext* comparison) {
+  const auto text = comparison->op->getText();
+  const auto op = text == "<"    ? Comparison::Op::kLess
+                  : text == "<=" ? Comparison::Op::kLessEqual
+                                 : Comparison::Op::kEqual;
+  return {Translate(comparison->indexExpr(0)),
+          Translate(comparison->indexExpr(1)), op};
+}
+
+std::vector<Comparison> Translate(
+    TisaParser::RequirementsContext* requirements) {
+  std::vector<Comparison> conditions;
+  if (requirements) {
+    for (auto* comparison : requirements->comparison()) {
+      conditions.push_back(Translate(comparison));
+    }
+  }
+  return conditions;
+}
+
+Effects Translate(TisaParser::EffectsContext* context) {
+  Effects effects;
+  effects.reads = Translate(context->readList);
+  effects.writes = Translate(context->writeList);
+  for (auto* equation : context->equation()) {
+    effects.equations.push_back(
+        {Translate(equation->ID(), equation->selection()),
+         Translate(equation->expression())});
+  }
+  return effects;
+}
+
+Effects Translate(TisaParser::BranchContext* context) {
+  auto effects = Translate(context->effects());
+  effects.preconditions = Translate(context->requirements());
+  for (auto* binding : context->binding()) {
+    effects.locals.push_back(
+        {binding->ID()->getText(), Translate(binding->indexExpr())});
+  }
+  return effects;
+}
+
+Encoding Translate(TisaParser::EncodingBlockContext* context) {
+  const auto format = context->ID()->getText();
+  if (format != "rocc_rs1_rs2") {
+    throw std::invalid_argument("unknown encoding format '" + format + "'");
+  }
+  Encoding encoding{Dimension(context->UINT()), {}};
+  for (auto* field : context->encodingField()) {
+    const auto name = field->reg->getText();
+    if (name != "rs1" && name != "rs2") {
+      throw std::invalid_argument("unknown encoding register '" + name + "'");
+    }
+    EncodingField output{name == "rs1" ? EncodingField::Register::kRs1
+                                       : EncodingField::Register::kRs2,
+                         field->begin ? Size(field->begin->getText()) : 0,
+                         field->end ? Size(field->end->getText()) : 64,
+                         Integer(0)};
+    if (field->param) {
+      output.value = field->param->getText();
+    } else {
+      output.value = ParseLiteral(field->value->getText());
+    }
+    encoding.fields.push_back(std::move(output));
+  }
+  return encoding;
+}
+
 Instruction Translate(TisaParser::InstructionContext* context) {
   Instruction instruction;
   instruction.name = context->ID()->getText();
   for (auto* operand : context->operand()) {
-    instruction.operands.push_back({operand->ID()->getText()});
+    const auto type = operand->width->getText();
+    const unsigned width = type == "u16" ? 16 : type == "u32" ? 32 : 64;
+    instruction.operands.push_back({operand->ID()->getText(), width});
   }
-  for (auto* comparison : context->comparison()) {
-    const auto text = comparison->op->getText();
-    const auto op = text == "<"    ? Comparison::Op::kLess
-                    : text == "<=" ? Comparison::Op::kLessEqual
-                                   : Comparison::Op::kEqual;
-    instruction.preconditions.push_back({Translate(comparison->indexExpr(0)),
-                                         Translate(comparison->indexExpr(1)),
-                                         op});
+  for (auto* binding : context->binding()) {
+    instruction.locals.push_back(
+        {binding->ID()->getText(), Translate(binding->indexExpr())});
   }
-  instruction.reads = Translate(context->readList);
-  instruction.writes = Translate(context->writeList);
-  for (auto* equation : context->equation()) {
-    instruction.equations.push_back(
-        {Translate(equation->ID(), equation->indexExpr()),
-         Translate(equation->expression())});
+  instruction.preconditions = Translate(context->requirements());
+  if (context->comparison()) {
+    instruction.body = Conditional{Translate(context->comparison()),
+                                   Translate(context->branch(0)),
+                                   Translate(context->branch(1))};
+  } else {
+    instruction.body = Translate(context->effects());
+  }
+  if (auto* encoding = context->encodingBlock()) {
+    instruction.encoding = Translate(encoding);
   }
   return instruction;
 }

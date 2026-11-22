@@ -16,10 +16,16 @@ namespace {
 template <typename T>
 T ParseNumber(std::string_view text) {
   T value = 0;
+  const auto input = text;
+  int base = 10;
+  if (text.substr(0, 2) == "0x" || text.substr(0, 2) == "0X") {
+    text.remove_prefix(2);
+    base = 16;
+  }
   const auto result =
-      std::from_chars(text.data(), text.data() + text.size(), value);
+      std::from_chars(text.data(), text.data() + text.size(), value, base);
   if (result.ec != std::errc{} || result.ptr != text.data() + text.size()) {
-    throw std::invalid_argument("invalid integer '" + std::string(text) + "'");
+    throw std::invalid_argument("invalid integer '" + std::string(input) + "'");
   }
   return value;
 }
@@ -57,7 +63,7 @@ int Run(int argc, char** argv) {
   std::vector<tisa::Integer> operands;
   int arg = 3;
   for (; arg < argc && std::string_view(argv[arg]) != "--"; ++arg) {
-    operands.emplace_back(ParseNumber<std::uint32_t>(argv[arg]));
+    operands.emplace_back(ParseNumber<std::uint64_t>(argv[arg]));
   }
   if (arg == argc) {
     throw std::invalid_argument("expected '--' before initial state");
