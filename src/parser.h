@@ -1,14 +1,19 @@
 #ifndef TISA_PARSER_H_
 #define TISA_PARSER_H_
 
+#include <filesystem>
 #include <string_view>
 
 #include "ast.h"
 
 namespace tisa {
 
-// Throws std::invalid_argument for malformed source.
+// Parses a self-contained program. Throws std::invalid_argument on bad source.
 Program Parse(std::string_view source);
+
+// Loads a program and resolves its state import relative to the program file.
+// Throws std::invalid_argument on an invalid source or unreadable file.
+Program LoadProgram(const std::filesystem::path& path);
 
 }  // namespace tisa
 

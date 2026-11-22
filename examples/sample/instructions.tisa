@@ -1,0 +1,22 @@
+import state from "state.tisa"
+
+instruction zero(c: u32) {
+  requires c < 2
+  reads none
+  writes acc[c]
+  ensures acc'[c] = [[0, 0], [0, 0]]
+}
+
+instruction mma(c: u32, a: u32, b: u32) {
+  requires c < 2 && a < 2 && b < 2
+  reads spad[a], spad[b], acc[c]
+  writes acc[c]
+  ensures acc'[c] = wrap_i32(acc[c] + matmul_int(spad[a], spad[b]))
+}
+
+instruction slice_copy(dst: u32, src: u32, len: u32) {
+  requires src + len <= 6 && dst + len <= 6
+  reads buf[src : src + len]
+  writes buf[dst : dst + len]
+  ensures buf'[dst : dst + len] = buf[src : src + len]
+}
