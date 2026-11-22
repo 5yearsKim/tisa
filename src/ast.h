@@ -42,13 +42,28 @@ struct Bank {
   }
 };
 
-using IndexTerm = std::variant<Integer, std::string>;
-using IndexExpr = std::vector<IndexTerm>;
+struct IndexExpr;
+struct IndexArithmetic {
+  enum class Kind { kAdd, kSubtract, kDivide, kRemainder, kSelectEqual } kind;
+  std::vector<IndexExpr> args;
+};
+
+struct IndexExpr {
+  std::variant<std::monostate, Integer, std::string, IndexArithmetic> node;
+  bool empty() const { return std::holds_alternative<std::monostate>(node); }
+};
+
+struct IndexRange {
+  IndexExpr begin;
+  IndexExpr end;
+};
 
 struct Location {
   std::string bank;
   IndexExpr start;  // Empty for an unindexed scalar register.
   std::optional<IndexExpr> end;
+  // With columns present, start and end select physical rows of a tile bank.
+  std::optional<IndexRange> columns = std::nullopt;
 };
 
 struct Comparison {
@@ -63,7 +78,15 @@ struct TileLiteral {
 
 struct Expression;
 struct Operation {
-  enum class Kind { kAdd, kMatmul, kScale, kWrapI32 } kind;
+  enum class Kind {
+    kAdd,
+    kMatmul,
+    kScale,
+    kWrapI32,
+    kPad,
+    kCrop,
+    kTransposeIf
+  } kind;
   std::vector<Expression> args;
 };
 
@@ -79,16 +102,48 @@ struct Equation {
 };
 
 struct Operand {
-  std::string name;  // All operands in this version have type u32.
+  std::string name;
+  unsigned width = 32;
+};
+
+struct Binding {
+  std::string name;
+  IndexExpr value;
+};
+
+struct Effects {
+  std::vector<Binding> locals;
+  std::vector<Comparison> preconditions;
+  std::vector<Location> reads;
+  std::vector<Location> writes;
+  std::vector<Equation> equations;
+};
+
+struct Conditional {
+  Comparison condition;
+  Effects on_true;
+  Effects on_false;
+};
+
+struct EncodingField {
+  enum class Register { kRs1, kRs2 } reg;
+  std::size_t begin;
+  std::size_t end;
+  std::variant<Integer, std::string> value;
+};
+
+struct Encoding {
+  std::size_t funct;
+  std::vector<EncodingField> fields;
 };
 
 struct Instruction {
   std::string name;
   std::vector<Operand> operands;
+  std::vector<Binding> locals;
   std::vector<Comparison> preconditions;
-  std::vector<Location> reads;
-  std::vector<Location> writes;
-  std::vector<Equation> equations;
+  std::variant<Effects, Conditional> body;
+  std::optional<Encoding> encoding;
 };
 
 struct Program {

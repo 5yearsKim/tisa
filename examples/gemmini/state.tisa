@@ -3,9 +3,20 @@ state {
   dram_i32: Tile<i32, 2, 2>[4]
   spad:     Tile<i8, 2, 2>[8]
   acc:      Tile<i32, 2, 2>[4]
-  preload_b: i32
+  load_stride: i32
+  store_stride: i32
+  weight_stationary: i8
+  transpose_a: i8
+  transpose_b: i8
+  preload_row: i32
+  preload_rows: i32
+  preload_cols: i32
+  output_rows: i32
+  output_cols: i32
   output_c:  i32
   accumulate: i32
   weights: Tile<i8, 2, 2>[1]
   weights_ready: i8
+  os_sums: Tile<i32, 2, 2>[1]
+  os_ready: i8
 }

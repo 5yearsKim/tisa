@@ -1,54 +1,65 @@
-# Gemmini weight-stationary subset
+# Gemmini integer profile
 
 [instructions.tisa](instructions.tisa) imports [state.tisa](state.tisa) and models
-a signed integer, weight-stationary Gemmini profile with 2×2 full tiles. It uses
-aligned tile indices. For a local row address in this profile, divide the
-unflagged row address by two after checking alignment. The model uses small,
-separate host memory regions for contiguous i8 and i32 tiles. The scratchpad
-and accumulator have independent local tile indices. [Gemmini memory addressing](https://github.com/ucb-bar/gemmini#memory-addressing-scheme)
+2×2 signed-integer Gemmini tiles. Data movement and compute use zero-based local
+row addresses and explicit row and column counts. The two host regions model
+separate i8 and i32 memory ranges. [Gemmini memory addressing](https://github.com/ucb-bar/gemmini#memory-addressing-scheme)
 
-| tisa instruction | Gemmini command and supported case |
-| --- | --- |
-| `mvin(src, dst)` | Transfer an i8 tile from host memory to the scratchpad. |
-| `mvin_acc(src, dst)` | Transfer an i32 tile from host memory and overwrite the accumulator. |
-| `mvout(src, dst)` | Transfer a full-width i32 accumulator tile to host memory. |
-| `mvout_spad(src, dst)` | Transfer an i8 scratchpad tile to host memory. |
-| `matmul_preload(b, c, add_to_acc)` | Save the scratchpad address of B, accumulator destination C, and destination accumulate flag. |
-| `matmul_compute_preloaded(a, d, use_bias)` | Read B from its saved address, retain those weights, and compute A × B + D. |
-| `matmul_compute_accumulated(a, d, use_bias)` | Compute using the retained weights and the current saved destination. |
+| Instruction | RoCC function | Supported behavior |
+| --- | --- | --- |
+| `config_mvin(host_stride)` | 0, selector 1 | Set the load byte stride for the primary `mvin` channel. |
+| `config_mvout(host_stride)` | 0, selector 2 | Set the store byte stride independently of the load stride. |
+| `config_ex(dataflow, a_transpose, b_transpose)` | 0, selector 0 | Select output-stationary (0) or weight-stationary (1), with the documented transpose combinations, unit local strides, and identity scaling. |
+| `mvin(host_addr, local_row, rows, cols, dst_bank)` | 2 | Load i8 into scratchpad bank 0 or overwrite i32 accumulator bank 1. |
+| `mvout(host_addr, local_row, rows, cols, src_bank, full_width)` | 3 | Store i8 from scratchpad bank 0 or full-width i32 from accumulator bank 1. |
+| `matmul_preload(bd_addr, bd_cols, bd_rows, c_addr, c_cols, c_rows)` | 6 | Save the preload and result addresses and shapes. The preload provides B in weight-stationary mode or D in output-stationary mode. |
+| `matmul_compute_preloaded(a_row, a_cols, a_rows, bd_addr, bd_cols, bd_rows)` | 4 | Load the saved preload and compute A × B + D. |
+| `matmul_compute_accumulated(a_row, a_cols, a_rows, bd_addr, bd_cols, bd_rows)` | 5 | Reuse retained B in weight-stationary mode or add to the retained sums in output-stationary mode. |
 
-`use_bias=0` represents the zero-D address and takes a valid placeholder tile
-index for `d`. `use_bias=1` reads D from scratchpad. An `add_to_acc` value of one
-adds the result to the old C tile. Zero overwrites C. The model wraps the
-accumulator result to signed i32. These are decoded operands. Register packing,
-scale, activation, and stride configuration are outside this profile.
-[Gemmini command reference](https://github.com/ucb-bar/gemmini#isa) ·
+The i8 host region starts at `0x1000` with two bytes per physical row. The i32
+region starts at `0x2000` with eight bytes per physical row. Configure the load
+and store byte strides independently. For two-row transfers the stride must
+be a multiple of the selected region's row width. A zero load stride repeats
+the source row. Two-row stores require distinct destination rows. For example,
+with a load stride of four bytes, `mvin(0x1000, 3, 2, 1, 0)` copies column zero
+of host rows 0 and 2 into scratchpad rows 3 and 4.
+[Gemmini data movement and configuration](https://github.com/ucb-bar/gemmini#data-movement)
+
+Preload and compute take packed 32-bit local addresses as logical operands.
+Use `0xffffffff` for a zero B or D or to suppress C writeback. For an accumulator
+C, set bit 31 and set bit 30 to accumulate into the old C. Compute zero-pads
+partial input rectangles, crops to the configured result shape, and wraps
+signed 32-bit sums. Weight-stationary commands retain B, and output-stationary
+commands retain the running sums, including when C writeback is suppressed.
+[Gemmini matmul sequences](https://github.com/ucb-bar/gemmini#core-matmul-sequences) ·
 [Spike functional model](https://github.com/ucb-bar/libgemmini/blob/master/gemmini.cc)
 
-Use `preload_b=-1`, `output_c=-1`, `accumulate=0`, and `weights_ready=0` to
-represent an initial state with no programmed destination or retained weights.
-Supply the memory contents and the initial weights bank as usual. The tests
-execute a sequence with shared state and verify that preload saves addresses,
-compute reads the current B, accumulated compute reuses the retained B, and
-move-out returns the result. Run the sequence checks from the repository root.
+Each instruction above has a nested `encoding` block. The C++ encoder packs
+the operand fields, and the decoder uses the RoCC function and fixed fields
+to recover the instruction and operands. For function 0, the fixed low bits
+of `rs1` distinguish the three configuration commands. `InstructionWord`
+generates the 32-bit RoCC word from the target's custom opcode and source
+register numbers. [Gemmini software encoding macros](https://github.com/ucb-bar/gemmini-rocc-tests/blob/dev/include/gemmini.h) ·
+[RoCC format](https://github.com/ucb-bar/hwacha-template/blob/master/tests/rocc.h)
+
+Use `preload_row=-1`, `output_c=-1`, and zero for the other control registers
+to start with an empty preload and no retained data. Set the load and store
+strides and dataflow with the configuration commands. The tests encode,
+decode, and execute a load, preload, compute, and store sequence. They also
+check non-contiguous host strides, partial tiles, and retained sums.
 
 ```sh
 bazel test //:gemmini_test
 ```
 
-## Remaining ISA work
+## Remaining profile limits
 
-- Partial tiles, unaligned row windows, and configurable strides need 2D
-  regions with padding and partial writes. A single byte-addressed host memory
-  model would also let i8 and i32 views share bytes.
-- Configuration commands and output-stationary mode need additional register
-  state and conditional equations. Scaled accumulator readback needs exact
-  rounding, narrowing, and activation semantics for the selected hardware
-  configuration.
-- Loop matmul, convolution, and pooling need repeated or reduce-style updates.
-  TLB flush and command overlap need a model of translation and command
-  completion. [Gemmini configuration](https://github.com/ucb-bar/gemmini#configuration) ·
-  [Gemmini loop instructions](https://github.com/ucb-bar/gemmini#loop-instructions)
-
-The tests run the tisa model. A command-encoding adapter and comparison against
-Gemmini-enabled Spike or RTL are future verification work.
+- Data movement uses the modeled host regions and transfers up to 2×2. Load
+  scaling, alternate load channels, and zero-fill from host address zero
+  remain open. Accumulator loads use overwrite, and accumulator stores use
+  full-width readback.
+- Execution uses unit local strides and accumulator destinations or
+  suppressed writeback. Scaling, activation, scratchpad result conversion,
+  pooling, and the loop commands remain outside this profile.
+- Encodings and results are tested in tisa. Comparison against a matching
+  Gemmini-enabled Spike or RTL configuration is still pending.
