@@ -35,6 +35,7 @@ struct Bank {
   ValueType type;
   // Number of tiles in a tile bank, or elements in a flat buffer.
   std::size_t size;
+  bool is_register = false;
 
   std::size_t ElementsPerSlot() const {
     return type.tile ? type.tile->rows * type.tile->cols : 1;
@@ -46,14 +47,14 @@ using IndexExpr = std::vector<IndexTerm>;
 
 struct Location {
   std::string bank;
-  IndexExpr start;
+  IndexExpr start;  // Empty for an unindexed scalar register.
   std::optional<IndexExpr> end;
 };
 
 struct Comparison {
   IndexExpr lhs;
   IndexExpr rhs;
-  enum class Op { kLess, kLessEqual } op;
+  enum class Op { kLess, kLessEqual, kEqual } op;
 };
 
 struct TileLiteral {
@@ -62,12 +63,12 @@ struct TileLiteral {
 
 struct Expression;
 struct Operation {
-  enum class Kind { kAdd, kMatmul, kWrapI32 } kind;
+  enum class Kind { kAdd, kMatmul, kScale, kWrapI32 } kind;
   std::vector<Expression> args;
 };
 
 struct Expression {
-  std::variant<Location, TileLiteral, Operation> node;
+  std::variant<Location, TileLiteral, IndexExpr, Operation> node;
   // Filled by validation. A slice's length is derived from its location.
   std::optional<ValueType> type;
 };

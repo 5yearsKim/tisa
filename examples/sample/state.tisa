@@ -1,0 +1,5 @@
+state {
+  spad: Tile<i8, 2, 2>[2]
+  acc:  Tile<i32, 2, 2>[2]
+  buf:  i8[6]
+}

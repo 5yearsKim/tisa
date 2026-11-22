@@ -1,0 +1,11 @@
+state {
+  dram_i8:  Tile<i8, 2, 2>[8]
+  dram_i32: Tile<i32, 2, 2>[4]
+  spad:     Tile<i8, 2, 2>[8]
+  acc:      Tile<i32, 2, 2>[4]
+  preload_b: i32
+  output_c:  i32
+  accumulate: i32
+  weights: Tile<i8, 2, 2>[1]
+  weights_ready: i8
+}

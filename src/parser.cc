@@ -1,5 +1,7 @@
 #include "parser.h"
 
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -20,6 +22,46 @@ class SyntaxErrors : public antlr4::BaseErrorListener {
                                 std::to_string(column + 1) + ": " + message);
   }
 };
+
+class ParseSession {
+ public:
+  explicit ParseSession(std::string_view source)
+      : input_(std::string(source)),
+        lexer_(&input_),
+        tokens_(&lexer_),
+        parser_(&tokens_) {
+    lexer_.removeErrorListeners();
+    lexer_.addErrorListener(&errors_);
+    parser_.removeErrorListeners();
+    parser_.addErrorListener(&errors_);
+  }
+
+  TisaParser& parser() { return parser_; }
+
+ private:
+  SyntaxErrors errors_;
+  antlr4::ANTLRInputStream input_;
+  TisaLexer lexer_;
+  antlr4::CommonTokenStream tokens_;
+  TisaParser parser_;
+};
+
+template <typename ParseSource>
+auto ParseFile(const std::filesystem::path& path, ParseSource parse_source) {
+  std::ifstream file(path);
+  if (!file) {
+    throw std::invalid_argument("cannot open '" + path.string() + "'");
+  }
+  try {
+    const std::string source((std::istreambuf_iterator<char>(file)),
+                             std::istreambuf_iterator<char>());
+    return parse_source(source);
+  } catch (const std::ios_base::failure&) {
+    throw std::invalid_argument("cannot read '" + path.string() + "'");
+  } catch (const std::invalid_argument& error) {
+    throw std::invalid_argument(path.string() + ": " + error.what());
+  }
+}
 
 Integer Decimal(std::string_view digits) {
   Integer value = 0;
@@ -43,10 +85,21 @@ Bank Translate(TisaParser::BankContext* bank) {
       bank->element()->getText() == "i8" ? IntegerKind::kI8 : IntegerKind::kI32,
       std::nullopt};
   const auto dimensions = bank->UINT();
+  if (dimensions.empty()) {
+    return {bank->ID()->getText(), type, 1, true};
+  }
   if (dimensions.size() == 3) {
     type.tile = TileShape{Dimension(dimensions[0]), Dimension(dimensions[1])};
   }
   return {bank->ID()->getText(), type, Dimension(dimensions.back())};
+}
+
+std::vector<Bank> Translate(TisaParser::StateBlockContext* state) {
+  std::vector<Bank> banks;
+  for (auto* bank : state->bank()) {
+    banks.push_back(Translate(bank));
+  }
+  return banks;
 }
 
 IndexExpr Translate(TisaParser::IndexExprContext* context) {
@@ -63,7 +116,10 @@ IndexExpr Translate(TisaParser::IndexExprContext* context) {
 
 Location Translate(antlr4::tree::TerminalNode* bank,
                    const std::vector<TisaParser::IndexExprContext*>& indices) {
-  Location location{bank->getText(), Translate(indices[0]), std::nullopt};
+  Location location{bank->getText(), {}, std::nullopt};
+  if (!indices.empty()) {
+    location.start = Translate(indices[0]);
+  }
   if (indices.size() == 2) {
     location.end = Translate(indices[1]);
   }
@@ -86,6 +142,9 @@ Expression Translate(TisaParser::PrimaryContext* primary) {
   if (auto* location = primary->location()) {
     return {Translate(location->ID(), location->indexExpr()), std::nullopt};
   }
+  if (auto* scalar = primary->indexExpr()) {
+    return {Translate(scalar), std::nullopt};
+  }
 
   if (auto* literal = primary->tileLiteral()) {
     TileLiteral tile;
@@ -102,10 +161,14 @@ Expression Translate(TisaParser::PrimaryContext* primary) {
     return {std::move(tile), std::nullopt};
   }
 
-  Operation operation{primary->op->getText() == "matmul_int"
-                          ? Operation::Kind::kMatmul
-                          : Operation::Kind::kWrapI32,
-                      {}};
+  const auto name = primary->op->getText();
+  auto kind = Operation::Kind::kWrapI32;
+  if (name == "matmul_int") {
+    kind = Operation::Kind::kMatmul;
+  } else if (name == "scale_int") {
+    kind = Operation::Kind::kScale;
+  }
+  Operation operation{kind, {}};
   for (auto* arg : primary->expression()) {
     operation.args.push_back(Translate(arg));
   }
@@ -132,9 +195,10 @@ Instruction Translate(TisaParser::InstructionContext* context) {
     instruction.operands.push_back({operand->ID()->getText()});
   }
   for (auto* comparison : context->comparison()) {
-    const auto op = comparison->op->getText() == "<"
-                        ? Comparison::Op::kLess
-                        : Comparison::Op::kLessEqual;
+    const auto text = comparison->op->getText();
+    const auto op = text == "<"    ? Comparison::Op::kLess
+                    : text == "<=" ? Comparison::Op::kLessEqual
+                                   : Comparison::Op::kEqual;
     instruction.preconditions.push_back({Translate(comparison->indexExpr(0)),
                                          Translate(comparison->indexExpr(1)),
                                          op});
@@ -149,29 +213,43 @@ Instruction Translate(TisaParser::InstructionContext* context) {
   return instruction;
 }
 
-}  // namespace
-
-Program Parse(std::string_view source) {
-  SyntaxErrors errors;
-  antlr4::ANTLRInputStream input{std::string(source)};
-  TisaLexer lexer(&input);
-  lexer.removeErrorListeners();
-  lexer.addErrorListener(&errors);
-
-  antlr4::CommonTokenStream tokens(&lexer);
-  TisaParser parser(&tokens);
-  parser.removeErrorListeners();
-  parser.addErrorListener(&errors);
-
-  auto* tree = parser.program();
+Program ParseProgram(std::string_view source,
+                     const std::filesystem::path* path) {
+  ParseSession session(source);
+  auto* tree = session.parser().program();
   Program program;
-  for (auto* bank : tree->bank()) {
-    program.banks.push_back(Translate(bank));
+  if (auto* state = tree->stateBlock()) {
+    program.banks = Translate(state);
+  } else {
+    if (!path) {
+      throw std::invalid_argument(
+          "state imports require loading a program file");
+    }
+    const auto quoted = tree->stateImport()->PATH()->getText();
+    const std::filesystem::path imported(quoted.substr(1, quoted.size() - 2));
+    if (!imported.is_relative() || imported.has_root_path()) {
+      throw std::invalid_argument("state import path must be relative");
+    }
+    program.banks = ParseFile(
+        path->parent_path() / imported, [](std::string_view state_source) {
+          ParseSession state(state_source);
+          return Translate(state.parser().stateFile()->stateBlock());
+        });
   }
   for (auto* instruction : tree->instruction()) {
     program.instructions.push_back(Translate(instruction));
   }
   return program;
+}
+
+}  // namespace
+
+Program Parse(std::string_view source) { return ParseProgram(source, nullptr); }
+
+Program LoadProgram(const std::filesystem::path& path) {
+  return ParseFile(path, [&](std::string_view source) {
+    return ParseProgram(source, &path);
+  });
 }
 
 }  // namespace tisa

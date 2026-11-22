@@ -10,13 +10,28 @@ namespace {
 
 using Bindings = std::unordered_map<std::string, Integer>;
 
-Integer EvaluateIndex(const IndexExpr& expression, const Bindings& bindings) {
+bool UsesRegister(const IndexExpr& expression, const Bindings& bindings) {
+  return std::any_of(expression.begin(), expression.end(),
+                     [&](const IndexTerm& term) {
+                       const auto* name = std::get_if<std::string>(&term);
+                       return name && bindings.find(*name) == bindings.end();
+                     });
+}
+
+Integer EvaluateIndex(const IndexExpr& expression, const Bindings& bindings,
+                      const State& state) {
   Integer sum = 0;
   for (const auto& term : expression) {
     if (const auto* value = std::get_if<Integer>(&term)) {
       sum += *value;
     } else {
-      sum += bindings.at(std::get<std::string>(term));
+      const auto& name = std::get<std::string>(term);
+      const auto operand = bindings.find(name);
+      if (operand != bindings.end()) {
+        sum += operand->second;
+      } else {
+        sum += state.at(name).front();
+      }
     }
   }
   return sum;
@@ -53,9 +68,13 @@ class Evaluation {
 
   Span Resolve(const Location& location) const {
     const auto& bank = BankOf(location);
-    const Integer begin = EvaluateIndex(location.start, bindings_);
-    const Integer end =
-        location.end ? EvaluateIndex(*location.end, bindings_) : begin + 1;
+    if (bank.is_register) {
+      return {0, 1};
+    }
+    const Integer begin = EvaluateIndex(location.start, bindings_, state_);
+    const Integer end = location.end
+                            ? EvaluateIndex(*location.end, bindings_, state_)
+                            : begin + 1;
     if (begin < 0 || begin > end || end > bank.size) {
       throw AccessFault{location.bank};
     }
@@ -77,6 +96,9 @@ class Evaluation {
       }
       return values;
     }
+    if (const auto* scalar = std::get_if<IndexExpr>(&expression.node)) {
+      return {EvaluateIndex(*scalar, bindings_, state_)};
+    }
 
     const auto& operation = std::get<Operation>(expression.node);
     auto lhs = Evaluate(operation.args.front());
@@ -93,6 +115,13 @@ class Evaluation {
         return Matmul(lhs, *operation.args[0].type->tile,
                       Evaluate(operation.args[1]),
                       *operation.args[1].type->tile);
+      case Operation::Kind::kScale: {
+        const auto factor = Evaluate(operation.args[1]).front();
+        for (auto& value : lhs) {
+          value *= factor;
+        }
+        return lhs;
+      }
       case Operation::Kind::kWrapI32: {
         const Integer modulus = Integer(1) << 32;
         const Integer sign = Integer(1) << 31;
@@ -195,18 +224,42 @@ ExecutionResult Execute(const ValidatedProgram& validated,
     }
     bindings.emplace(param.name, operands[i]);
   }
+  bool checked_state = false;
   for (const auto& condition : instruction->preconditions) {
-    const auto lhs = EvaluateIndex(condition.lhs, bindings);
-    const auto rhs = EvaluateIndex(condition.rhs, bindings);
-    const bool strict = condition.op == Comparison::Op::kLess;
-    if (strict ? lhs >= rhs : lhs > rhs) {
-      return {Fault::kPrecondition, "precondition failed for '" + name +
-                                        "': " + lhs.str() +
-                                        (strict ? " < " : " <= ") + rhs.str()};
+    if (!checked_state && (UsesRegister(condition.lhs, bindings) ||
+                           UsesRegister(condition.rhs, bindings))) {
+      if (const auto result = CheckState(program, state); !result) {
+        return result;
+      }
+      checked_state = true;
+    }
+    const auto lhs = EvaluateIndex(condition.lhs, bindings, state);
+    const auto rhs = EvaluateIndex(condition.rhs, bindings, state);
+    bool holds = false;
+    const char* comparison = "";
+    switch (condition.op) {
+      case Comparison::Op::kLess:
+        holds = lhs < rhs;
+        comparison = " < ";
+        break;
+      case Comparison::Op::kLessEqual:
+        holds = lhs <= rhs;
+        comparison = " <= ";
+        break;
+      case Comparison::Op::kEqual:
+        holds = lhs == rhs;
+        comparison = " == ";
+        break;
+    }
+    if (!holds) {
+      return {Fault::kPrecondition, "precondition failed for '" + name + "': " +
+                                        lhs.str() + comparison + rhs.str()};
     }
   }
-  if (const auto result = CheckState(program, state); !result) {
-    return result;
+  if (!checked_state) {
+    if (const auto result = CheckState(program, state); !result) {
+      return result;
+    }
   }
 
   const Evaluation evaluation(program, bindings, state);

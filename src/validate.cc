@@ -48,8 +48,17 @@ class InstructionValidator {
     for (const auto& comparison : instruction_.preconditions) {
       const auto lhs = Index(comparison.lhs);
       const auto rhs = Index(comparison.rhs);
-      solver_.add(comparison.op == Comparison::Op::kLess ? lhs < rhs
-                                                         : lhs <= rhs);
+      switch (comparison.op) {
+        case Comparison::Op::kLess:
+          solver_.add(lhs < rhs);
+          break;
+        case Comparison::Op::kLessEqual:
+          solver_.add(lhs <= rhs);
+          break;
+        case Comparison::Op::kEqual:
+          solver_.add(lhs == rhs);
+          break;
+      }
     }
     for (const auto& read : instruction_.reads) {
       reads_.push_back(Resolve(read));
@@ -86,6 +95,10 @@ class InstructionValidator {
       RequireCovered(write, targets,
                      "declared writes are missing equation targets");
     }
+    for (const auto& name : index_registers_) {
+      RequireCovered(Resolve(Location{name, {}, std::nullopt}), reads_,
+                     "scalar read is outside declared reads");
+    }
   }
 
  private:
@@ -109,10 +122,26 @@ class InstructionValidator {
       } else {
         const auto& name = std::get<std::string>(term);
         const auto operand = operands_.find(name);
-        if (operand == operands_.end()) {
-          Fail("unknown operand '" + name + "'");
+        if (operand != operands_.end()) {
+          sum = sum + operand->second;
+        } else {
+          const auto bank = banks_.find(name);
+          if (bank == banks_.end() || !bank->second->is_register) {
+            Fail("unknown operand or scalar register '" + name + "'");
+          }
+          const auto symbol = context_.int_const(("register." + name).c_str());
+          if (index_registers_.insert(name).second) {
+            const bool i8 = bank->second->type.element == IntegerKind::kI8;
+            solver_.add(
+                symbol >=
+                    Number(i8 ? -128
+                              : std::numeric_limits<std::int32_t>::min()) &&
+                symbol <=
+                    Number(i8 ? 127
+                              : std::numeric_limits<std::int32_t>::max()));
+          }
+          sum = sum + symbol;
         }
-        sum = sum + operand->second;
       }
     }
     return sum;
@@ -139,6 +168,15 @@ class InstructionValidator {
       Fail("unknown state bank '" + location.bank + "'");
     }
     const auto& bank = *found->second;
+    if (bank.is_register) {
+      if (!location.start.empty() || location.end) {
+        Fail("scalar register '" + bank.name + "' takes no index");
+      }
+      return {bank, Number(0), Number(1)};
+    }
+    if (location.start.empty()) {
+      Fail("expected an index for '" + bank.name + "'");
+    }
     if (bank.type.tile.has_value() == location.end.has_value()) {
       Fail("expected " +
            std::string(bank.type.tile ? "a tile index" : "a slice") + " for '" +
@@ -175,6 +213,11 @@ class InstructionValidator {
       }
       return {*expression.type, std::move(length)};
     }
+    if (const auto* scalar = std::get_if<IndexExpr>(&expression.node)) {
+      Index(*scalar);
+      expression.type = ValueType{IntegerKind::kExact, std::nullopt};
+      return {*expression.type, Number(1)};
+    }
 
     if (const auto* literal = std::get_if<TileLiteral>(&expression.node)) {
       if (literal->rows.empty() || literal->rows.front().empty()) {
@@ -197,10 +240,20 @@ class InstructionValidator {
   ValueType TypeOf(Operation& op) {
     if ((op.kind == Operation::Kind::kAdd && op.args.size() < 2) ||
         (op.kind == Operation::Kind::kMatmul && op.args.size() != 2) ||
+        (op.kind == Operation::Kind::kScale && op.args.size() != 2) ||
         (op.kind == Operation::Kind::kWrapI32 && op.args.size() != 1)) {
       Fail("invalid operation arity");
     }
 
+    if (op.kind == Operation::Kind::kScale) {
+      const auto tile = TypeOf(op.args[0]).value;
+      const auto factor = TypeOf(op.args[1]);
+      if (!tile.tile || !factor.slice_length) {
+        Fail("scale_int requires a tile and a scalar factor");
+      }
+      Prove(*factor.slice_length == 1, "scale_int requires one factor value");
+      return {IntegerKind::kExact, tile.tile};
+    }
     std::vector<TileShape> shapes;
     for (auto& arg : op.args) {
       const auto type = TypeOf(arg).value;
@@ -228,6 +281,8 @@ class InstructionValidator {
         return {IntegerKind::kExact, TileShape{shapes[0].rows, shapes[1].cols}};
       case Operation::Kind::kWrapI32:
         return {IntegerKind::kI32, shapes.front()};
+      case Operation::Kind::kScale:
+        break;
     }
     Fail("unknown operation");
   }
@@ -238,6 +293,7 @@ class InstructionValidator {
   z3::solver solver_;
   z3::expr slot_;
   std::unordered_map<std::string, z3::expr> operands_;
+  std::unordered_set<std::string> index_registers_;
   std::vector<Region> reads_;
 };
 
@@ -252,6 +308,10 @@ ValidatedProgram Validate(Program program) {
     if (bank.type.element == IntegerKind::kExact) {
       throw std::invalid_argument("state bank '" + bank.name +
                                   "' requires a fixed-width element type");
+    }
+    if (bank.is_register && (bank.type.tile || bank.size != 1)) {
+      throw std::invalid_argument("invalid scalar register '" + bank.name +
+                                  "'");
     }
 
     const auto max_elements = std::vector<std::int32_t>().max_size();

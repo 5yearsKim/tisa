@@ -51,7 +51,16 @@ cc_test(
     name = "tisa_test",
     size = "small",
     srcs = ["tests/tisa_test.cc"],
-    args = ["$(location examples/zero.tisa)", "$(location examples/mma.tisa)", "$(location examples/slice_copy.tisa)"],
-    data = glob(["examples/*.tisa"]),
+    args = ["$(location examples/sample/instructions.tisa)"],
+    data = ["examples/sample/instructions.tisa", "examples/sample/state.tisa"],
+    deps = [":parser", ":semantics"],
+)
+
+cc_test(
+    name = "gemmini_test",
+    size = "small",
+    srcs = ["tests/gemmini_test.cc"],
+    args = ["$(location examples/gemmini/instructions.tisa)"],
+    data = ["examples/gemmini/instructions.tisa", "examples/gemmini/state.tisa"],
     deps = [":parser", ":semantics"],
 )

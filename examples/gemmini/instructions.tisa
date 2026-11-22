@@ -1,0 +1,54 @@
+import state from "state.tisa"
+
+instruction mvin(src: u32, dst: u32) {
+  requires src < 8 && dst < 8
+  reads dram_i8[src]
+  writes spad[dst]
+  ensures spad'[dst] = dram_i8[src]
+}
+
+instruction mvin_acc(src: u32, dst: u32) {
+  requires src < 4 && dst < 4
+  reads dram_i32[src]
+  writes acc[dst]
+  ensures acc'[dst] = dram_i32[src]
+}
+
+instruction mvout(src: u32, dst: u32) {
+  requires src < 4 && dst < 4
+  reads acc[src]
+  writes dram_i32[dst]
+  ensures dram_i32'[dst] = acc[src]
+}
+
+instruction mvout_spad(src: u32, dst: u32) {
+  requires src < 8 && dst < 8
+  reads spad[src]
+  writes dram_i8[dst]
+  ensures dram_i8'[dst] = spad[src]
+}
+
+instruction matmul_preload(b: u32, c: u32, add_to_acc: u32) {
+  requires b < 8 && c < 4 && add_to_acc <= 1
+  reads none
+  writes preload_b, output_c, accumulate
+  ensures preload_b' = scalar(b)
+  ensures output_c' = scalar(c)
+  ensures accumulate' = scalar(add_to_acc)
+}
+
+instruction matmul_compute_preloaded(a: u32, d: u32, use_bias: u32) {
+  requires a < 8 && d < 8 && use_bias <= 1 && 0 <= preload_b && preload_b < 8 && 0 <= output_c && output_c < 4 && 0 <= accumulate && accumulate <= 1
+  reads preload_b, output_c, accumulate, spad[a], spad[preload_b], spad[d], acc[output_c]
+  writes weights[0], weights_ready, acc[output_c]
+  ensures weights'[0] = spad[preload_b]
+  ensures weights_ready' = scalar(1)
+  ensures acc'[output_c] = wrap_i32(matmul_int(spad[a], spad[preload_b]) + scale_int(spad[d], scalar(use_bias)) + scale_int(acc[output_c], accumulate))
+}
+
+instruction matmul_compute_accumulated(a: u32, d: u32, use_bias: u32) {
+  requires a < 8 && d < 8 && use_bias <= 1 && weights_ready == 1 && 0 <= output_c && output_c < 4 && 0 <= accumulate && accumulate <= 1
+  reads weights_ready, output_c, accumulate, spad[a], spad[d], weights[0], acc[output_c]
+  writes acc[output_c]
+  ensures acc'[output_c] = wrap_i32(matmul_int(spad[a], weights[0]) + scale_int(spad[d], scalar(use_bias)) + scale_int(acc[output_c], accumulate))
+}

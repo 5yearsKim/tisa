@@ -3,9 +3,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -54,13 +52,7 @@ int Run(int argc, char** argv) {
       cwd && path.is_relative()) {
     path = std::filesystem::path(cwd) / path;
   }
-  std::ifstream file(path);
-  if (!file) {
-    throw std::invalid_argument("cannot open '" + std::string(argv[1]) + "'");
-  }
-  const std::string source((std::istreambuf_iterator<char>(file)),
-                           std::istreambuf_iterator<char>());
-  const auto program = tisa::Validate(tisa::Parse(source));
+  const auto program = tisa::Validate(tisa::LoadProgram(path));
 
   std::vector<tisa::Integer> operands;
   int arg = 3;
