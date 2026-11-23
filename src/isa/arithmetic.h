@@ -5,10 +5,10 @@
 
 namespace tisa {
 
-inline std::vector<Integer> Matmul(const std::vector<Integer>& lhs,
-                                   TileShape left_shape,
-                                   const std::vector<Integer>& rhs,
-                                   TileShape right_shape) {
+inline std::vector<Integer> multiply_matrices(const std::vector<Integer>& lhs,
+                                              TileShape left_shape,
+                                              const std::vector<Integer>& rhs,
+                                              TileShape right_shape) {
   std::vector<Integer> result(left_shape.rows * right_shape.cols);
   for (std::size_t row = 0; row < left_shape.rows; ++row) {
     for (std::size_t col = 0; col < right_shape.cols; ++col) {

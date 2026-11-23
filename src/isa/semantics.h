@@ -16,14 +16,14 @@ class ValidatedProgram {
   const Program& program() const { return program_; }
 
  private:
-  friend ValidatedProgram Validate(Program program);
+  friend ValidatedProgram validate(Program program);
   explicit ValidatedProgram(Program program) : program_(std::move(program)) {}
 
   Program program_;
 };
 
 // Throws std::invalid_argument if the specification is invalid.
-ValidatedProgram Validate(Program program);
+ValidatedProgram validate(Program program);
 
 // Each tile bank is flattened by tile, then by row within each tile.
 using State = std::map<std::string, std::vector<std::int32_t>>;
@@ -45,7 +45,7 @@ struct ExecutionResult {
 };
 
 // Applies all updates on success. Any reported fault leaves state unchanged.
-ExecutionResult Execute(const ValidatedProgram& program,
+ExecutionResult execute(const ValidatedProgram& program,
                         const std::string& instruction,
                         const std::vector<Integer>& operands, State& state);
 
@@ -55,8 +55,8 @@ struct EncodedCommand {
   std::uint64_t rs2;
 
   // The opcode and source register numbers are supplied by the target.
-  std::uint32_t InstructionWord(unsigned opcode, unsigned rs1_register,
-                                unsigned rs2_register) const;
+  std::uint32_t encode_instruction_word(unsigned opcode, unsigned rs1_register,
+                                        unsigned rs2_register) const;
 };
 
 struct DecodedCommand {
@@ -64,12 +64,13 @@ struct DecodedCommand {
   std::vector<Integer> operands;
 };
 
-// These check the encoding and operand types. Execute checks preconditions.
+// These check the encoding and operand types. The execute function checks
+// preconditions.
 // Invalid encodings and operand values throw std::invalid_argument.
-EncodedCommand Encode(const ValidatedProgram& program,
+EncodedCommand encode(const ValidatedProgram& program,
                       const std::string& instruction,
                       const std::vector<Integer>& operands);
-DecodedCommand Decode(const ValidatedProgram& program, EncodedCommand command);
+DecodedCommand decode(const ValidatedProgram& program, EncodedCommand command);
 
 }  // namespace tisa
 

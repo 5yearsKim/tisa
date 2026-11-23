@@ -7,7 +7,7 @@ namespace tisa {
 
 using Integer = boost::multiprecision::cpp_int;
 
-inline Integer WrapI32(Integer value) {
+inline Integer wrap_i32(Integer value) {
   const Integer sign = Integer(1) << 31;
   const Integer modulus = sign << 1;
   value %= modulus;

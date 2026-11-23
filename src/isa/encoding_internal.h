@@ -6,7 +6,7 @@
 namespace tisa {
 
 // Whether the fixed bits of two validated layouts leave decoding ambiguous.
-bool EncodingOverlaps(const Encoding& lhs, const Encoding& rhs);
+bool encoding_overlaps(const Encoding& lhs, const Encoding& rhs);
 
 }  // namespace tisa
 

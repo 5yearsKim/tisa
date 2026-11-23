@@ -44,6 +44,8 @@ The first build generates the parser and compiles Z3 for static validation.
 bazel test //...
 ```
 
+See the [style guide](docs/STYLE.md) for C++ naming conventions.
+
 Run the overlapping slice copy example from the repository root.
 
 ```sh
@@ -56,9 +58,9 @@ The result includes `buf=10,10,20,30,40,60` and the original `spad` and
 Supply each state bank once as `BANK=v1,v2,...`. Flatten tile banks by tile,
 then by row within each tile.
 
-The C++ API exposes `LoadProgram` for files and `Parse` for self-contained source
-in [parser.h](src/parser/parser.h). See [semantics.h](src/isa/semantics.h) for `Validate`
-and `Execute`. Validation checks expression shapes,
+The C++ API exposes `load_program` for files and `parse` for self-contained
+source in [parser.h](src/parser/parser.h). See [semantics.h](src/isa/semantics.h)
+for `validate` and `execute`. Validation checks expression shapes,
 access bounds, and declared regions under the instruction's preconditions.
 Execution checks that results fit their destination element types before
 committing all writes together.

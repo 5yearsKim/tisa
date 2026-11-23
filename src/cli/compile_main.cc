@@ -10,7 +10,7 @@
 
 namespace {
 
-unsigned ParseUnsigned(std::string_view text) {
+unsigned parse_unsigned(std::string_view text) {
   unsigned value = 0;
   const auto end = text.data() + text.size();
   const auto result = std::from_chars(text.data(), end, value);
@@ -31,18 +31,18 @@ int main(int argc, char** argv) {
              "A_AXIS B_AXIS\n";
       return 2;
     }
-    const auto isa = tisa::Validate(tisa::LoadProgram(argv[1]));
+    const auto isa = tisa::validate(tisa::load_program(argv[1]));
     using tisa::core::Element;
     using tisa::core::TensorType;
-    const auto workload = tisa::core::SignedMatmul(
+    const auto workload = tisa::core::make_signed_matmul(
         argv[2],
         {TensorType{Element::kI8,
-                    {ParseUnsigned(argv[3]), ParseUnsigned(argv[4])}},
+                    {parse_unsigned(argv[3]), parse_unsigned(argv[4])}},
          TensorType{Element::kI8,
-                    {ParseUnsigned(argv[5]), ParseUnsigned(argv[6])}}},
-        {ParseUnsigned(argv[7]), ParseUnsigned(argv[8])});
-    const auto kernel = tisa::codegen::GenerateGemmini(isa, workload);
-    std::cout << tisa::codegen::EmitGemminiAssembly(isa, kernel);
+                    {parse_unsigned(argv[5]), parse_unsigned(argv[6])}}},
+        {parse_unsigned(argv[7]), parse_unsigned(argv[8])});
+    const auto kernel = tisa::codegen::generate_gemmini_kernel(isa, workload);
+    std::cout << tisa::codegen::emit_gemmini_assembly(isa, kernel);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "tisa-compile: " << error.what() << '\n';

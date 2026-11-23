@@ -21,8 +21,8 @@ struct SynthesisGoal {
 };
 
 // Binds a signed i8 matmul with an i32 result to resident tiles.
-SynthesisGoal MatmulGoal(TensorBinding lhs, TensorBinding rhs,
-                         TensorBinding output, bool accumulate);
+SynthesisGoal make_matmul_goal(TensorBinding lhs, TensorBinding rhs,
+                               TensorBinding output, bool accumulate);
 
 struct Invocation {
   std::string instruction;
@@ -33,7 +33,7 @@ struct Invocation {
 // values. The result is legal for all initial states and preserves all state
 // outside the goal's output. Searches operand-resolved rectangles and ranges.
 // Returns nullopt if no candidate in this search can be proved correct.
-std::optional<std::vector<Invocation>> Synthesize(
+std::optional<std::vector<Invocation>> synthesize(
     const std::vector<core::Transition>& instructions,
     const SynthesisGoal& goal, const std::vector<Integer>& immediates);
 

@@ -21,19 +21,19 @@ struct GemminiKernel {
 
 // Selects the Gemmini loop_ws template for a single output tile and at most
 // two reduction tiles in the example 2x2 configuration.
-GemminiKernel GenerateGemmini(const ValidatedProgram& isa,
-                              const core::Workload& workload);
+GemminiKernel generate_gemmini_kernel(const ValidatedProgram& isa,
+                                      const core::Workload& workload);
 
 // The emitted function has RV64 C ABI:
 // void tisa_matmul(const int8_t* a, const int8_t* b, int32_t* c).
-std::string EmitGemminiAssembly(const ValidatedProgram& isa,
-                                const GemminiKernel& kernel);
+std::string emit_gemmini_assembly(const ValidatedProgram& isa,
+                                  const GemminiKernel& kernel);
 
 // Map the caller's dense buffers into the profile's modeled host memory.
-std::vector<std::int32_t> SimulateGemmini(const ValidatedProgram& isa,
-                                          const GemminiKernel& kernel,
-                                          const core::Workload& workload,
-                                          const core::Storage& inputs);
+std::vector<std::int32_t> simulate_gemmini(const ValidatedProgram& isa,
+                                           const GemminiKernel& kernel,
+                                           const core::Workload& workload,
+                                           const core::Storage& inputs);
 
 }  // namespace tisa::codegen
 

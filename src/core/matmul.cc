@@ -6,28 +6,31 @@
 namespace tisa::core {
 namespace {
 
-Value Term(const std::string& name, TensorType type, unsigned axis,
-           unsigned output_index) {
-  const auto row = Var(axis == 0 ? 2 : output_index);
-  const auto col = Var(axis == 1 ? 2 : output_index);
-  auto offset = Compute(
-      Op::kAdd, {Compute(Op::kMultiply, {row, Constant(type.shape[1])}), col});
-  return Compute(Op::kSignExtendI8, {Load(name, std::move(offset))});
+Value load_matmul_operand(const std::string& name, TensorType type,
+                          unsigned axis, unsigned output_index) {
+  const auto row = make_variable(axis == 0 ? 2 : output_index);
+  const auto col = make_variable(axis == 1 ? 2 : output_index);
+  auto offset = compute(
+      Op::kAdd,
+      {compute(Op::kMultiply, {row, make_constant(type.shape[1])}), col});
+  return compute(Op::kSignExtendI8, {load(name, std::move(offset))});
 }
 
-Value MatmulBody(const std::array<std::string, 2>& names,
-                 const std::array<TensorType, 2>& inputs,
-                 ContractionAxes axes) {
-  return Compute(Op::kWrapI32,
-                 {ReduceSum({2, Constant(0), Constant(inputs[0].shape[axes[0]]),
-                             inputs[0].shape[axes[0]]},
-                            Compute(Op::kMultiply,
-                                    {Term(names[0], inputs[0], axes[0], 0),
-                                     Term(names[1], inputs[1], axes[1], 1)}))});
+Value build_matmul_body(const std::array<std::string, 2>& names,
+                        const std::array<TensorType, 2>& inputs,
+                        ContractionAxes axes) {
+  return compute(
+      Op::kWrapI32,
+      {reduce_sum(
+          {2, make_constant(0), make_constant(inputs[0].shape[axes[0]]),
+           inputs[0].shape[axes[0]]},
+          compute(Op::kMultiply,
+                  {load_matmul_operand(names[0], inputs[0], axes[0], 0),
+                   load_matmul_operand(names[1], inputs[1], axes[1], 1)}))});
 }
 
-bool ValidInputs(const std::array<TensorType, 2>& inputs,
-                 ContractionAxes axes) {
+bool are_valid_inputs(const std::array<TensorType, 2>& inputs,
+                      ContractionAxes axes) {
   for (std::size_t i = 0; i < inputs.size(); ++i) {
     if (axes[i] > 1 || inputs[i].element != Element::kI8 ||
         inputs[i].shape[0] == 0 || inputs[i].shape[1] == 0) {
@@ -39,9 +42,9 @@ bool ValidInputs(const std::array<TensorType, 2>& inputs,
 
 }  // namespace
 
-Workload SignedMatmul(std::string name, std::array<TensorType, 2> inputs,
-                      ContractionAxes axes) {
-  if (!ValidInputs(inputs, axes)) {
+Workload make_signed_matmul(std::string name, std::array<TensorType, 2> inputs,
+                            ContractionAxes axes) {
+  if (!are_valid_inputs(inputs, axes)) {
     throw std::invalid_argument(
         "expected two rank-two i8 tensors with matching reduction dimensions");
   }
@@ -51,10 +54,10 @@ Workload SignedMatmul(std::string name, std::array<TensorType, 2> inputs,
           inputs,
           {Element::kI32,
            {inputs[0].shape[1 - axes[0]], inputs[1].shape[1 - axes[1]]}},
-          MatmulBody(names, inputs, axes)};
+          build_matmul_body(names, inputs, axes)};
 }
 
-ContractionAxes MatchSignedMatmul(const Workload& workload) {
+ContractionAxes match_signed_matmul(const Workload& workload) {
   const auto& inputs = workload.input_types;
   if (workload.output_type.element == Element::kI32 &&
       workload.inputs[0] != workload.inputs[1]) {
@@ -63,8 +66,10 @@ ContractionAxes MatchSignedMatmul(const Workload& workload) {
         const ContractionAxes axes{lhs_axis, rhs_axis};
         const std::array<std::size_t, 2> shape{inputs[0].shape[1 - lhs_axis],
                                                inputs[1].shape[1 - rhs_axis]};
-        if (ValidInputs(inputs, axes) && workload.output_type.shape == shape &&
-            Equal(workload.body, MatmulBody(workload.inputs, inputs, axes))) {
+        if (are_valid_inputs(inputs, axes) &&
+            workload.output_type.shape == shape &&
+            are_equal(workload.body,
+                      build_matmul_body(workload.inputs, inputs, axes))) {
           return axes;
         }
       }

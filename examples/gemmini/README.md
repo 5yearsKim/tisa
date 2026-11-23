@@ -65,7 +65,7 @@ commands retain the running sums, including when C writeback is suppressed.
 Each instruction above has a nested `encoding` block. The C++ encoder packs
 the operand fields, and the decoder uses the RoCC function and fixed fields
 to recover the instruction and operands. For function 0, the fixed low bits
-of `rs1` distinguish the configuration commands. `InstructionWord`
+of `rs1` distinguish the configuration commands. `encode_instruction_word`
 generates the 32-bit RoCC word from the target's custom opcode and source
 register numbers. [Gemmini software encoding macros](https://github.com/ucb-bar/gemmini-rocc-tests/blob/dev/include/gemmini.h) ·
 [RoCC format](https://github.com/ucb-bar/hwacha-template/blob/master/tests/rocc.h)

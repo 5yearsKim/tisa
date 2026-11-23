@@ -22,11 +22,11 @@ using Writes = std::map<Location, z3::expr>;
 // depends on the unknown contents of a bank.
 struct Unprovable {};
 
-z3::expr Int(z3::context& context, const Integer& value) {
+z3::expr make_integer(z3::context& context, const Integer& value) {
   return context.int_val(value.str().c_str());
 }
 
-z3::expr Fits(const z3::expr& value, core::Element element) {
+z3::expr fits(const z3::expr& value, core::Element element) {
   const std::int32_t min = element == core::Element::kI8
                                ? -128
                                : std::numeric_limits<std::int32_t>::min();
@@ -36,7 +36,8 @@ z3::expr Fits(const z3::expr& value, core::Element element) {
   return value >= min && value <= max;
 }
 
-std::size_t Extent(const TensorBinding& binding, const Layout& layout) {
+std::size_t count_bound_elements(const TensorBinding& binding,
+                                 const Layout& layout) {
   const auto found = layout.find(binding.storage);
   const auto [rows, cols] = binding.type.shape;
   if (found == layout.end() || found->second.element != binding.type.element ||
@@ -52,21 +53,21 @@ class Proof {
  public:
   Proof() : solver_(context) { solver_.set("timeout", 100u); }
 
-  State InitialState(const Layout& layout) {
+  State make_initial_state(const Layout& layout) {
     State result;
     for (const auto& [bank, region] : layout) {
       auto& values = result[bank];
       for (std::size_t i = 0; i < region.size; ++i) {
         auto value = context.int_const(
             ("initial_" + std::to_string(symbols_++)).c_str());
-        solver_.add(Fits(value, region.element));
+        solver_.add(fits(value, region.element));
         values.push_back(std::move(value));
       }
     }
     return result;
   }
 
-  bool Proves(const z3::expr& property) {
+  bool can_prove(const z3::expr& property) {
     const auto simplified = property.simplify();
     if (simplified.is_true()) {
       return true;
@@ -97,23 +98,24 @@ class Symbolic {
  public:
   Symbolic(Proof& proof, const State& state) : proof_(proof), state_(state) {}
 
-  z3::expr At(const core::Value& value, std::size_t row, std::size_t col) {
+  z3::expr evaluate_at(const core::Value& value, std::size_t row,
+                       std::size_t col) {
     vars_.clear();
-    Bind(0, row);
-    Bind(1, col);
-    return Eval(value);
+    bind(0, row);
+    bind(1, col);
+    return evaluate(value);
   }
 
-  State Apply(const core::Transition& instruction,
-              const std::vector<Integer>& operands) {
+  State apply_instruction(const core::Transition& instruction,
+                          const std::vector<Integer>& operands) {
     for (std::size_t i = 0; i < operands.size(); ++i) {
-      Bind(i, operands[i]);
+      bind(i, operands[i]);
     }
     for (const auto& condition : instruction.preconditions) {
-      Require(Eval(condition) != 0);
+      require(evaluate(condition) != 0);
     }
     Writes writes;
-    Stage(instruction.effects, instruction.state, writes);
+    stage_effects(instruction.effects, instruction.state, writes);
     State next = state_;
     for (const auto& [location, value] : writes) {
       next.at(location.first).at(location.second) = value;
@@ -122,20 +124,20 @@ class Symbolic {
   }
 
  private:
-  void Require(const z3::expr& property) {
-    if (!proof_.Proves(property)) {
+  void require(const z3::expr& property) {
+    if (!proof_.can_prove(property)) {
       throw Unprovable{};
     }
   }
 
-  void Bind(std::size_t id, const Integer& value) {
-    if (!vars_.emplace(id, Int(proof_.context, value)).second) {
+  void bind(std::size_t id, const Integer& value) {
+    if (!vars_.emplace(id, make_integer(proof_.context, value)).second) {
       throw Unprovable{};
     }
   }
 
-  Integer Concrete(const core::Value& expression) {
-    const auto value = Eval(expression);
+  Integer evaluate_concrete(const core::Value& expression) {
+    const auto value = evaluate(expression);
     std::string number;
     if (!value.is_numeral(number)) {
       throw Unprovable{};
@@ -143,15 +145,15 @@ class Symbolic {
     return Integer(number);
   }
 
-  std::size_t Offset(const core::Value& expression, std::size_t bound) {
-    const auto value = Concrete(expression);
+  std::size_t check_offset(const core::Value& expression, std::size_t bound) {
+    const auto value = evaluate_concrete(expression);
     if (value < 0 || value >= bound) {
       throw Unprovable{};
     }
     return value.convert_to<std::size_t>();
   }
 
-  const std::vector<z3::expr>& Bank(const std::string& storage) {
+  const std::vector<z3::expr>& get_bank(const std::string& storage) {
     const auto found = state_.find(storage);
     if (found == state_.end()) {
       throw Unprovable{};
@@ -159,18 +161,18 @@ class Symbolic {
     return found->second;
   }
 
-  Span Resolve(const core::View& view) {
+  Span resolve(const core::View& view) {
     const auto* rect = std::get_if<core::Rectangle>(&view.layout);
     if (!rect) {
       throw Unprovable{};
     }
-    const auto row = Concrete(rect->row_begin);
-    const auto row_end = Concrete(rect->row_end);
-    const auto col = Concrete(rect->col_begin);
-    const auto col_end = Concrete(rect->col_end);
+    const auto row = evaluate_concrete(rect->row_begin);
+    const auto row_end = evaluate_concrete(rect->row_end);
+    const auto col = evaluate_concrete(rect->col_begin);
+    const auto col_end = evaluate_concrete(rect->col_end);
     if (row < 0 || row_end < row || row_end > rect->height || col < 0 ||
         col_end < col || col_end > rect->width ||
-        Integer(rect->height) * rect->width > Bank(view.storage).size()) {
+        Integer(rect->height) * rect->width > get_bank(view.storage).size()) {
       throw Unprovable{};
     }
     if (row == row_end || col == col_end) {
@@ -183,35 +185,36 @@ class Symbolic {
   }
 
   template <typename Fn>
-  void ForEach(const core::Range& range, Fn visit) {
-    const auto begin = Concrete(range.begin);
-    const auto end = Concrete(range.end);
+  void for_each(const core::Range& range, Fn visit) {
+    const auto begin = evaluate_concrete(range.begin);
+    const auto end = evaluate_concrete(range.end);
     if (end < begin || end - begin > range.limit) {
       throw Unprovable{};
     }
     for (Integer i = begin; i < end; ++i) {
-      Bind(range.iterator, i);
+      bind(range.iterator, i);
       visit();
       vars_.erase(range.iterator);
     }
   }
 
-  void Stage(const std::vector<core::Effect>& effects, const Layout& layout,
-             Writes& writes) {
+  void stage_effects(const std::vector<core::Effect>& effects,
+                     const Layout& layout, Writes& writes) {
     for (const auto& effect : effects) {
       if (const auto* loop = std::get_if<core::Loop>(&effect.node)) {
-        ForEach(loop->range, [&] { Stage(loop->body, layout, writes); });
+        for_each(loop->range,
+                 [&] { stage_effects(loop->body, layout, writes); });
         continue;
       }
       const auto& update = std::get<core::Update>(effect.node);
       const auto& bank = update.destination.storage;
-      const auto span = Resolve(update.destination);
+      const auto span = resolve(update.destination);
       for (std::size_t row = 0; row < span.rows; ++row) {
-        Bind(update.row, row);
+        bind(update.row, row);
         for (std::size_t col = 0; col < span.cols; ++col) {
-          Bind(update.col, col);
-          auto value = Eval(update.value);
-          Require(Fits(value, layout.at(bank).element));
+          bind(update.col, col);
+          auto value = evaluate(update.value);
+          require(fits(value, layout.at(bank).element));
           const auto offset = span.offset + row * span.stride + col;
           if (!writes.emplace(Location{bank, offset}, std::move(value))
                    .second) {
@@ -224,18 +227,20 @@ class Symbolic {
     }
   }
 
-  z3::expr Eval(const core::Value& value) {
+  z3::expr evaluate(const core::Value& value) {
     if (!value) {
       throw Unprovable{};
     }
-    return std::visit([&](const auto& node) { return EvalNode(node); },
+    return std::visit([&](const auto& node) { return evaluate_node(node); },
                       value->node)
         .simplify();
   }
 
-  z3::expr EvalNode(const Integer& value) { return Int(proof_.context, value); }
+  z3::expr evaluate_node(const Integer& value) {
+    return make_integer(proof_.context, value);
+  }
 
-  z3::expr EvalNode(core::Variable var) {
+  z3::expr evaluate_node(core::Variable var) {
     const auto found = vars_.find(var.id);
     if (found == vars_.end()) {
       throw Unprovable{};
@@ -243,15 +248,15 @@ class Symbolic {
     return found->second;
   }
 
-  z3::expr EvalNode(const core::Read& read) {
-    const auto& bank = Bank(read.storage);
-    return bank[Offset(read.offset, bank.size())];
+  z3::expr evaluate_node(const core::Read& read) {
+    const auto& bank = get_bank(read.storage);
+    return bank[check_offset(read.offset, bank.size())];
   }
 
-  z3::expr EvalNode(const core::ViewRead& read) {
-    const auto span = Resolve(read.view);
-    const auto row = Concrete(read.row);
-    const auto col = Concrete(read.col);
+  z3::expr evaluate_node(const core::ViewRead& read) {
+    const auto span = resolve(read.view);
+    const auto row = evaluate_concrete(read.row);
+    const auto col = evaluate_concrete(read.col);
     if (row < 0 || col < 0) {
       throw Unprovable{};
     }
@@ -261,24 +266,25 @@ class Symbolic {
       }
       throw Unprovable{};
     }
-    return Bank(read.view.storage)[span.offset +
-                                   row.convert_to<std::size_t>() * span.stride +
-                                   col.convert_to<std::size_t>()];
+    return get_bank(
+        read.view.storage)[span.offset +
+                           row.convert_to<std::size_t>() * span.stride +
+                           col.convert_to<std::size_t>()];
   }
 
-  z3::expr EvalNode(const core::Sum& sum) {
+  z3::expr evaluate_node(const core::Sum& sum) {
     auto result = proof_.context.int_val(0);
-    ForEach(sum.range, [&] { result = result + Eval(sum.term); });
+    for_each(sum.range, [&] { result = result + evaluate(sum.term); });
     return result;
   }
 
-  z3::expr EvalNode(const core::Apply& apply) {
+  z3::expr evaluate_node(const core::Apply& apply) {
     using core::Op;
-    const auto lhs = Eval(apply.args.at(0));
+    const auto lhs = evaluate(apply.args.at(0));
     const auto zero = proof_.context.int_val(0);
     const auto one = proof_.context.int_val(1);
     if (apply.op == Op::kSignExtendI8) {
-      Require(Fits(lhs, core::Element::kI8));
+      require(fits(lhs, core::Element::kI8));
       return lhs;
     }
     if (apply.op == Op::kWrapI32) {
@@ -286,7 +292,7 @@ class Symbolic {
       const auto modulus = proof_.context.int_val("4294967296");
       return z3::mod(lhs + sign, modulus) - sign;
     }
-    const auto rhs = Eval(apply.args.at(1));
+    const auto rhs = evaluate(apply.args.at(1));
     switch (apply.op) {
       case Op::kAdd:
         return lhs + rhs;
@@ -296,7 +302,7 @@ class Symbolic {
         return lhs * rhs;
       case Op::kDivide:
       case Op::kRemainder:
-        Require(rhs > 0);
+        require(rhs > 0);
         return apply.op == Op::kDivide ? lhs / rhs : z3::mod(lhs, rhs);
       case Op::kLess:
         return z3::ite(lhs < rhs, one, zero);
@@ -309,7 +315,7 @@ class Symbolic {
         if (!equal.is_true() && !equal.is_false()) {
           throw Unprovable{};
         }
-        return Eval(apply.args.at(equal.is_true() ? 2 : 3));
+        return evaluate(apply.args.at(equal.is_true() ? 2 : 3));
       }
       case Op::kSignExtendI8:
       case Op::kWrapI32:
@@ -327,10 +333,10 @@ struct Candidate {
   const core::Transition* instruction;
   std::vector<Integer> operands;
 
-  Invocation Call() const { return {instruction->name, operands}; }
+  Invocation to_invocation() const { return {instruction->name, operands}; }
 };
 
-void Enumerate(const core::Transition& instruction,
+void enumerate(const core::Transition& instruction,
                const std::set<Integer>& immediates,
                std::vector<Integer>& operands,
                std::vector<Candidate>& candidates) {
@@ -345,37 +351,38 @@ void Enumerate(const core::Transition& instruction,
       continue;
     }
     operands.push_back(value);
-    Enumerate(instruction, immediates, operands, candidates);
+    enumerate(instruction, immediates, operands, candidates);
     operands.pop_back();
   }
 }
 
-std::optional<State> Apply(Proof& proof, const State& state,
-                           const Candidate& candidate) {
+std::optional<State> try_apply_candidate(Proof& proof, const State& state,
+                                         const Candidate& candidate) {
   try {
     return Symbolic(proof, state)
-        .Apply(*candidate.instruction, candidate.operands);
+        .apply_instruction(*candidate.instruction, candidate.operands);
   } catch (const Unprovable&) {
     return std::nullopt;
   }
 }
 
-State ExpectedState(Proof& proof, const State& initial, const Layout& layout,
-                    const SynthesisGoal& goal) {
+State build_expected_state(Proof& proof, const State& initial,
+                           const Layout& layout, const SynthesisGoal& goal) {
   State inputs;
   for (const auto& [name, binding] : goal.inputs) {
-    const auto size = Extent(binding, layout);
+    const auto size = count_bound_elements(binding, layout);
     const auto first = initial.at(binding.storage).begin() + binding.offset;
     inputs.emplace(name, std::vector<z3::expr>(first, first + size));
   }
-  const auto size = Extent(goal.output, layout);
+  const auto size = count_bound_elements(goal.output, layout);
   const auto cols = goal.output.type.shape[1];
   State expected = initial;
   auto& output = expected.at(goal.output.storage);
   Symbolic evaluator(proof, inputs);
   for (std::size_t offset = 0; offset < size; ++offset) {
-    z3::expr value = evaluator.At(goal.body, offset / cols, offset % cols);
-    if (!proof.Proves(Fits(value, goal.output.type.element))) {
+    z3::expr value =
+        evaluator.evaluate_at(goal.body, offset / cols, offset % cols);
+    if (!proof.can_prove(fits(value, goal.output.type.element))) {
       throw Unprovable{};
     }
     output[goal.output.offset + offset] = std::move(value);
@@ -383,7 +390,7 @@ State ExpectedState(Proof& proof, const State& initial, const Layout& layout,
   return expected;
 }
 
-bool Equivalent(Proof& proof, const State& actual, const State& expected) {
+bool are_equivalent(Proof& proof, const State& actual, const State& expected) {
   z3::expr_vector properties(proof.context);
   for (const auto& [bank, values] : expected) {
     const auto& outputs = actual.at(bank);
@@ -393,10 +400,10 @@ bool Equivalent(Proof& proof, const State& actual, const State& expected) {
       }
     }
   }
-  return properties.empty() || proof.Proves(z3::mk_and(properties));
+  return properties.empty() || proof.can_prove(z3::mk_and(properties));
 }
 
-void CheckLayout(const Layout& actual, const Layout& expected) {
+void check_layout(const Layout& actual, const Layout& expected) {
   if (actual.size() != expected.size() ||
       !std::equal(actual.begin(), actual.end(), expected.begin(),
                   [](const auto& lhs, const auto& rhs) {
@@ -411,10 +418,10 @@ void CheckLayout(const Layout& actual, const Layout& expected) {
 
 }  // namespace
 
-SynthesisGoal MatmulGoal(TensorBinding lhs, TensorBinding rhs,
-                         TensorBinding output, bool accumulate) {
+SynthesisGoal make_matmul_goal(TensorBinding lhs, TensorBinding rhs,
+                               TensorBinding output, bool accumulate) {
   const auto workload =
-      core::SignedMatmul("matmul", {lhs.type, rhs.type}, {1, 0});
+      core::make_signed_matmul("matmul", {lhs.type, rhs.type}, {1, 0});
   if (output.type.element != workload.output_type.element ||
       output.type.shape != workload.output_type.shape) {
     throw std::invalid_argument(
@@ -426,21 +433,21 @@ SynthesisGoal MatmulGoal(TensorBinding lhs, TensorBinding rhs,
                      workload.body};
   if (accumulate) {
     goal.inputs.emplace("c", goal.output);
-    const auto offset = core::Compute(
+    const auto offset = core::compute(
         core::Op::kAdd,
-        {core::Compute(
-             core::Op::kMultiply,
-             {core::Var(0), core::Constant(goal.output.type.shape[1])}),
-         core::Var(1)});
-    goal.body = core::Compute(
+        {core::compute(core::Op::kMultiply,
+                       {core::make_variable(0),
+                        core::make_constant(goal.output.type.shape[1])}),
+         core::make_variable(1)});
+    goal.body = core::compute(
         core::Op::kWrapI32,
-        {core::Compute(core::Op::kAdd,
-                       {core::Load("c", offset), workload.body})});
+        {core::compute(core::Op::kAdd,
+                       {core::load("c", offset), workload.body})});
   }
   return goal;
 }
 
-std::optional<std::vector<Invocation>> Synthesize(
+std::optional<std::vector<Invocation>> synthesize(
     const std::vector<core::Transition>& instructions,
     const SynthesisGoal& goal, const std::vector<Integer>& immediates) {
   if (instructions.empty()) {
@@ -450,42 +457,43 @@ std::optional<std::vector<Invocation>> Synthesize(
   const std::set<Integer> domain(immediates.begin(), immediates.end());
   std::vector<Candidate> candidates;
   for (const auto& instruction : instructions) {
-    CheckLayout(instruction.state, layout);
+    check_layout(instruction.state, layout);
     std::vector<Integer> operands;
-    Enumerate(instruction, domain, operands, candidates);
+    enumerate(instruction, domain, operands, candidates);
   }
 
   Proof proof;
-  const auto initial = proof.InitialState(layout);
+  const auto initial = proof.make_initial_state(layout);
   State expected;
   try {
-    expected = ExpectedState(proof, initial, layout, goal);
+    expected = build_expected_state(proof, initial, layout, goal);
   } catch (const Unprovable&) {
     throw std::invalid_argument(
         "could not prove that the synthesis goal is defined for all bound "
         "inputs");
   }
-  if (Equivalent(proof, initial, expected)) {
+  if (are_equivalent(proof, initial, expected)) {
     return std::vector<Invocation>{};
   }
 
   std::vector<std::pair<const Candidate*, State>> prefixes;
   for (const auto& candidate : candidates) {
-    auto next = Apply(proof, initial, candidate);
+    auto next = try_apply_candidate(proof, initial, candidate);
     if (!next) {
       continue;
     }
-    if (Equivalent(proof, *next, expected)) {
-      return std::vector<Invocation>{candidate.Call()};
+    if (are_equivalent(proof, *next, expected)) {
+      return std::vector<Invocation>{candidate.to_invocation()};
     }
     prefixes.emplace_back(&candidate, std::move(*next));
   }
 
   for (const auto& [first, state] : prefixes) {
     for (const auto& second : candidates) {
-      const auto next = Apply(proof, state, second);
-      if (next && Equivalent(proof, *next, expected)) {
-        return std::vector<Invocation>{first->Call(), second.Call()};
+      const auto next = try_apply_candidate(proof, state, second);
+      if (next && are_equivalent(proof, *next, expected)) {
+        return std::vector<Invocation>{first->to_invocation(),
+                                       second.to_invocation()};
       }
     }
   }
