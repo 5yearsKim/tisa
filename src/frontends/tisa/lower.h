@@ -4,7 +4,7 @@
 #include <string_view>
 
 #include "src/core/ir.h"
-#include "src/semantics.h"
+#include "src/isa/semantics.h"
 
 namespace tisa {
 

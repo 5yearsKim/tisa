@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "src/isa/semantics.h"
 #include "src/parser/parser.h"
-#include "src/semantics.h"
 
 namespace {
 

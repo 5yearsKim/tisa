@@ -8,7 +8,7 @@
 #include <variant>
 #include <vector>
 
-#include "integer.h"
+#include "src/integer.h"
 
 namespace tisa {
 

@@ -1,0 +1,9 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "synthesis",
+    srcs = ["synthesize.cc"],
+    hdrs = ["synthesize.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//src/core", "@z3//:z3_static"],
+)

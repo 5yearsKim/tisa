@@ -4,9 +4,9 @@
 #include <stdexcept>
 #include <string_view>
 
-#include "src/codegen/gemmini.h"
 #include "src/core/matmul.h"
 #include "src/parser/parser.h"
+#include "src/targets/gemmini/gemmini.h"
 
 namespace {
 

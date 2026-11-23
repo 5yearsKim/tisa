@@ -57,7 +57,7 @@ Supply each state bank once as `BANK=v1,v2,...`. Flatten tile banks by tile,
 then by row within each tile.
 
 The C++ API exposes `LoadProgram` for files and `Parse` for self-contained source
-in [parser.h](src/parser/parser.h). See [semantics.h](src/semantics.h) for `Validate`
+in [parser.h](src/parser/parser.h). See [semantics.h](src/isa/semantics.h) for `Validate`
 and `Execute`. Validation checks expression shapes,
 access bounds, and declared regions under the instruction's preconditions.
 Execution checks that results fit their destination element types before
@@ -66,6 +66,29 @@ committing all writes together.
 Use `writes none` with no `ensures` clauses for an instruction that leaves
 the modeled state unchanged.
 
+## Synthesize a resident tile operation
+
+The synthesizer searches instruction sequences from shortest to longest, up to
+two instructions. It binds the inputs to slots in `spad` and the output to a
+slot in `acc`. Z3 checks the composed TISA Core effects for all initial states
+that fit the declared types. A sequence must satisfy each precondition, produce
+the requested output, and preserve every element outside the output tile at
+completion.
+
+```sh
+bazel run //:tisa-synthesize -- "$PWD/examples/sample/instructions.tisa" matmul 0 1 0
+bazel run //:tisa-synthesize -- "$PWD/examples/sample/instructions.tisa" matmul-accumulate 0 1 0
+```
+
+The first command prints `zero 0` followed by `mma 0 0 1`. The second prints
+only `mma 0 0 1`, since `matmul-accumulate` includes the original output tile
+in the computation. The numbers passed to the CLI select the left input,
+right input, and output slots in that order. The search tries those values as
+instruction operands. You can append more immediate values to widen the search.
+
+This path emits TISA instruction names and operands. It searches rectangular
+accesses and loops whose bounds can be resolved from the chosen operands and
+known values. It accepts a sequence only when Z3 proves it correct.
 
 ## Compile a StableHLO matmul for Gemmini
 

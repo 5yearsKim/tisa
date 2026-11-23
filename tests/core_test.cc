@@ -2,14 +2,16 @@
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-#include "src/codegen/gemmini.h"
 #include "src/core/matmul.h"
 #include "src/frontends/tisa/lower.h"
 #include "src/parser/parser.h"
+#include "src/synthesis/synthesize.h"
+#include "src/targets/gemmini/gemmini.h"
 
 namespace {
 
@@ -73,6 +75,102 @@ void TestSample(const tisa::ValidatedProgram& isa) {
         "invalid Core instruction modified state");
 }
 
+void TestSynthesis(const tisa::ValidatedProgram& sample) {
+  namespace codegen = tisa::codegen;
+  const codegen::TensorBinding a{"spad", 0, {Element::kI8, {2, 2}}};
+  const codegen::TensorBinding b{"spad", 4, {Element::kI8, {2, 2}}};
+  const codegen::TensorBinding c{"acc", 0, {Element::kI32, {2, 2}}};
+  const auto multiply = codegen::MatmulGoal(a, b, c, false);
+  const auto accumulate = codegen::MatmulGoal(a, b, c, true);
+  const auto search = [](const tisa::ValidatedProgram& isa,
+                         const codegen::SynthesisGoal& goal) {
+    std::vector<tisa::core::Transition> instructions;
+    for (const auto& instruction : isa.program().instructions) {
+      instructions.push_back(tisa::LowerInstruction(isa, instruction.name));
+    }
+    return codegen::Synthesize(instructions, goal, {0, 1});
+  };
+  const auto check =
+      [](const std::optional<std::vector<codegen::Invocation>>& result,
+         const std::vector<codegen::Invocation>& expected) {
+        Check(result && result->size() == expected.size(),
+              "synthesis returned an unexpected sequence length");
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+          Check((*result)[i].instruction == expected[i].instruction &&
+                    (*result)[i].operands == expected[i].operands,
+                "synthesis selected an unexpected instruction or operand");
+        }
+      };
+
+  check(search(sample, multiply), {{"zero", {0}}, {"mma", {0, 0, 1}}});
+  const auto sum = search(sample, accumulate);
+  check(sum, {{"mma", {0, 0, 1}}});
+  tisa::State state{
+      {"spad", {1, 2, -3, 4, 1, -1, 0, 1}},
+      {"acc", {std::numeric_limits<std::int32_t>::max(), 2, 3, 4, 5, 6, 7, 8}},
+      {"buf", {1, 2, 3, 4, 5, 6}}};
+  auto expected_state = state;
+  expected_state.at("acc") = {
+      std::numeric_limits<std::int32_t>::min(), 3, 0, 11, 5, 6, 7, 8};
+  const auto& call = sum->front();
+  const auto executed =
+      tisa::Execute(sample, call.instruction, call.operands, state);
+  Check(executed && state == expected_state,
+        "the synthesized accumulation failed with signed overflow");
+
+  const std::string renamed = R"(
+    state {
+      spad: Tile<i8, 2, 2>[2]
+      acc: Tile<i32, 2, 2>[2]
+      flag: i8
+    }
+
+    instruction clear_tile(d: u32) {
+      requires d < 2
+      reads none
+      writes $acc[d]
+      ensures $acc'[d] = [[0, 0], [0, 0]]
+    }
+
+    instruction product(l: u32, r: u32, d: u32) {
+      requires d < 2 && l < 2 && r < 2
+      reads $spad[l], $spad[r], $acc[d]
+      writes $acc[d]
+      ensures $acc'[d] = wrap_i32($acc[d] + matmul_int($spad[l], $spad[r]))
+    }
+  )";
+  const auto renamed_isa = tisa::Validate(tisa::Parse(renamed));
+  check(search(renamed_isa, multiply),
+        {{"clear_tile", {0}}, {"product", {0, 1, 0}}});
+  check(search(renamed_isa, accumulate), {{"product", {0, 1, 0}}});
+
+  const auto replace = [](std::string& source, const std::string& from,
+                          const std::string& to) {
+    const auto offset = source.find(from);
+    Check(offset != std::string::npos, "missing synthesis test fixture text");
+    source.replace(offset, from.size(), to);
+  };
+  auto overwrite = renamed;
+  replace(overwrite, "$spad[r], $acc[d]", "$spad[r]");
+  replace(overwrite, "wrap_i32($acc[d] + matmul_int($spad[l], $spad[r]))",
+          "matmul_int($spad[l], $spad[r])");
+  check(search(tisa::Validate(tisa::Parse(overwrite)), multiply),
+        {{"product", {0, 1, 0}}});
+
+  auto guarded = overwrite;
+  replace(guarded, "r < 2", "r < 2 && $flag <= 126");
+  replace(guarded, "$spad[l], $spad[r]", "$spad[l], $spad[r], $flag");
+  Check(!search(tisa::Validate(tisa::Parse(guarded)), multiply),
+        "an instruction that fails for some initial states was accepted");
+
+  auto clobber = overwrite;
+  replace(clobber, "writes $acc[d]\n      ensures $acc'[d] = matmul_int",
+          "writes $acc[d], $flag\n      ensures $flag' = scalar(0)\n"
+          "      ensures $acc'[d] = matmul_int");
+  Check(!search(tisa::Validate(tisa::Parse(clobber)), multiply),
+        "an instruction that clobbers live state was accepted");
+}
+
 void TestGemmini(const tisa::ValidatedProgram& isa) {
   const auto workload = tisa::core::SignedMatmul(
       "matmul",
@@ -116,7 +214,9 @@ void TestGemmini(const tisa::ValidatedProgram& isa) {
 int main(int argc, char** argv) {
   try {
     Check(argc == 3, "expected sample and Gemmini ISA paths");
-    TestSample(tisa::Validate(tisa::LoadProgram(argv[1])));
+    const auto sample = tisa::Validate(tisa::LoadProgram(argv[1]));
+    TestSample(sample);
+    TestSynthesis(sample);
     TestGemmini(tisa::Validate(tisa::LoadProgram(argv[2])));
     return 0;
   } catch (const std::exception& error) {
