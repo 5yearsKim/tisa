@@ -123,8 +123,8 @@ void TestValidation() {
     instruction bad(c: u32) {
       requires c <= 2
       reads none
-      writes acc[c]
-      ensures acc'[c] = [[0]]
+      writes $acc[c]
+      ensures $acc'[c] = [[0]]
     }
   )",
          "out-of-bounds");
@@ -133,9 +133,9 @@ void TestValidation() {
     state { buf: i8[6] }
     instruction bad(src: u32) {
       requires src < 2
-      reads buf[0 : 1]
-      writes buf[0 : 1]
-      ensures buf'[0 : 1] = buf[src : src + 1]
+      reads $buf[0 : 1]
+      writes $buf[0 : 1]
+      ensures $buf'[0 : 1] = $buf[src : src + 1]
     }
   )",
          "outside declared reads");
@@ -144,9 +144,9 @@ void TestValidation() {
     state { buf: i8[6] }
     instruction bad() {
       requires 0 < 1
-      reads buf[0 : 1]
-      writes buf[0 : 2]
-      ensures buf'[0 : 1] = buf[0 : 1]
+      reads $buf[0 : 1]
+      writes $buf[0 : 2]
+      ensures $buf'[0 : 1] = $buf[0 : 1]
     }
   )",
          "missing equation targets");
@@ -155,10 +155,10 @@ void TestValidation() {
     state { buf: i8[6] }
     instruction bad() {
       requires 0 < 1
-      reads buf[0 : 3]
-      writes buf[0 : 3]
-      ensures buf'[0 : 2] = buf[0 : 2]
-      ensures buf'[1 : 3] = buf[1 : 3]
+      reads $buf[0 : 3]
+      writes $buf[0 : 3]
+      ensures $buf'[0 : 2] = $buf[0 : 2]
+      ensures $buf'[1 : 3] = $buf[1 : 3]
     }
   )",
          "overlapping equation targets");
@@ -167,9 +167,9 @@ void TestValidation() {
     state { buf: i8[6] }
     instruction bad() {
       requires 0 < 1
-      reads buf[0 : 2]
-      writes buf[0 : 2]
-      ensures buf'[0 : 2] = buf[0 : 1]
+      reads $buf[0 : 2]
+      writes $buf[0 : 2]
+      ensures $buf'[0 : 2] = $buf[0 : 1]
     }
   )",
          "slice length mismatch");
@@ -181,8 +181,8 @@ void TestValidation() {
     instruction bad(a: u32) {
       requires a < 2
       reads none
-      writes bank
-      ensures bank' = scalar(a)
+      writes $bank
+      ensures $bank' = scalar(a)
       encoding {
         format rocc_rs1_rs2
         funct = 1
@@ -199,8 +199,8 @@ void TestValidation() {
     instruction bad(a: u32) {
       requires a <= 2
       reads none
-      writes bank
-      ensures bank' = scalar(a)
+      writes $bank
+      ensures $bank' = scalar(a)
       encoding {
         format rocc_rs1_rs2
         funct = 1
@@ -216,9 +216,9 @@ void TestValidation() {
     state { tiles: Tile<i8, 2, 2>[2] }
     instruction bad() {
       requires 0 < 1
-      reads tiles[0]
-      writes tiles[1]
-      ensures tiles'[1] = tiles[1 : 3, 0 : 2]
+      reads $tiles[0]
+      writes $tiles[1]
+      ensures $tiles'[1] = $tiles[1 : 3, 0 : 2]
     }
   )",
          "outside declared reads");
@@ -227,9 +227,9 @@ void TestValidation() {
     state { tiles: Tile<i8, 2, 2>[2] }
     instruction bad() {
       requires 0 < 1
-      reads tiles[0]
-      writes tiles[1 : 3, 0 : 1]
-      ensures tiles'[1 : 3, 0 : 1] = tiles[0 : 1, 0 : 2]
+      reads $tiles[0]
+      writes $tiles[1 : 3, 0 : 1]
+      ensures $tiles'[1 : 3, 0 : 1] = $tiles[0 : 1, 0 : 2]
     }
   )",
          "rectangle shape mismatch");
@@ -237,10 +237,10 @@ void TestValidation() {
   Reject(R"(
     state { ptr: i32 acc: Tile<i32, 1, 1>[2] }
     instruction bad() {
-      requires 0 <= ptr && ptr < 2
+      requires 0 <= $ptr && $ptr < 2
       reads none
-      writes acc[ptr]
-      ensures acc'[ptr] = [[0]]
+      writes $acc[$ptr]
+      ensures $acc'[$ptr] = [[0]]
     }
   )",
          "scalar read is outside declared reads");
@@ -248,13 +248,121 @@ void TestValidation() {
   Reject(R"(
     state { ptr: i32 acc: Tile<i32, 1, 1>[2] }
     instruction bad() {
-      requires ptr < 2
-      reads ptr
-      writes acc[ptr]
-      ensures acc'[ptr] = [[0]]
+      requires $ptr < 2
+      reads $ptr
+      writes $acc[$ptr]
+      ensures $acc'[$ptr] = [[0]]
     }
   )",
          "out-of-bounds");
+
+  Reject(R"(
+    state { ptr: i32 }
+    instruction bad() {
+      requires ptr < 2
+      reads $ptr
+      writes $ptr
+      ensures $ptr' = scalar(0)
+    }
+  )",
+         "unknown operand or local binding 'ptr'");
+}
+
+void TestStateNames() {
+  const auto program = Validate(Parse(R"(
+    state { current: i32 saved: i32 }
+    instruction copy_with_offset(current: u32) {
+      let saved = $current + current
+      requires current < 4
+      reads $current
+      writes $saved
+      ensures $saved' = scalar(saved)
+    }
+  )"));
+  State state{{"current", {10}}, {"saved", {21}}};
+  const auto result = Execute(program, "copy_with_offset", {3}, state);
+  Check(static_cast<bool>(result), result.message);
+  Check(state == State{{"current", {10}}, {"saved", {13}}},
+        "state references, operands, and locals must resolve independently");
+}
+
+void TestBoundedLoops() {
+  const auto program = Validate(Parse(R"(
+    state { tiles: Tile<i32, 1, 1>[2] }
+    instruction add_sum(n: u32) {
+      def tile_at(slot) { $tiles[slot] }
+      requires n <= 2
+      reads $tiles[0], $tiles[1]
+      writes within $tiles[0], $tiles[1]
+      for i in 0 : n limit 2 {
+        ensures $tiles'[i] = tile_at(i) + sum k in 0 : n limit 2 { tile_at(k) }
+      }
+    }
+    instruction reduce(n: u32) {
+      requires n <= 2
+      reads $tiles[0], $tiles[1]
+      writes $tiles[0]
+      ensures $tiles'[0] = sum k in 0 : n limit 2 { $tiles[k] }
+    }
+    instruction reduce_indexed() {
+      requires 0 == 0
+      reads $tiles[0], $tiles[1]
+      writes $tiles[0]
+      ensures $tiles'[0] = sum k in 0 : 2 limit 2 {
+        let square = k * k
+        $tiles[square]
+      }
+    }
+  )"));
+  const State before{{"tiles", {1, 4}}};
+  auto state = before;
+  auto result = Execute(program, "add_sum", {0}, state);
+  Check(static_cast<bool>(result) && state == before,
+        "an empty for must write nothing");
+  result = Execute(program, "add_sum", {2}, state);
+  Check(static_cast<bool>(result) && state == State{{"tiles", {6, 9}}},
+        "each iteration and reduction must read the original tiles");
+  result = Execute(program, "reduce", {0}, state);
+  Check(static_cast<bool>(result) && state == State{{"tiles", {0, 9}}},
+        "an empty sum must return a zero tile");
+  result = Execute(program, "reduce_indexed", {}, state);
+  Check(static_cast<bool>(result) && state == State{{"tiles", {9, 9}}},
+        "reduction bounds must preserve proofs for enumerable index products");
+
+  Reject(R"(
+    state { tile: Tile<i32, 1, 1>[1] }
+    instruction duplicate() {
+      requires 0 < 1
+      reads none
+      writes $tile[0]
+      for i in 0 : 2 limit 2 {
+        ensures $tile'[0] = [[0]]
+      }
+    }
+  )",
+         "overlapping equation targets");
+  Reject(R"(
+    state { tile: Tile<i32, 1, 1>[3] }
+    instruction unbounded(n: u32) {
+      requires n <= 3
+      reads none
+      writes within $tile[0], $tile[1], $tile[2]
+      for i in 0 : n limit 2 {
+        ensures $tile'[i] = [[0]]
+      }
+    }
+  )",
+         "loop can exceed its declared limit");
+  Reject(R"(
+    state { tile: Tile<i32, 1, 1>[1] }
+    instruction empty_max(n: u32) {
+      requires n <= 1
+      reads none
+      writes $tile[0]
+      ensures $tile'[0] = max i in 0 : n limit 1 { [[-4]] }
+    }
+  )",
+         "max requires a nonempty range");
 }
 
 void TestAtomicEquations() {
@@ -262,23 +370,23 @@ void TestAtomicEquations() {
     state { acc: Tile<i32, 1, 1>[2] }
     instruction swap() {
       requires 0 < 1
-      reads acc[0], acc[1]
-      writes acc[0], acc[1]
-      ensures acc'[0] = acc[1]
-      ensures acc'[1] = acc[0]
+      reads $acc[0], $acc[1]
+      writes $acc[0], $acc[1]
+      ensures $acc'[0] = $acc[1]
+      ensures $acc'[1] = $acc[0]
     }
     instruction fail() {
       requires 0 < 1
       reads none
-      writes acc[0], acc[1]
-      ensures acc'[0] = [[5]]
-      ensures acc'[1] = [[18446744073709551620]]
+      writes $acc[0], $acc[1]
+      ensures $acc'[0] = [[5]]
+      ensures $acc'[1] = [[18446744073709551620]]
     }
     instruction wrap() {
       requires 0 < 1
       reads none
-      writes acc[0]
-      ensures acc'[0] = wrap_i32([[18446744073709551620]])
+      writes $acc[0]
+      ensures $acc'[0] = wrap_i32([[18446744073709551620]])
     }
   )"));
 
@@ -297,17 +405,71 @@ void TestAtomicEquations() {
         "mathematical integers can exceed host integer widths");
 }
 
+void TestGuardValidation() {
+  Reject(R"(
+    state { tiles: Tile<i8, 1, 1>[2] }
+    instruction bad(i: u32) {
+      requires i <= 2
+      reads $tiles[0], $tiles[1]
+      writes $tiles[0]
+      ensures $tiles'[0] = if i <= 2 { $tiles[i] } else { [[0]] }
+    }
+  )",
+         "out-of-bounds");
+
+  Reject(R"(
+    state { tiles: Tile<i8, 1, 1>[1] }
+    instruction bad(i: u32) {
+      requires i <= 1
+      reads none
+      writes $tiles[0]
+      ensures $tiles'[0] = if i == 0 { [[1]] } else { [[1, 2]] }
+    }
+  )",
+         "same fixed tile shape");
+}
+
+void TestInstructionImports(const char* entry, const char* cycle) {
+  const auto program = Validate(tisa::LoadProgram(entry));
+  Check(program.program().instructions.size() == 2,
+        "a file reached by two import paths must be loaded once");
+  State state{{"instructions", {0}}};
+  const auto result = Execute(program, "set_two", {}, state);
+  Check(static_cast<bool>(result) && state == State{{"instructions", {2}}},
+        "a module variant can use a base instruction from a relative import");
+
+  Reject(R"(
+    state { value: i32 }
+    import instructions from "base.tisa"
+  )",
+         "instruction imports require loading a program file");
+
+  try {
+    tisa::LoadProgram(cycle);
+  } catch (const std::invalid_argument& error) {
+    Check(std::string_view(error.what()).find("cyclic instruction import") !=
+              std::string_view::npos,
+          error.what());
+    return;
+  }
+  throw std::runtime_error("accepted a cyclic instruction import");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   try {
-    Check(argc == 2, "expected the example instruction file");
+    Check(argc == 4, "expected sample and import fixtures");
     const auto program = Validate(tisa::LoadProgram(argv[1]));
     TestZero(program);
     TestMma(program);
     TestSliceCopy(program);
     TestValidation();
+    TestStateNames();
+    TestBoundedLoops();
     TestAtomicEquations();
+    TestGuardValidation();
+    TestInstructionImports(argv[2], argv[3]);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

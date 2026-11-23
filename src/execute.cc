@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "arithmetic.h"
 #include "semantics.h"
 
 namespace tisa {
@@ -10,14 +11,13 @@ namespace {
 
 using Bindings = std::unordered_map<std::string, Integer>;
 
-bool UsesRegister(const IndexExpr& expression, const Bindings& bindings) {
-  if (const auto* name = std::get_if<std::string>(&expression.node)) {
-    return !bindings.count(*name);
+bool UsesRegister(const IndexExpr& expression) {
+  if (std::holds_alternative<RegisterRef>(expression.node)) {
+    return true;
   }
   if (const auto* operation = std::get_if<IndexArithmetic>(&expression.node)) {
-    return std::any_of(
-        operation->args.begin(), operation->args.end(),
-        [&](const IndexExpr& arg) { return UsesRegister(arg, bindings); });
+    return std::any_of(operation->args.begin(), operation->args.end(),
+                       UsesRegister);
   }
   return false;
 }
@@ -28,11 +28,15 @@ Integer EvaluateIndex(const IndexExpr& expression, const Bindings& bindings,
     return *value;
   }
   if (const auto* name = std::get_if<std::string>(&expression.node)) {
-    const auto bound = bindings.find(*name);
-    if (bound != bindings.end()) {
-      return bound->second;
+    return bindings.at(*name);
+  }
+  if (const auto* reg = std::get_if<RegisterRef>(&expression.node)) {
+    const auto& values = state.at(reg->name);
+    if (reg->index) {
+      const auto slot = EvaluateIndex(*reg->index, bindings, state);
+      return values.at(slot.convert_to<std::size_t>());
     }
-    return state.at(*name).front();
+    return values.front();
   }
 
   const auto& operation = std::get<IndexArithmetic>(expression.node);
@@ -46,6 +50,8 @@ Integer EvaluateIndex(const IndexExpr& expression, const Bindings& bindings,
       return lhs + rhs;
     case IndexArithmetic::Kind::kSubtract:
       return lhs - rhs;
+    case IndexArithmetic::Kind::kMultiply:
+      return lhs * rhs;
     case IndexArithmetic::Kind::kDivide:
     case IndexArithmetic::Kind::kRemainder: {
       // Use Euclidean division, matching the validator's integer arithmetic.
@@ -64,11 +70,33 @@ Integer EvaluateIndex(const IndexExpr& expression, const Bindings& bindings,
   throw std::logic_error("unknown index operation");
 }
 
+std::pair<bool, const char*> CompareValues(Comparison::Op op,
+                                           const Integer& lhs,
+                                           const Integer& rhs) {
+  switch (op) {
+    case Comparison::Op::kLess:
+      return {lhs < rhs, " < "};
+    case Comparison::Op::kLessEqual:
+      return {lhs <= rhs, " <= "};
+    case Comparison::Op::kEqual:
+      return {lhs == rhs, " == "};
+  }
+  throw std::logic_error("unknown comparison");
+}
+
+void BindLocals(const std::vector<Binding>& locals, Bindings& bindings,
+                const State& state) {
+  for (const auto& local : locals) {
+    bindings.emplace(local.name, EvaluateIndex(local.value, bindings, state));
+  }
+}
+
 struct Span {
   std::size_t offset;
   std::size_t rows;
   std::size_t cols;
   std::size_t stride;
+  bool checked_grid = false;
 
   std::size_t Size() const { return rows * cols; }
 };
@@ -85,9 +113,11 @@ struct Update {
 
 class Evaluation {
  public:
-  Evaluation(const Program& program, const Bindings& bindings,
-             const State& state)
-      : bindings_(bindings), state_(state) {
+  Evaluation(const Program& program, const Instruction& instruction,
+             const Bindings& function_scope, const State& state)
+      : instruction_(instruction),
+        function_scope_(function_scope),
+        state_(state) {
     for (const auto& bank : program.banks) {
       banks_.emplace(bank.name, &bank);
     }
@@ -97,21 +127,24 @@ class Evaluation {
     return *banks_.at(location.bank);
   }
 
-  Span Resolve(const Location& location) const {
+  Span Resolve(const Location& location, const Bindings& bindings) const {
     const auto& bank = BankOf(location);
+    if (location.grid) {
+      return ResolveGrid(*location.grid, bank, bindings);
+    }
     if (bank.is_register) {
       return {0, 1, 1, 1};
     }
-    const Integer begin = EvaluateIndex(location.start, bindings_, state_);
+    const Integer begin = EvaluateIndex(location.start, bindings, state_);
     const Integer end = location.end
-                            ? EvaluateIndex(*location.end, bindings_, state_)
+                            ? EvaluateIndex(*location.end, bindings, state_)
                             : begin + 1;
     if (location.columns) {
       const auto shape = *bank.type.tile;
       const Integer first_column =
-          EvaluateIndex(location.columns->begin, bindings_, state_);
+          EvaluateIndex(location.columns->begin, bindings, state_);
       const Integer past_column =
-          EvaluateIndex(location.columns->end, bindings_, state_);
+          EvaluateIndex(location.columns->end, bindings, state_);
       if (begin < 0 || begin > end || end > bank.size * shape.rows ||
           first_column < 0 || first_column > past_column ||
           past_column > shape.cols) {
@@ -137,9 +170,10 @@ class Evaluation {
     return {first, 1, count, count};
   }
 
-  std::vector<Integer> Evaluate(const Expression& expression) const {
+  std::vector<Integer> Evaluate(const Expression& expression,
+                                const Bindings& bindings) const {
     if (const auto* location = std::get_if<Location>(&expression.node)) {
-      const auto span = Resolve(*location);
+      const auto span = Resolve(*location, bindings);
       const auto& values = state_.at(location->bank);
       std::vector<Integer> result;
       result.reserve(span.Size());
@@ -157,15 +191,61 @@ class Evaluation {
       return values;
     }
     if (const auto* scalar = std::get_if<IndexExpr>(&expression.node)) {
-      return {EvaluateIndex(*scalar, bindings_, state_)};
+      return {EvaluateIndex(*scalar, bindings, state_)};
+    }
+
+    if (const auto* reduction = std::get_if<Reduction>(&expression.node)) {
+      const auto shape = *expression.type->tile;
+      std::vector<Integer> result(shape.rows * shape.cols);
+      const auto begin =
+          EvaluateIndex(reduction->range.bounds.begin, bindings, state_);
+      const auto end =
+          EvaluateIndex(reduction->range.bounds.end, bindings, state_);
+      for (Integer i = begin; i < end; ++i) {
+        auto scope = bindings;
+        scope.emplace(reduction->range.iterator, i);
+        BindLocals(reduction->locals, scope, state_);
+        const auto term = Evaluate(reduction->body.front(), scope);
+        for (std::size_t element = 0; element < result.size(); ++element) {
+          if (reduction->kind == Reduction::Kind::kSum) {
+            result[element] += term[element];
+          } else if (i == begin || result[element] < term[element]) {
+            result[element] = term[element];
+          }
+        }
+      }
+      return result;
+    }
+    if (const auto* call = std::get_if<Call>(&expression.node)) {
+      const auto function = std::find_if(
+          instruction_.functions.begin(), instruction_.functions.end(),
+          [&](const Function& item) { return item.name == call->name; });
+      auto scope = function_scope_;
+      for (std::size_t i = 0; i < call->args.size(); ++i) {
+        scope.emplace(function->params[i],
+                      EvaluateIndex(call->args[i], bindings, state_));
+      }
+      BindLocals(function->locals, scope, state_);
+      return Evaluate(function->result, scope);
+    }
+    if (const auto* guarded =
+            std::get_if<GuardedExpression>(&expression.node)) {
+      const bool holds = std::all_of(
+          guarded->conditions.begin(), guarded->conditions.end(),
+          [&](const Comparison& condition) {
+            const auto lhs = EvaluateIndex(condition.lhs, bindings, state_);
+            const auto rhs = EvaluateIndex(condition.rhs, bindings, state_);
+            return CompareValues(condition.op, lhs, rhs).first;
+          });
+      return Evaluate(guarded->branches[holds ? 0 : 1], bindings);
     }
 
     const auto& operation = std::get<Operation>(expression.node);
-    auto lhs = Evaluate(operation.args.front());
+    auto lhs = Evaluate(operation.args.front(), bindings);
     switch (operation.kind) {
       case Operation::Kind::kAdd:
         for (std::size_t arg = 1; arg < operation.args.size(); ++arg) {
-          const auto rhs = Evaluate(operation.args[arg]);
+          const auto rhs = Evaluate(operation.args[arg], bindings);
           for (std::size_t i = 0; i < lhs.size(); ++i) {
             lhs[i] += rhs[i];
           }
@@ -173,17 +253,25 @@ class Evaluation {
         return lhs;
       case Operation::Kind::kMatmul:
         return Matmul(lhs, *operation.args[0].type->tile,
-                      Evaluate(operation.args[1]),
+                      Evaluate(operation.args[1], bindings),
                       *operation.args[1].type->tile);
       case Operation::Kind::kScale: {
-        const auto factor = Evaluate(operation.args[1]).front();
+        const auto factor = Evaluate(operation.args[1], bindings).front();
         for (auto& value : lhs) {
           value *= factor;
         }
         return lhs;
       }
+      case Operation::Kind::kClamp: {
+        const auto lower = Evaluate(operation.args[1], bindings).front();
+        const auto upper = Evaluate(operation.args[2], bindings).front();
+        for (auto& value : lhs) {
+          value = std::clamp(value, lower, upper);
+        }
+        return lhs;
+      }
       case Operation::Kind::kTransposeIf: {
-        if (Evaluate(operation.args[1]).front() != 0) {
+        if (Evaluate(operation.args[1], bindings).front() != 0) {
           const auto dimension = expression.type->tile->rows;
           for (std::size_t row = 0; row < dimension; ++row) {
             for (std::size_t col = row + 1; col < dimension; ++col) {
@@ -194,21 +282,14 @@ class Evaluation {
         return lhs;
       }
       case Operation::Kind::kWrapI32: {
-        const Integer modulus = Integer(1) << 32;
-        const Integer sign = Integer(1) << 31;
         for (auto& value : lhs) {
-          value %= modulus;
-          if (value < 0) {
-            value += modulus;
-          }
-          if (value >= sign) {
-            value -= modulus;
-          }
+          value = WrapI32(value);
         }
         return lhs;
       }
       case Operation::Kind::kPad: {
-        const auto input = Resolve(std::get<Location>(operation.args[0].node));
+        const auto input =
+            Resolve(std::get<Location>(operation.args[0].node), bindings);
         const auto output = *expression.type->tile;
         std::vector<Integer> padded(output.rows * output.cols);
         for (std::size_t row = 0; row < input.rows; ++row) {
@@ -219,10 +300,12 @@ class Evaluation {
       }
       case Operation::Kind::kCrop: {
         const auto input = *operation.args[0].type->tile;
-        const auto rows =
-            Evaluate(operation.args[1]).front().convert_to<std::size_t>();
-        const auto cols =
-            Evaluate(operation.args[2]).front().convert_to<std::size_t>();
+        const auto rows = Evaluate(operation.args[1], bindings)
+                              .front()
+                              .convert_to<std::size_t>();
+        const auto cols = Evaluate(operation.args[2], bindings)
+                              .front()
+                              .convert_to<std::size_t>();
         std::vector<Integer> cropped;
         cropped.reserve(rows * cols);
         for (std::size_t row = 0; row < rows; ++row) {
@@ -236,24 +319,31 @@ class Evaluation {
   }
 
  private:
-  static std::vector<Integer> Matmul(const std::vector<Integer>& lhs,
-                                     TileShape left_shape,
-                                     const std::vector<Integer>& rhs,
-                                     TileShape right_shape) {
-    std::vector<Integer> result(left_shape.rows * right_shape.cols);
-    for (std::size_t row = 0; row < left_shape.rows; ++row) {
-      for (std::size_t col = 0; col < right_shape.cols; ++col) {
-        Integer& sum = result[row * right_shape.cols + col];
-        for (std::size_t k = 0; k < left_shape.cols; ++k) {
-          sum +=
-              lhs[row * left_shape.cols + k] * rhs[k * right_shape.cols + col];
-        }
-      }
+  Span ResolveGrid(const Grid& grid, const Bank& bank,
+                   const Bindings& bindings) const {
+    const auto rows = EvaluateIndex(grid.rows, bindings, state_);
+    const auto cols = EvaluateIndex(grid.cols, bindings, state_);
+    if (rows == 0 || cols == 0) {
+      return {0, 0, 0, 0, true};
     }
-    return result;
+    const auto offset = EvaluateIndex(grid.byte_offset, bindings, state_);
+    const Integer stride =
+        rows == 1 ? Integer(0)
+                  : EvaluateIndex(grid.byte_stride, bindings, state_);
+    const unsigned width = bank.type.element == IntegerKind::kI8 ? 1 : 4;
+    const auto capacity = bank.size * bank.ElementsPerSlot();
+    if (rows < 0 || cols < 0 || offset < 0 || stride < 0 ||
+        offset % width != 0 || stride % width != 0 || rows * cols > capacity ||
+        offset / width + (rows - 1) * (stride / width) + cols > capacity) {
+      throw AccessFault{bank.name};
+    }
+    return {(offset / width).convert_to<std::size_t>(),
+            rows.convert_to<std::size_t>(), cols.convert_to<std::size_t>(),
+            (stride / width).convert_to<std::size_t>(), true};
   }
 
-  const Bindings& bindings_;
+  const Instruction& instruction_;
+  const Bindings& function_scope_;
   const State& state_;
   std::unordered_map<std::string, const Bank*> banks_;
 };
@@ -264,6 +354,65 @@ bool Fits(const Integer& value, IntegerKind kind) {
   }
   return value >= std::numeric_limits<std::int32_t>::min() &&
          value <= std::numeric_limits<std::int32_t>::max();
+}
+
+bool Overlap(const Span& lhs, const Span& rhs) {
+  for (std::size_t i = 0; i < lhs.rows; ++i) {
+    const auto left = lhs.offset + i * lhs.stride;
+    for (std::size_t j = 0; j < rhs.rows; ++j) {
+      const auto right = rhs.offset + j * rhs.stride;
+      if (lhs.cols != 0 && rhs.cols != 0 && left < right + rhs.cols &&
+          right < left + lhs.cols) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+ExecutionResult Stage(const std::vector<Statement>& statements,
+                      const Evaluation& evaluation, const Bindings& bindings,
+                      State& state, std::vector<Update>& updates) {
+  for (const auto& statement : statements) {
+    if (const auto* loop = std::get_if<ForLoop>(&statement.node)) {
+      const auto begin =
+          EvaluateIndex(loop->range.bounds.begin, bindings, state);
+      const auto end = EvaluateIndex(loop->range.bounds.end, bindings, state);
+      for (Integer i = begin; i < end; ++i) {
+        auto scope = bindings;
+        scope.emplace(loop->range.iterator, i);
+        BindLocals(loop->locals, scope, state);
+        if (auto result = Stage(loop->body, evaluation, scope, state, updates);
+            !result) {
+          return result;
+        }
+      }
+      continue;
+    }
+    const auto& equation = std::get<Equation>(statement.node);
+    const auto span = evaluation.Resolve(equation.target, bindings);
+    const auto& bank = evaluation.BankOf(equation.target);
+    auto& destination = state.at(bank.name);
+    if ((span.checked_grid && span.rows > 1 && span.stride < span.cols) ||
+        std::any_of(updates.begin(), updates.end(), [&](const Update& old) {
+          return &old.destination == &destination &&
+                 (span.checked_grid || old.span.checked_grid) &&
+                 Overlap(old.span, span);
+        })) {
+      return {Fault::kPrecondition,
+              "overlapping checked updates in '" + bank.name + "'"};
+    }
+    auto& update = updates.emplace_back(Update{destination, span, {}});
+    update.values.reserve(span.Size());
+    for (const auto& value : evaluation.Evaluate(equation.rhs, bindings)) {
+      if (!Fits(value, bank.type.element)) {
+        return {Fault::kUnrepresentable,
+                "result is outside element range in '" + bank.name + "'"};
+      }
+      update.values.push_back(value.convert_to<std::int32_t>());
+    }
+  }
+  return {Fault::kNone, {}};
 }
 
 ExecutionResult CheckState(const Program& program, const State& state) {
@@ -330,30 +479,14 @@ ExecutionResult Execute(const ValidatedProgram& validated,
   };
   const auto check_condition =
       [&](const Comparison& condition) -> ExecutionResult {
-    if (UsesRegister(condition.lhs, bindings) ||
-        UsesRegister(condition.rhs, bindings)) {
+    if (UsesRegister(condition.lhs) || UsesRegister(condition.rhs)) {
       if (auto result = check_state(); !result) {
         return result;
       }
     }
     const auto lhs = EvaluateIndex(condition.lhs, bindings, state);
     const auto rhs = EvaluateIndex(condition.rhs, bindings, state);
-    bool holds = false;
-    const char* comparison = "";
-    switch (condition.op) {
-      case Comparison::Op::kLess:
-        holds = lhs < rhs;
-        comparison = " < ";
-        break;
-      case Comparison::Op::kLessEqual:
-        holds = lhs <= rhs;
-        comparison = " <= ";
-        break;
-      case Comparison::Op::kEqual:
-        holds = lhs == rhs;
-        comparison = " == ";
-        break;
-    }
+    const auto [holds, comparison] = CompareValues(condition.op, lhs, rhs);
     if (!holds) {
       return {Fault::kPrecondition, "precondition failed for '" + name + "': " +
                                         lhs.str() + comparison + rhs.str()};
@@ -363,7 +496,7 @@ ExecutionResult Execute(const ValidatedProgram& validated,
   const auto bind_locals =
       [&](const std::vector<Binding>& locals) -> ExecutionResult {
     for (const auto& local : locals) {
-      if (UsesRegister(local.value, bindings)) {
+      if (UsesRegister(local.value)) {
         if (auto result = check_state(); !result) {
           return result;
         }
@@ -375,6 +508,7 @@ ExecutionResult Execute(const ValidatedProgram& validated,
   if (auto result = bind_locals(instruction->locals); !result) {
     return result;
   }
+  const auto function_scope = bindings;
   for (const auto& condition : instruction->preconditions) {
     if (auto result = check_condition(condition); !result) {
       return result;
@@ -400,22 +534,13 @@ ExecutionResult Execute(const ValidatedProgram& validated,
     return result;
   }
 
-  const Evaluation evaluation(program, bindings, state);
+  const Evaluation evaluation(program, *instruction, function_scope, state);
   std::vector<Update> updates;
   try {
-    for (const auto& equation : effects->equations) {
-      const auto span = evaluation.Resolve(equation.target);
-      const auto& bank = evaluation.BankOf(equation.target);
-      auto& update =
-          updates.emplace_back(Update{state.at(bank.name), span, {}});
-      update.values.reserve(span.Size());
-      for (const auto& value : evaluation.Evaluate(equation.rhs)) {
-        if (!Fits(value, bank.type.element)) {
-          return {Fault::kUnrepresentable,
-                  "result is outside element range in '" + bank.name + "'"};
-        }
-        update.values.push_back(value.convert_to<std::int32_t>());
-      }
+    if (auto result =
+            Stage(effects->statements, evaluation, bindings, state, updates);
+        !result) {
+      return result;
     }
   } catch (const AccessFault& fault) {
     return {Fault::kOutOfBounds,

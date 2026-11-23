@@ -36,7 +36,13 @@ cc_library(
 
 cc_library(
     name = "semantics",
-    srcs = ["src/encoding.cc", "src/encoding_internal.h", "src/execute.cc", "src/validate.cc"],
+    srcs = [
+        "src/arithmetic.h",
+        "src/encoding.cc",
+        "src/encoding_internal.h",
+        "src/execute.cc",
+        "src/validate.cc",
+    ],
     hdrs = ["src/semantics.h"],
     deps = [":ast", "@z3//:z3_static"],
 )
@@ -51,8 +57,19 @@ cc_test(
     name = "tisa_test",
     size = "small",
     srcs = ["tests/tisa_test.cc"],
-    args = ["$(location examples/sample/instructions.tisa)"],
-    data = ["examples/sample/instructions.tisa", "examples/sample/state.tisa"],
+    args = [
+        "$(location examples/sample/instructions.tisa)",
+        "$(location tests/imports/program.tisa)",
+        "$(location tests/imports/cycle.tisa)",
+    ],
+    data = [
+        "examples/sample/instructions.tisa",
+        "examples/sample/state.tisa",
+        "tests/imports/base.tisa",
+        "tests/imports/cycle.tisa",
+        "tests/imports/family/variant.tisa",
+        "tests/imports/program.tisa",
+    ],
     deps = [":parser", ":semantics"],
 )
 
@@ -61,6 +78,12 @@ cc_test(
     size = "small",
     srcs = ["tests/gemmini_test.cc"],
     args = ["$(location examples/gemmini/instructions.tisa)"],
-    data = ["examples/gemmini/instructions.tisa", "examples/gemmini/state.tisa"],
+    data = [
+        "examples/gemmini/convolution.tisa",
+        "examples/gemmini/data_movement.tisa",
+        "examples/gemmini/instructions.tisa",
+        "examples/gemmini/matmul.tisa",
+        "examples/gemmini/state.tisa",
+    ],
     deps = [":parser", ":semantics"],
 )

@@ -1,8 +1,10 @@
 #include "parser.h"
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -120,8 +122,16 @@ std::vector<Bank> Translate(TisaParser::StateBlockContext* state) {
 IndexExpr Translate(TisaParser::IndexExprContext* context);
 
 IndexExpr Translate(TisaParser::IndexAtomContext* atom) {
-  if (atom->ID()) {
-    return {atom->ID()->getText()};
+  if (atom->name) {
+    return {atom->name->getText()};
+  }
+  if (atom->registerName) {
+    RegisterRef reg{atom->registerName->getText(), nullptr};
+    if (atom->registerIndex) {
+      reg.index =
+          std::make_shared<const IndexExpr>(Translate(atom->registerIndex));
+    }
+    return {std::move(reg)};
   }
   if (atom->UINT()) {
     return {ParseLiteral(atom->UINT()->getText())};
@@ -138,7 +148,11 @@ IndexExpr Translate(TisaParser::IndexAtomContext* atom) {
 }
 
 IndexExpr Translate(TisaParser::IndexFactorContext* factor) {
-  auto lhs = Translate(factor->indexAtom());
+  auto lhs = Translate(factor->base);
+  if (factor->factor) {
+    return {IndexArithmetic{IndexArithmetic::Kind::kMultiply,
+                            {std::move(lhs), Translate(factor->factor)}}};
+  }
   if (!factor->op) {
     return lhs;
   }
@@ -173,6 +187,11 @@ Location Translate(antlr4::tree::TerminalNode* bank,
     return location;
   }
   const auto indices = selection->indexExpr();
+  if (selection->grid) {
+    location.grid = Grid{Translate(indices[0]), Translate(indices[1]),
+                         Translate(indices[2]), Translate(indices[3])};
+    return location;
+  }
   location.start = Translate(indices[0]);
   if (indices.size() >= 2) {
     location.end = Translate(indices[1]);
@@ -194,13 +213,57 @@ std::vector<Location> Translate(TisaParser::LocationsContext* context) {
 }
 
 Expression Translate(TisaParser::ExpressionContext* context);
+Comparison Translate(TisaParser::ComparisonContext* comparison);
+
+std::vector<Binding> TranslateBindings(
+    const std::vector<TisaParser::BindingContext*>& contexts) {
+  std::vector<Binding> bindings;
+  for (auto* binding : contexts) {
+    bindings.push_back(
+        {binding->ID()->getText(), Translate(binding->indexExpr())});
+  }
+  return bindings;
+}
+
+LoopRange Translate(TisaParser::LoopRangeContext* context) {
+  return {context->ID()->getText(),
+          {Translate(context->indexExpr(0)), Translate(context->indexExpr(1))},
+          Dimension(context->UINT())};
+}
 
 Expression Translate(TisaParser::PrimaryContext* primary) {
   if (auto* location = primary->location()) {
     return {Translate(location->ID(), location->selection()), std::nullopt};
   }
-  if (auto* scalar = primary->indexExpr()) {
-    return {Translate(scalar), std::nullopt};
+  if (primary->loopRange()) {
+    const auto kind = primary->reduction->getText() == "sum"
+                          ? Reduction::Kind::kSum
+                          : Reduction::Kind::kMax;
+    return {Reduction{kind,
+                      Translate(primary->loopRange()),
+                      TranslateBindings(primary->binding()),
+                      {Translate(primary->expression(0))}},
+            std::nullopt};
+  }
+  if (auto* guarded = primary->guardedExpression()) {
+    GuardedExpression result;
+    for (auto* condition : guarded->comparison()) {
+      result.conditions.push_back(Translate(condition));
+    }
+    for (auto* branch : guarded->expression()) {
+      result.branches.push_back(Translate(branch));
+    }
+    return {std::move(result), std::nullopt};
+  }
+  if (primary->name) {
+    Call call{primary->name->getText(), {}};
+    for (auto* arg : primary->indexExpr()) {
+      call.args.push_back(Translate(arg));
+    }
+    return {std::move(call), std::nullopt};
+  }
+  if (!primary->indexExpr().empty()) {
+    return {Translate(primary->indexExpr(0)), std::nullopt};
   }
 
   if (auto* literal = primary->tileLiteral()) {
@@ -224,6 +287,8 @@ Expression Translate(TisaParser::PrimaryContext* primary) {
     kind = Operation::Kind::kMatmul;
   } else if (name == "scale_int") {
     kind = Operation::Kind::kScale;
+  } else if (name == "clamp_int") {
+    kind = Operation::Kind::kClamp;
   } else if (name == "pad_tile") {
     kind = Operation::Kind::kPad;
   } else if (name == "crop_tile") {
@@ -271,14 +336,27 @@ std::vector<Comparison> Translate(
   return conditions;
 }
 
+Statement Translate(TisaParser::StatementContext* context) {
+  if (auto* equation = context->equation()) {
+    return {Equation{Translate(equation->ID(), equation->selection()),
+                     Translate(equation->expression())}};
+  }
+  ForLoop loop{Translate(context->loopRange()),
+               TranslateBindings(context->binding()),
+               {}};
+  for (auto* child : context->statement()) {
+    loop.body.push_back(Translate(child));
+  }
+  return {std::move(loop)};
+}
+
 Effects Translate(TisaParser::EffectsContext* context) {
   Effects effects;
   effects.reads = Translate(context->readList);
   effects.writes = Translate(context->writeList);
-  for (auto* equation : context->equation()) {
-    effects.equations.push_back(
-        {Translate(equation->ID(), equation->selection()),
-         Translate(equation->expression())});
+  effects.writes_within = context->upperBound != nullptr;
+  for (auto* statement : context->statement()) {
+    effects.statements.push_back(Translate(statement));
   }
   return effects;
 }
@@ -286,10 +364,7 @@ Effects Translate(TisaParser::EffectsContext* context) {
 Effects Translate(TisaParser::BranchContext* context) {
   auto effects = Translate(context->effects());
   effects.preconditions = Translate(context->requirements());
-  for (auto* binding : context->binding()) {
-    effects.locals.push_back(
-        {binding->ID()->getText(), Translate(binding->indexExpr())});
-  }
+  effects.locals = TranslateBindings(context->binding());
   return effects;
 }
 
@@ -327,9 +402,16 @@ Instruction Translate(TisaParser::InstructionContext* context) {
     const unsigned width = type == "u16" ? 16 : type == "u32" ? 32 : 64;
     instruction.operands.push_back({operand->ID()->getText(), width});
   }
-  for (auto* binding : context->binding()) {
-    instruction.locals.push_back(
-        {binding->ID()->getText(), Translate(binding->indexExpr())});
+  instruction.locals = TranslateBindings(context->binding());
+  for (auto* definition : context->helperDefinition()) {
+    Function function{definition->ID(0)->getText(),
+                      {},
+                      TranslateBindings(definition->binding()),
+                      Translate(definition->expression())};
+    for (auto* param : definition->param) {
+      function.params.push_back(param->getText());
+    }
+    instruction.functions.push_back(std::move(function));
   }
   instruction.preconditions = Translate(context->requirements());
   if (context->comparison()) {
@@ -345,6 +427,110 @@ Instruction Translate(TisaParser::InstructionContext* context) {
   return instruction;
 }
 
+Instruction Translate(TisaParser::InstructionVariantContext* context,
+                      const std::vector<Instruction>& instructions) {
+  const auto base = context->base->getText();
+  const auto variant = context->name->getText();
+  const auto source = std::find_if(
+      instructions.begin(), instructions.end(),
+      [&](const Instruction& instruction) { return instruction.name == base; });
+  if (source == instructions.end() || !source->encoding) {
+    throw std::invalid_argument("variant '" + variant +
+                                "' requires an earlier encoded instruction '" +
+                                base + "'");
+  }
+  Instruction instruction = *source;
+  const auto name = context->local->getText();
+  const auto binding =
+      std::find_if(instruction.locals.begin(), instruction.locals.end(),
+                   [&](const Binding& local) { return local.name == name; });
+  if (binding == instruction.locals.end() ||
+      !std::holds_alternative<Integer>(binding->value.node)) {
+    throw std::invalid_argument("variant '" + variant +
+                                "' must override a top-level literal binding");
+  }
+  instruction.name = variant;
+  binding->value.node = ParseLiteral(context->value->getText());
+  instruction.encoding->funct = Size(context->function->getText());
+  return instruction;
+}
+
+std::filesystem::path ResolveImport(antlr4::tree::TerminalNode* token,
+                                    const std::filesystem::path* path,
+                                    std::string_view kind) {
+  const std::string prefix = std::string(kind) + " import";
+  if (!path) {
+    throw std::invalid_argument(prefix + "s require loading a program file");
+  }
+  const auto quoted = token->getText();
+  const std::filesystem::path imported(quoted.substr(1, quoted.size() - 2));
+  if (!imported.is_relative() || imported.has_root_path()) {
+    throw std::invalid_argument(prefix + " path must be relative");
+  }
+  return path->parent_path() / imported;
+}
+
+void AppendDefinitions(TisaParser::InstructionBodyContext* body,
+                       std::vector<Instruction>& instructions) {
+  for (auto* definition : body->instructionDefinition()) {
+    if (auto* instruction = definition->instruction()) {
+      instructions.push_back(Translate(instruction));
+    } else {
+      instructions.push_back(
+          Translate(definition->instructionVariant(), instructions));
+    }
+  }
+}
+
+std::filesystem::path FileIdentity(const std::filesystem::path& path) {
+  std::error_code error;
+  auto identity = std::filesystem::canonical(path, error);
+  if (error) {
+    throw std::invalid_argument("cannot resolve '" + path.string() +
+                                "': " + error.message());
+  }
+  return identity;
+}
+
+class InstructionFiles {
+ public:
+  InstructionFiles(const std::filesystem::path& root,
+                   std::vector<Instruction>& instructions)
+      : instructions_(instructions), active_{FileIdentity(root)} {}
+
+  void Append(TisaParser::InstructionBodyContext* body,
+              const std::filesystem::path& path) {
+    for (auto* import : body->instructionImport()) {
+      const auto kind = import->kind->getText();
+      if (kind != "instructions") {
+        throw std::invalid_argument("unknown import kind '" + kind + "'");
+      }
+      const auto imported = ResolveImport(import->PATH(), &path, "instruction");
+      const auto identity = FileIdentity(imported);
+      if (active_.count(identity)) {
+        throw std::invalid_argument("cyclic instruction import of '" +
+                                    imported.string() + "'");
+      }
+      if (loaded_.count(identity)) {
+        continue;
+      }
+      active_.insert(identity);
+      ParseFile(imported, [&](std::string_view source) {
+        ParseSession session(source);
+        Append(session.parser().instructionFile()->instructionBody(), imported);
+      });
+      active_.erase(identity);
+      loaded_.insert(identity);
+    }
+    AppendDefinitions(body, instructions_);
+  }
+
+ private:
+  std::vector<Instruction>& instructions_;
+  std::set<std::filesystem::path> active_;
+  std::set<std::filesystem::path> loaded_;
+};
+
 Program ParseProgram(std::string_view source,
                      const std::filesystem::path* path) {
   ParseSession session(source);
@@ -353,23 +539,22 @@ Program ParseProgram(std::string_view source,
   if (auto* state = tree->stateBlock()) {
     program.banks = Translate(state);
   } else {
+    const auto imported =
+        ResolveImport(tree->stateImport()->PATH(), path, "state");
+    program.banks = ParseFile(imported, [](std::string_view state_source) {
+      ParseSession state(state_source);
+      return Translate(state.parser().stateFile()->stateBlock());
+    });
+  }
+  auto* body = tree->instructionBody();
+  if (body->instructionImport().empty()) {
+    AppendDefinitions(body, program.instructions);
+  } else {
     if (!path) {
       throw std::invalid_argument(
-          "state imports require loading a program file");
+          "instruction imports require loading a program file");
     }
-    const auto quoted = tree->stateImport()->PATH()->getText();
-    const std::filesystem::path imported(quoted.substr(1, quoted.size() - 2));
-    if (!imported.is_relative() || imported.has_root_path()) {
-      throw std::invalid_argument("state import path must be relative");
-    }
-    program.banks = ParseFile(
-        path->parent_path() / imported, [](std::string_view state_source) {
-          ParseSession state(state_source);
-          return Translate(state.parser().stateFile()->stateBlock());
-        });
-  }
-  for (auto* instruction : tree->instruction()) {
-    program.instructions.push_back(Translate(instruction));
+    InstructionFiles(*path, program.instructions).Append(body, *path);
   }
   return program;
 }
