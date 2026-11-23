@@ -1,0 +1,4 @@
+state { instructions: i32 }
+
+import instructions from "family/variant.tisa"
+import instructions from "base.tisa"

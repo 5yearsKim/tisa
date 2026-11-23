@@ -3,7 +3,8 @@ state {
   dram_i32: Tile<i32, 2, 2>[4]
   spad:     Tile<i8, 2, 2>[8]
   acc:      Tile<i32, 2, 2>[4]
-  load_stride: i32
+  load_stride: i32[3]
+  load_narrow: i8[3]
   store_stride: i32
   weight_stationary: i8
   transpose_a: i8
@@ -19,4 +20,70 @@ state {
   weights_ready: i8
   os_sums: Tile<i32, 2, 2>[1]
   os_ready: i8
+  loop_i: i32
+  loop_j: i32
+  loop_k: i32
+  loop_pad_i: i32
+  loop_pad_j: i32
+  loop_pad_k: i32
+  loop_a: i32
+  loop_b: i32
+  loop_d: i32
+  loop_c: i32
+  loop_a_stride: i32
+  loop_b_stride: i32
+  loop_d_stride: i32
+  loop_c_stride: i32
+  loop_a_row: i32
+  loop_b_end: i32
+  conv_batch_size: i32
+  conv_in_rows: i32
+  conv_in_channels: i32
+  conv_out_channels: i32
+  conv_out_rows: i32
+  conv_pool_out_rows: i32
+  conv_out_cols: i32
+  conv_stride: i32
+  conv_padding: i32
+  conv_pool_padding: i32
+  conv_pool_stride: i32
+  conv_pool_size: i32
+  conv_pool_out_cols: i32
+  conv_kernel_dim: i32
+  conv_ochs: i32
+  conv_pocols: i32
+  conv_porows: i32
+  conv_batches: i32
+  conv_lpad: i32
+  conv_kchs: i32
+  conv_kcols: i32
+  conv_krows: i32
+  conv_in_cols: i32
+  conv_plpad: i32
+  conv_dpad: i32
+  conv_upad: i32
+  conv_rpad: i32
+  conv_kernel_dilation: i32
+  conv_pdpad: i32
+  conv_pupad: i32
+  conv_prpad: i32
+  conv_orows: i32
+  conv_ocols: i32
+  conv_out_stride: i32
+  conv_weight_stride: i32
+  conv_in_stride: i32
+  conv_weight_addr_lo: i32
+  conv_weight_addr_hi: i32
+  conv_output_addr_lo: i32
+  conv_output_addr_hi: i32
+  conv_bias_addr_lo: i32
+  conv_bias_addr_hi: i32
+  conv_input_addr_lo: i32
+  conv_input_addr_hi: i32
+  store_relu: i8
+  conv_half: i8
+  conv_stage_half: i8
+  conv_input_tiles: Tile<i8, 1, 1>[128]
+  conv_weight_tiles: Tile<i8, 1, 1>[32]
+  conv_sums: Tile<i32, 1, 1>[128]
 }

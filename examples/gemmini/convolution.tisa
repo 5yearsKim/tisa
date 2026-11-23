@@ -1,0 +1,424 @@
+instruction loop_conv_ws_config_1(batch_size: u16, in_rows: u16, in_channels: u16,
+                                  out_channels: u16, out_rows: u16, pool_out_rows: u16,
+                                  out_cols: u16, stride: u16, padding: u16) {
+  requires stride < 256 && padding < 256
+  reads none
+  writes $conv_batch_size, $conv_in_rows, $conv_in_channels, $conv_out_channels,
+         $conv_out_rows, $conv_pool_out_rows, $conv_out_cols, $conv_stride, $conv_padding
+  ensures $conv_batch_size' = scalar(batch_size)
+  ensures $conv_in_rows' = scalar(in_rows)
+  ensures $conv_in_channels' = scalar(in_channels)
+  ensures $conv_out_channels' = scalar(out_channels)
+  ensures $conv_out_rows' = scalar(out_rows)
+  ensures $conv_pool_out_rows' = scalar(pool_out_rows)
+  ensures $conv_out_cols' = scalar(out_cols)
+  ensures $conv_stride' = scalar(stride)
+  ensures $conv_padding' = scalar(padding)
+
+  encoding {
+    format rocc_rs1_rs2
+    funct = 16
+    rs1[0:16] = batch_size
+    rs1[16:32] = in_rows
+    rs1[32:48] = in_channels
+    rs1[48:64] = out_channels
+    rs2[0:16] = out_rows
+    rs2[16:32] = pool_out_rows
+    rs2[32:48] = out_cols
+    rs2[48:56] = stride
+    rs2[56:64] = padding
+  }
+}
+
+instruction loop_conv_ws_config_2(pool_padding: u16, pool_stride: u16, pool_size: u16,
+                                  pool_out_cols: u16, kernel_dim: u16, ochs: u16, pocols: u16,
+                                  porows: u16, batches: u16) {
+  requires pool_padding < 256 && pool_stride < 256
+  reads none
+  writes $conv_pool_padding, $conv_pool_stride, $conv_pool_size, $conv_pool_out_cols,
+         $conv_kernel_dim, $conv_ochs, $conv_pocols, $conv_porows, $conv_batches
+  ensures $conv_pool_padding' = scalar(pool_padding)
+  ensures $conv_pool_stride' = scalar(pool_stride)
+  ensures $conv_pool_size' = scalar(pool_size)
+  ensures $conv_pool_out_cols' = scalar(pool_out_cols)
+  ensures $conv_kernel_dim' = scalar(kernel_dim)
+  ensures $conv_ochs' = scalar(ochs)
+  ensures $conv_pocols' = scalar(pocols)
+  ensures $conv_porows' = scalar(porows)
+  ensures $conv_batches' = scalar(batches)
+
+  encoding {
+    format rocc_rs1_rs2
+    funct = 17
+    rs1[0:8] = pool_padding
+    rs1[8:16] = pool_stride
+    rs1[16:32] = pool_size
+    rs1[32:48] = pool_out_cols
+    rs1[48:64] = kernel_dim
+    rs2[0:16] = ochs
+    rs2[16:32] = pocols
+    rs2[32:48] = porows
+    rs2[48:64] = batches
+  }
+}
+
+instruction loop_conv_ws_config_3(lpad: u16, kchs: u16, kcols: u16, krows: u16, in_cols: u16,
+                                  plpad: u16, dpad: u16, upad: u16, rpad: u16) {
+  requires plpad < 256 && dpad < 256
+  reads none
+  writes $conv_lpad, $conv_kchs, $conv_kcols, $conv_krows, $conv_in_cols, $conv_plpad,
+         $conv_dpad, $conv_upad, $conv_rpad
+  ensures $conv_lpad' = scalar(lpad)
+  ensures $conv_kchs' = scalar(kchs)
+  ensures $conv_kcols' = scalar(kcols)
+  ensures $conv_krows' = scalar(krows)
+  ensures $conv_in_cols' = scalar(in_cols)
+  ensures $conv_plpad' = scalar(plpad)
+  ensures $conv_dpad' = scalar(dpad)
+  ensures $conv_upad' = scalar(upad)
+  ensures $conv_rpad' = scalar(rpad)
+
+  encoding {
+    format rocc_rs1_rs2
+    funct = 18
+    rs1[0:16] = lpad
+    rs1[16:32] = kchs
+    rs1[32:48] = kcols
+    rs1[48:64] = krows
+    rs2[0:16] = in_cols
+    rs2[16:24] = plpad
+    rs2[24:32] = dpad
+    rs2[32:48] = upad
+    rs2[48:64] = rpad
+  }
+}
+
+instruction loop_conv_ws_config_4(kernel_dilation: u16, pdpad: u16, pupad: u16, prpad: u16,
+                                  orows: u16, ocols: u16, out_stride: u16, weight_stride: u16,
+                                  in_stride: u16) {
+  requires kernel_dilation < 1024 && pdpad < 2048 && pupad < 2048
+  reads none
+  writes $conv_kernel_dilation, $conv_pdpad, $conv_pupad, $conv_prpad, $conv_orows,
+         $conv_ocols, $conv_out_stride, $conv_weight_stride, $conv_in_stride
+  ensures $conv_kernel_dilation' = scalar(kernel_dilation)
+  ensures $conv_pdpad' = scalar(pdpad)
+  ensures $conv_pupad' = scalar(pupad)
+  ensures $conv_prpad' = scalar(prpad)
+  ensures $conv_orows' = scalar(orows)
+  ensures $conv_ocols' = scalar(ocols)
+  ensures $conv_out_stride' = scalar(out_stride)
+  ensures $conv_weight_stride' = scalar(weight_stride)
+  ensures $conv_in_stride' = scalar(in_stride)
+
+  encoding {
+    format rocc_rs1_rs2
+    funct = 19
+    rs1[0:10] = kernel_dilation
+    rs1[10:21] = pdpad
+    rs1[21:32] = pupad
+    rs1[32:48] = prpad
+    rs1[48:64] = orows
+    rs2[0:16] = ocols
+    rs2[16:32] = out_stride
+    rs2[32:48] = weight_stride
+    rs2[48:64] = in_stride
+  }
+}
+
+instruction loop_conv_ws_config_5(weight_addr: u64, output_addr: u64) {
+  requires 0 == 0
+  reads none
+  writes $conv_weight_addr_lo, $conv_weight_addr_hi, $conv_output_addr_lo,
+         $conv_output_addr_hi
+  ensures $conv_weight_addr_lo' = scalar(((weight_addr + 2147483648) % 4294967296) - 2147483648)
+  ensures $conv_weight_addr_hi' = scalar(((weight_addr / 4294967296 + 2147483648) % 4294967296) - 2147483648)
+  ensures $conv_output_addr_lo' = scalar(((output_addr + 2147483648) % 4294967296) - 2147483648)
+  ensures $conv_output_addr_hi' = scalar(((output_addr / 4294967296 + 2147483648) % 4294967296) - 2147483648)
+
+  encoding {
+    format rocc_rs1_rs2
+    funct = 20
+    rs1 = weight_addr
+    rs2 = output_addr
+  }
+}
+
+instruction loop_conv_ws_config_6(bias_addr: u64, input_addr: u64) {
+  requires 0 == 0
+  reads none
+  writes $conv_bias_addr_lo, $conv_bias_addr_hi, $conv_input_addr_lo, $conv_input_addr_hi
+  ensures $conv_bias_addr_lo' = scalar(((bias_addr + 2147483648) % 4294967296) - 2147483648)
+  ensures $conv_bias_addr_hi' = scalar(((bias_addr / 4294967296 + 2147483648) % 4294967296) - 2147483648)
+  ensures $conv_input_addr_lo' = scalar(((input_addr + 2147483648) % 4294967296) - 2147483648)
+  ensures $conv_input_addr_hi' = scalar(((input_addr / 4294967296 + 2147483648) % 4294967296) - 2147483648)
+
+  encoding {
+    format rocc_rs1_rs2
+    funct = 21
+    rs1 = bias_addr
+    rs2 = input_addr
+  }
+}
+
+instruction loop_conv_ws(no_bias: u16, rotate_weights: u16, transpose_output: u16,
+                         weight_1203: u16, weight_0132: u16, transpose_input: u16,
+                         depthwise: u16, pixels_per_row: u16, b_bank: u16, a_bank: u16,
+                         no_pool: u16, downsample: u16, input_dilated: u16, activation: u16) {
+  let input_addr = 4294967296 * ($conv_input_addr_hi % 4294967296) + $conv_input_addr_lo % 4294967296
+  let weight_addr = 4294967296 * ($conv_weight_addr_hi % 4294967296) + $conv_weight_addr_lo % 4294967296
+  let bias_addr = 4294967296 * ($conv_bias_addr_hi % 4294967296) + $conv_bias_addr_lo % 4294967296
+  let output_addr = 4294967296 * ($conv_output_addr_hi % 4294967296) + $conv_output_addr_lo % 4294967296
+  let input_bank = select_eq(a_bank, 0, $conv_stage_half, a_bank - 1)
+  let weight_bank = select_eq(b_bank, 0, $conv_stage_half, b_bank - 1)
+  let raw_h = $conv_orows * $conv_stride + ($conv_krows - 1) * $conv_kernel_dilation - $conv_upad - $conv_dpad
+  let raw_w = $conv_ocols * $conv_stride + ($conv_kcols - 1) * $conv_kernel_dilation - $conv_lpad - $conv_rpad
+  let input_h = select_eq(input_dilated, 1, (raw_h + 1) / 2, raw_h)
+  let input_w = select_eq(input_dilated, 1, (raw_w + 1) / 2, raw_w)
+  let write_pool = select_eq(output_addr, 0, 0, 1 - no_pool)
+  let write_pixels = select_eq(output_addr, 0, 0, no_pool)
+  let min_pixel = select_eq(no_pool, 1, 128 * ($store_relu - 1), 128 * (activation - 1))
+
+  def host_input(batch, row, col, channel) {
+    let pixel = row * $conv_in_cols + col
+    let nhwc = (((batch * $conv_in_rows) * $conv_in_cols) + pixel) * $conv_in_stride + channel
+    let chwb = (((channel * $conv_in_rows) * $conv_in_cols) + pixel) * $conv_batch_size + batch
+    let offset = input_addr - 0x1000 + select_eq(transpose_input, 1, chwb, nhwc)
+    pad_tile($dram_i8[grid(offset, 1, 1, 0)], scalar(1), scalar(1))
+  }
+
+  def input_at(batch, row, col, channel) {
+    let iy = select_eq(input_dilated, 1, row / 2, row)
+    let ix = select_eq(input_dilated, 1, col / 2, col)
+    let slot = 64 * input_bank + 32 * batch + 8 * iy + 2 * ix + channel
+    if 0 <= iy && iy < input_h && 0 <= ix && ix < input_w
+        && select_eq(input_dilated, 1, row % 2 + col % 2, 0) == 0 {
+      if input_addr == 0 {
+        $conv_input_tiles[slot]
+      } else {
+        host_input(batch, iy, ix, channel)
+      }
+    } else {
+      [[0]]
+    }
+  }
+
+  def host_weight(row, col, channel, out_channel) {
+    let pixel = row * $conv_kernel_dim + col
+    let hwio = (pixel * $conv_in_channels + channel) * $conv_weight_stride + out_channel
+    let ihwo = ((channel * $conv_kernel_dim) * $conv_kernel_dim + pixel) * $conv_out_channels + out_channel
+    let hwoi = (pixel * $conv_out_channels + out_channel) * $conv_in_channels + channel
+    let normal = select_eq(weight_1203, 1, ihwo, select_eq(weight_0132, 1, hwoi, hwio))
+    let offset = weight_addr - 0x1000 + select_eq(depthwise, 1, pixel, normal)
+    pad_tile($dram_i8[grid(offset, 1, 1, 0)], scalar(1), scalar(1))
+  }
+
+  def weight_at(row, col, channel, out_channel) {
+    let wy = select_eq(rotate_weights, 1, $conv_krows - 1 - row, row)
+    let wx = select_eq(rotate_weights, 1, $conv_kcols - 1 - col, col)
+    let slot = 16 * weight_bank + 8 * wy + 4 * wx + 2 * channel + out_channel
+    if weight_addr == 0 {
+      $conv_weight_tiles[slot]
+    } else {
+      host_weight(wy, wx, channel, out_channel)
+    }
+  }
+
+  def initial_sum(slot, out_channel) {
+    let offset = bias_addr - 0x2000 + 4 * out_channel
+    if bias_addr == 0 {
+      $conv_sums[slot]
+    } else {
+      if no_bias == 1 {
+        [[0]]
+      } else {
+        pad_tile($dram_i32[grid(offset, 1, 1, 0)], scalar(1), scalar(1))
+      }
+    }
+  }
+
+  def convolve(batch, oy, ox, out_channel) {
+    let slot = 64 * $conv_half + 32 * batch + 8 * oy + 2 * ox + out_channel
+    wrap_i32(initial_sum(slot, out_channel)
+      + sum ky in 0 : $conv_krows limit 2 {
+        let iy = oy * $conv_stride + ky * $conv_kernel_dilation - $conv_upad
+        sum kx in 0 : $conv_kcols limit 2 {
+          let ix = ox * $conv_stride + kx * $conv_kernel_dilation - $conv_lpad
+          sum ci in 0 : $conv_kchs limit 2 {
+            matmul_int(input_at(batch, iy, ix, ci), weight_at(ky, kx, ci, out_channel))
+          }
+        }
+      })
+  }
+
+  def output_pixel(batch, oy, ox, out_channel) {
+    clamp_int(convolve(batch, oy, ox, out_channel), scalar(min_pixel), scalar(127))
+  }
+
+  def pooled_pixel(batch, py, px, out_channel) {
+    max dy in 0 : $conv_pool_size limit 2 {
+      let oy = py * $conv_pool_stride + dy - $conv_pupad
+      max dx in 0 : $conv_pool_size limit 2 {
+        let ox = px * $conv_pool_stride + dx - $conv_plpad
+        if 0 <= oy && oy < $conv_orows && 0 <= ox && ox < $conv_ocols {
+          output_pixel(batch, oy, ox, out_channel)
+        } else {
+          [[0]]
+        }
+      }
+    }
+  }
+
+  requires no_bias <= 1 && rotate_weights <= 1 && transpose_output <= 1
+        && weight_1203 + weight_0132 <= 1 && transpose_input <= 1
+        && depthwise <= 1 && pixels_per_row < 256 && a_bank <= 2 && b_bank <= 2
+        && no_pool <= 1 && downsample <= 1 && input_dilated <= 1 && activation <= 1
+        && 0 <= $conv_half && $conv_half <= 1 && 0 <= $store_relu && $store_relu <= 1
+        && 0 <= $conv_stage_half && $conv_stage_half <= 1
+        && $weight_stationary == 1 && $transpose_a == 0 && $transpose_b == 0
+        && 0 < $conv_stride && $conv_stride <= 255
+        && 0 < $conv_kernel_dilation && $conv_kernel_dilation <= 1023
+        && select_eq(input_dilated, 1, $conv_stride, 1) == 1
+        && select_eq(downsample, 1, $conv_stride, 2) == 2
+        && select_eq(downsample, 1, $conv_krows + $conv_kcols + input_dilated, 2) == 2
+        && select_eq(downsample, 1, $conv_lpad + $conv_upad + $conv_rpad + $conv_dpad, 0) == 0
+        && 0 < $conv_batches && $conv_batches <= 2 && $conv_batches <= $conv_batch_size
+        && 0 < $conv_krows && $conv_krows <= 2 && $conv_krows <= $conv_kernel_dim
+        && 0 < $conv_kcols && $conv_kcols <= 2 && $conv_kcols <= $conv_kernel_dim
+        && 0 < $conv_kchs && $conv_kchs <= 2 && $conv_kchs <= $conv_in_channels
+        && 0 < $conv_ochs && $conv_ochs <= 2 && $conv_ochs <= $conv_out_channels
+        && select_eq(depthwise, 1, $conv_kchs + $conv_ochs, 2) == 2
+        && 0 < $conv_orows && $conv_orows <= 4 && $conv_orows <= $conv_out_rows
+        && 0 < $conv_ocols && $conv_ocols <= 4 && $conv_ocols <= $conv_out_cols
+        && 0 <= $conv_lpad && 0 <= $conv_rpad && 0 <= $conv_upad && 0 <= $conv_dpad
+        && 0 < input_h && input_h <= 4 && input_h <= $conv_in_rows
+        && 0 < input_w && input_w <= 4 && input_w <= $conv_in_cols
+        && $conv_in_channels <= $conv_in_stride && $conv_in_stride <= 65535
+        && $conv_out_channels <= $conv_weight_stride && $conv_weight_stride <= 65535
+        && $conv_out_channels <= $conv_out_stride && $conv_out_stride <= 65535
+        && 0 <= $store_stride
+        && 0 < select_eq(no_pool, 1, 1, $conv_pool_size)
+        && select_eq(no_pool, 1, 1, $conv_pool_size) <= 2
+        && 0 < select_eq(no_pool, 1, 1, $conv_pool_stride)
+        && select_eq(no_pool, 1, 1, $conv_pool_stride) <= 3
+        && 0 <= select_eq(no_pool, 1, 0, $conv_pupad)
+        && 0 <= select_eq(no_pool, 1, 0, $conv_plpad)
+        && 0 <= select_eq(no_pool, 1, 0, $conv_porows)
+        && select_eq(no_pool, 1, 0, $conv_porows) <= 4
+        && select_eq(no_pool, 1, 0, $conv_porows - $conv_pool_out_rows) <= 0
+        && 0 <= select_eq(no_pool, 1, 0, $conv_pocols)
+        && select_eq(no_pool, 1, 0, $conv_pocols) <= 4
+        && select_eq(no_pool, 1, 0, $conv_pocols - $conv_pool_out_cols) <= 0
+        && select_eq(no_pool, 1, 0, transpose_output) == 0
+
+  reads $weight_stationary, $transpose_a, $transpose_b, $store_stride, $store_relu,
+        $conv_half, $conv_stage_half, $conv_input_addr_lo, $conv_input_addr_hi, $conv_weight_addr_lo,
+        $conv_weight_addr_hi, $conv_bias_addr_lo, $conv_bias_addr_hi,
+        $conv_output_addr_lo, $conv_output_addr_hi, $conv_batch_size, $conv_batches,
+        $conv_in_rows, $conv_in_cols, $conv_in_channels, $conv_in_stride,
+        $conv_out_rows, $conv_out_cols, $conv_out_channels, $conv_out_stride,
+        $conv_weight_stride, $conv_orows, $conv_ocols, $conv_krows, $conv_kcols,
+        $conv_kchs, $conv_ochs, $conv_stride, $conv_kernel_dim, $conv_kernel_dilation,
+        $conv_upad, $conv_lpad, $conv_rpad, $conv_dpad, $conv_pool_size,
+        $conv_pool_stride, $conv_pupad, $conv_plpad, $conv_porows, $conv_pocols,
+        $conv_pool_out_rows, $conv_pool_out_cols, $load_stride[0 : 3], $load_narrow[0 : 3],
+        $dram_i8[0 : 16, 0 : 2], $dram_i32[0 : 8, 0 : 2],
+        $conv_input_tiles[0 : 128, 0 : 1], $conv_weight_tiles[0 : 32, 0 : 1],
+        $conv_sums[0 : 128, 0 : 1]
+  writes within $dram_i8[0 : 16, 0 : 2], $conv_half, $conv_stage_half,
+                $load_stride[0 : 3], $load_narrow[0 : 3],
+                $store_stride, $store_relu, $conv_input_tiles[0 : 128, 0 : 1],
+                $conv_weight_tiles[0 : 32, 0 : 1], $conv_sums[0 : 128, 0 : 1]
+
+  for b in 0 : select_eq(input_addr, 0, 0, $conv_batches) limit 2 {
+    for y in 0 : select_eq(downsample, 1, input_h / 2, input_h) limit 4 {
+      let row = y * (1 + downsample)
+      for x in 0 : select_eq(downsample, 1, input_w / 2, input_w) limit 4 {
+        let col = x * (1 + downsample)
+        for c in 0 : $conv_kchs limit 2 {
+          let slot = 64 * input_bank + 32 * b + 8 * row + 2 * col + c
+          ensures $conv_input_tiles'[slot] = host_input(b, row, col, c)
+        }
+      }
+    }
+  }
+
+  for y in 0 : select_eq(weight_addr, 0, 0, $conv_krows) limit 2 {
+    for x in 0 : $conv_kcols limit 2 {
+      for c in 0 : $conv_kchs limit 2 {
+        for o in 0 : $conv_ochs limit 2 {
+          let slot = 16 * weight_bank + 8 * y + 4 * x + 2 * c + o
+          ensures $conv_weight_tiles'[slot] = host_weight(y, x, c, o)
+        }
+      }
+    }
+  }
+
+  for b in 0 : $conv_batches limit 2 {
+    for y in 0 : $conv_orows limit 4 {
+      for x in 0 : $conv_ocols limit 4 {
+        for o in 0 : $conv_ochs limit 2 {
+          let slot = 64 * $conv_half + 32 * b + 8 * y + 2 * x + o
+          let tile_x = 2 * (x / 2)
+          let nhwc = ((b * $conv_out_rows + y) * $conv_out_cols + tile_x) * $conv_out_stride
+          let hwbc = ((y * $conv_out_cols + tile_x) * $conv_batch_size + b) * $conv_out_channels
+          let offset = output_addr - 0x1000 + select_eq(transpose_output, 1, hwbc, nhwc)
+                       + (x % 2) * $store_stride + o
+          ensures $conv_sums'[slot] = convolve(b, y, x, o)
+          ensures $dram_i8'[grid(offset, write_pixels, 1, 0)] =
+            crop_tile(if write_pixels == 1 { output_pixel(b, y, x, o) } else { [[0]] },
+                      scalar(write_pixels), scalar(1))
+        }
+      }
+    }
+  }
+
+  for b in 0 : select_eq(write_pool, 1, $conv_batches, 0) limit 2 {
+    for y in 0 : select_eq(no_pool, 1, 0, $conv_porows) limit 4 {
+      for x in 0 : select_eq(no_pool, 1, 0, $conv_pocols) limit 4 {
+        for o in 0 : $conv_ochs limit 2 {
+          let pixel = (b * $conv_pool_out_rows + y) * $conv_pool_out_cols + x
+          let offset = output_addr - 0x1000 + pixel * $conv_out_stride + o
+          ensures $dram_i8'[grid(offset, 1, 1, 0)] = pooled_pixel(b, y, x, o)
+        }
+      }
+    }
+  }
+
+  ensures $conv_half' = scalar(select_eq(output_addr, 0, $conv_half, 1 - $conv_half))
+  ensures $conv_stage_half' = scalar(1 - $conv_stage_half)
+  ensures $load_stride'[0 : 1] =
+    scalar(select_eq(input_addr, 0, $load_stride[0],
+           (1 + downsample) * select_eq(transpose_input, 1, $conv_batch_size, $conv_in_stride)))
+  ensures $load_stride'[1 : 2] =
+    scalar(select_eq(weight_addr, 0, $load_stride[1], select_eq(depthwise, 1, 1,
+           select_eq(weight_1203, 1, ($conv_kernel_dim * $conv_kernel_dim) * $conv_out_channels,
+           select_eq(weight_0132, 1, $conv_in_channels, $conv_weight_stride)))))
+  ensures $load_stride'[2 : 3] = scalar(select_eq(bias_addr, 0, $load_stride[2], 0))
+  ensures $load_narrow'[0 : 1] = scalar(select_eq(input_addr, 0, $load_narrow[0], 0))
+  ensures $load_narrow'[1 : 2] = scalar(select_eq(weight_addr, 0, $load_narrow[1], 0))
+  ensures $load_narrow'[2 : 3] = scalar(select_eq(bias_addr, 0, $load_narrow[2], 0))
+  ensures $store_stride' = scalar(select_eq(write_pool, 1, $conv_out_stride, $store_stride))
+  ensures $store_relu' = scalar(select_eq(write_pool, 1, activation, $store_relu))
+
+  encoding {
+    format rocc_rs1_rs2
+    funct = 15
+    rs1[0:1] = no_bias
+    rs1[1:2] = rotate_weights
+    rs1[2:3] = transpose_output
+    rs1[3:4] = weight_1203
+    rs1[4:5] = weight_0132
+    rs1[5:6] = transpose_input
+    rs1[6:7] = depthwise
+    rs1[7:8] = 0
+    rs1[8:16] = pixels_per_row
+    rs1[16:18] = b_bank
+    rs1[18:20] = a_bank
+    rs1[20:64] = 0
+    rs2[0:1] = no_pool
+    rs2[1:2] = downsample
+    rs2[2:3] = input_dilated
+    rs2[3:5] = activation
+    rs2[5:64] = 0
+  }
+}

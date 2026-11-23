@@ -3,6 +3,7 @@
 
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -44,12 +45,26 @@ struct Bank {
 
 struct IndexExpr;
 struct IndexArithmetic {
-  enum class Kind { kAdd, kSubtract, kDivide, kRemainder, kSelectEqual } kind;
+  enum class Kind {
+    kAdd,
+    kSubtract,
+    kMultiply,
+    kDivide,
+    kRemainder,
+    kSelectEqual
+  } kind;
   std::vector<IndexExpr> args;
 };
 
+struct RegisterRef {
+  std::string name;
+  std::shared_ptr<const IndexExpr> index;
+};
+
 struct IndexExpr {
-  std::variant<std::monostate, Integer, std::string, IndexArithmetic> node;
+  std::variant<std::monostate, Integer, std::string, RegisterRef,
+               IndexArithmetic>
+      node;
   bool empty() const { return std::holds_alternative<std::monostate>(node); }
 };
 
@@ -58,12 +73,20 @@ struct IndexRange {
   IndexExpr end;
 };
 
+struct Grid {
+  IndexExpr byte_offset;
+  IndexExpr rows;
+  IndexExpr cols;
+  IndexExpr byte_stride;
+};
+
 struct Location {
   std::string bank;
   IndexExpr start;  // Empty for an unindexed scalar register.
   std::optional<IndexExpr> end;
   // With columns present, start and end select physical rows of a tile bank.
   std::optional<IndexRange> columns = std::nullopt;
+  std::optional<Grid> grid = std::nullopt;
 };
 
 struct Comparison {
@@ -76,12 +99,41 @@ struct TileLiteral {
   std::vector<std::vector<Integer>> rows;
 };
 
+struct Binding {
+  std::string name;
+  IndexExpr value;
+};
+
+struct LoopRange {
+  std::string iterator;
+  IndexRange bounds;
+  std::size_t limit;
+};
+
 struct Expression;
+struct Reduction {
+  enum class Kind { kSum, kMax } kind;
+  LoopRange range;
+  std::vector<Binding> locals;
+  std::vector<Expression> body;
+};
+
+struct GuardedExpression {
+  std::vector<Comparison> conditions;
+  std::vector<Expression> branches;
+};
+
+struct Call {
+  std::string name;
+  std::vector<IndexExpr> args;
+};
+
 struct Operation {
   enum class Kind {
     kAdd,
     kMatmul,
     kScale,
+    kClamp,
     kWrapI32,
     kPad,
     kCrop,
@@ -91,7 +143,9 @@ struct Operation {
 };
 
 struct Expression {
-  std::variant<Location, TileLiteral, IndexExpr, Operation> node;
+  std::variant<Location, TileLiteral, IndexExpr, Operation, Reduction, Call,
+               GuardedExpression>
+      node;
   // Filled by validation. A slice's length is derived from its location.
   std::optional<ValueType> type;
 };
@@ -101,14 +155,27 @@ struct Equation {
   Expression rhs;
 };
 
+struct Statement;
+struct ForLoop {
+  LoopRange range;
+  std::vector<Binding> locals;
+  std::vector<Statement> body;
+};
+
+struct Statement {
+  std::variant<Equation, ForLoop> node;
+};
+
 struct Operand {
   std::string name;
   unsigned width = 32;
 };
 
-struct Binding {
+struct Function {
   std::string name;
-  IndexExpr value;
+  std::vector<std::string> params;
+  std::vector<Binding> locals;
+  Expression result;
 };
 
 struct Effects {
@@ -116,7 +183,8 @@ struct Effects {
   std::vector<Comparison> preconditions;
   std::vector<Location> reads;
   std::vector<Location> writes;
-  std::vector<Equation> equations;
+  std::vector<Statement> statements;
+  bool writes_within = false;
 };
 
 struct Conditional {
@@ -141,6 +209,7 @@ struct Instruction {
   std::string name;
   std::vector<Operand> operands;
   std::vector<Binding> locals;
+  std::vector<Function> functions;
   std::vector<Comparison> preconditions;
   std::variant<Effects, Conditional> body;
   std::optional<Encoding> encoding;
