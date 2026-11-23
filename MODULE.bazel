@@ -2,7 +2,9 @@ module(name = "tisa")
 
 bazel_dep(name = "antlr4-cpp-runtime", version = "4.13.2.bcr.2")
 bazel_dep(name = "boost.multiprecision", version = "1.90.0.bcr.1")
+bazel_dep(name = "cli11", version = "2.6.2")
 bazel_dep(name = "rules_cc", version = "0.2.17")
+bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "z3", version = "4.15.2")
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")

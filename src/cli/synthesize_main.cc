@@ -1,4 +1,3 @@
-#include <charconv>
 #include <cstdint>
 #include <exception>
 #include <iostream>
@@ -9,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "CLI/CLI.hpp"
+#include "src/cli/arguments.h"
 #include "src/frontends/tisa/lower.h"
 #include "src/parser/parser.h"
 #include "src/synthesis/synthesize.h"
@@ -29,33 +30,72 @@ void print_state(const tisa::Program& isa) {
   }
 }
 
-template <typename Number>
-Number parse_number(std::string_view text) {
-  Number value = 0;
-  const auto* end = text.data() + text.size();
-  const auto result = std::from_chars(text.data(), end, value);
-  if (result.ec != std::errc{} || result.ptr != end) {
-    throw std::invalid_argument("expected an integer: " + std::string(text));
+std::map<std::string, std::int32_t> parse_assumptions(
+    const std::vector<std::string>& assumptions) {
+  std::map<std::string, std::int32_t> scalars;
+  for (const std::string_view assumption : assumptions) {
+    const auto separator = assumption.find('=');
+    if (separator == 0 || separator == std::string_view::npos) {
+      throw std::invalid_argument("expected a BANK=VALUE assumption");
+    }
+    const std::string bank(assumption.substr(0, separator));
+    const auto value = tisa::cli::parse_integer<std::int32_t>(
+        assumption.substr(separator + 1));
+    if (!scalars.emplace(bank, value).second) {
+      throw std::invalid_argument("duplicate initial scalar: " + bank);
+    }
   }
-  return value;
+  return scalars;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+  CLI::App app{"Synthesize a sequence of TISA instructions", "tisa-synthesize"};
+  app.prefix_command(CLI::PrefixCommandMode::SeparatorOnly);
+  app.usage(
+      "tisa-synthesize ISA GOAL [OPTIONS] [GOAL_OPERAND...] [-- IMMEDIATE...]\n"
+      "tisa-synthesize --state ISA");
+  app.footer("Supply additional candidate immediates after --.");
+  std::string isa_path, goal_path, state_path;
+  std::vector<std::uint64_t> operands;
+  std::vector<std::string> assumptions, instruction_names;
+  auto* isa_arg = app.add_option("ISA", isa_path, "TISA instruction file");
+  app.add_option("GOAL", goal_path, "TISA file defining the goal instruction");
+  app.add_option("GOAL_OPERAND", operands, "Operands to the goal instruction")
+      ->transform(tisa::cli::integer_argument<std::uint64_t>());
+  auto* assume =
+      app.add_option("--assume", assumptions, "Fix an initial scalar bank")
+          ->type_name("BANK=VALUE")
+          ->expected(1)
+          ->allow_extra_args(false)
+          ->take_all();
+  auto* instruction = app.add_option("--instruction", instruction_names,
+                                     "Restrict the candidate instructions")
+                          ->type_name("NAME")
+                          ->expected(1)
+                          ->allow_extra_args(false)
+                          ->take_all();
+  const auto* state =
+      app.add_option("--state", state_path, "Print the state layout of an ISA")
+          ->type_name("ISA")
+          ->excludes(isa_arg, assume, instruction);
+
   try {
-    if (argc == 3 && std::string_view(argv[1]) == "--state") {
-      print_state(tisa::load_program(argv[2]));
+    app.parse(argc, argv);
+    const auto trailing = app.remaining();
+    if (state->count()) {
+      if (!trailing.empty()) {
+        throw CLI::ExtrasError(trailing);
+      }
+      print_state(tisa::load_program(state_path));
       return 0;
     }
-    if (argc < 3) {
-      std::cerr << "usage: tisa-synthesize ISA GOAL [--assume=BANK=VALUE] "
-                   "[--instruction=NAME] [GOAL_OPERAND ...] "
-                   "[-- IMMEDIATE ...]\n";
-      return 2;
+    if (isa_path.empty() || goal_path.empty()) {
+      throw CLI::RequiredError("ISA and GOAL, or --state ISA");
     }
-    const auto isa = tisa::validate(tisa::load_program(argv[1]));
-    const auto specification = tisa::validate(tisa::load_program(argv[2]));
+    const auto isa = tisa::validate(tisa::load_program(isa_path));
+    const auto specification = tisa::validate(tisa::load_program(goal_path));
     const auto& goal_instructions = specification.program().instructions;
     if (goal_instructions.size() != 1) {
       throw std::invalid_argument("the goal file must define one instruction");
@@ -63,33 +103,15 @@ int main(int argc, char** argv) {
     const auto goal =
         tisa::lower_instruction(specification, goal_instructions.front().name);
 
-    std::vector<tisa::Integer> goal_operands;
-    std::map<std::string, std::int32_t> initial_scalars;
-    std::set<std::string> selected_instructions;
-    int i = 3;
-    for (; i < argc && std::string_view(argv[i]) != "--"; ++i) {
-      const std::string_view argument(argv[i]);
-      if (argument.substr(0, 9) == "--assume=") {
-        const auto assumption = argument.substr(9);
-        const auto separator = assumption.find('=');
-        if (separator == 0 || separator == std::string_view::npos) {
-          throw std::invalid_argument("expected a BANK=VALUE assumption");
-        }
-        const std::string bank(assumption.substr(0, separator));
-        const auto value =
-            parse_number<std::int32_t>(assumption.substr(separator + 1));
-        if (!initial_scalars.emplace(bank, value).second) {
-          throw std::invalid_argument("duplicate initial scalar: " + bank);
-        }
-      } else if (argument.substr(0, 14) == "--instruction=") {
-        selected_instructions.emplace(argument.substr(14));
-      } else {
-        goal_operands.emplace_back(parse_number<std::uint64_t>(argument));
-      }
-    }
+    const std::vector<tisa::Integer> goal_operands(operands.begin(),
+                                                   operands.end());
+    const auto initial_scalars = parse_assumptions(assumptions);
+    const std::set<std::string> selected_instructions(instruction_names.begin(),
+                                                      instruction_names.end());
     auto immediates = goal_operands;
-    for (++i; i < argc; ++i) {
-      immediates.emplace_back(parse_number<std::uint64_t>(argv[i]));
+    for (std::size_t i = 1; i < trailing.size(); ++i) {
+      immediates.emplace_back(
+          tisa::cli::parse_integer<std::uint64_t>(trailing[i]));
     }
     std::vector<tisa::core::Transition> instructions;
     for (const auto& instruction : isa.program().instructions) {
@@ -117,11 +139,13 @@ int main(int argc, char** argv) {
     for (const auto& invocation : *sequence) {
       std::cout << invocation.instruction;
       for (const auto& operand : invocation.operands) {
-        std::cout << ' ' << operand;
+        std::cout << ' ' << std::get<tisa::Integer>(operand);
       }
       std::cout << '\n';
     }
     return 0;
+  } catch (const CLI::ParseError& error) {
+    return app.exit(error);
   } catch (const std::exception& error) {
     std::cerr << "tisa-synthesize: " << error.what() << '\n';
     return 1;

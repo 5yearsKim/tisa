@@ -87,9 +87,8 @@ std::vector<tisa::core::Transition> lower_instructions(
   return instructions;
 }
 
-void check_sequence(
-    const std::optional<std::vector<codegen::Invocation>>& result,
-    const std::vector<codegen::Invocation>& expected) {
+void check_sequence(const std::optional<std::vector<codegen::Command>>& result,
+                    const std::vector<codegen::Command>& expected) {
   check(result && result->size() == expected.size(),
         "synthesis returned an unexpected sequence length");
   for (std::size_t i = 0; i < expected.size(); ++i) {
@@ -121,8 +120,12 @@ void test_matmul_synthesis(const tisa::ValidatedProgram& sample) {
   expected_state.at("acc") = {
       std::numeric_limits<std::int32_t>::min(), 3, 0, 11, 5, 6, 7, 8};
   const auto& call = sum->front();
+  std::vector<tisa::Integer> operands;
+  for (const auto& operand : call.operands) {
+    operands.push_back(std::get<tisa::Integer>(operand));
+  }
   const auto executed =
-      tisa::execute(sample, call.instruction, call.operands, state);
+      tisa::execute(sample, call.instruction, operands, state);
   check(executed && state == expected_state,
         "the synthesized accumulation failed with signed overflow");
 
@@ -179,6 +182,77 @@ void test_matmul_synthesis(const tisa::ValidatedProgram& sample) {
         "an instruction that clobbers live state was accepted");
 }
 
+void test_staged_synthesis() {
+  const auto isa = tisa::validate(tisa::parse(R"(
+    state {
+      x: i8
+      y: i8
+      input: i8
+      output: i8
+    }
+    instruction set_x() {
+      requires 0 == 0
+      reads none
+      writes $x
+      ensures $x' = scalar(1)
+    }
+    instruction set_y() {
+      requires 0 == 0
+      reads none
+      writes $x, $y
+      ensures $x' = scalar(0)
+      ensures $y' = scalar(1)
+    }
+    instruction publish() {
+      requires $x == 1 && $y == 1
+      reads $x, $y, $input
+      writes $output
+      ensures $output' = $input
+    }
+  )"));
+  const TensorType scalar{Element::kI8, {1, 1}};
+  const codegen::SynthesisGoal goal{
+      {{"input", {"input", 0, scalar}}},
+      {"output", 0, scalar},
+      tisa::core::load("input", tisa::core::make_constant(0)),
+      std::set<std::string>{"input"}};
+  const auto instructions = lower_instructions(isa);
+  codegen::StagedSearch search{{}, {{{"x", 0}, 1}, {{"y", 0}, 1}}, {}, 32};
+  check_sequence(codegen::synthesize_staged(instructions, goal, search),
+                 {{"set_y", {}}, {"set_x", {}}, {"publish", {}}});
+
+  search.budget = 1;
+  bool exhausted = false;
+  try {
+    codegen::synthesize_staged(instructions, goal, search);
+  } catch (const std::invalid_argument& error) {
+    exhausted =
+        std::string(error.what()) == "synthesis search budget exhausted";
+  }
+  check(exhausted, "the staged search did not report budget exhaustion");
+}
+
+void test_gemmini_stride_assembly(const tisa::ValidatedProgram& isa) {
+  // The reference transition expresses workloads/gemmini_strides.json.
+  auto ab = tisa::lower_instruction(isa, "loop_ws_config_strides_ab");
+  auto dc = tisa::lower_instruction(isa, "loop_ws_config_strides_dc");
+  auto goal = ab;
+  goal.effects.insert(goal.effects.end(), dc.effects.begin(), dc.effects.end());
+  const auto result = codegen::synthesize({ab, dc}, goal, {4, 4}, {4});
+  check_sequence(result, {{"loop_ws_config_strides_ab", {4, 4}},
+                          {"loop_ws_config_strides_dc", {4, 4}}});
+  const auto assembly = codegen::emit_gemmini_assembly(isa, *result);
+  const auto first = assembly.find(
+      "li t0, 0x4\n  li t1, 0x4\n  .word 0x1862b07b  # "
+      "loop_ws_config_strides_ab");
+  const auto second = assembly.find(
+      "li t0, 0x4\n  li t1, 0x4\n  .word 0x1a62b07b  # "
+      "loop_ws_config_strides_dc");
+  check(first != std::string::npos && second != std::string::npos &&
+            first < second,
+        "the emitter did not encode the proved stride setup in order");
+}
+
 void test_gemmini(const tisa::ValidatedProgram& isa) {
   const auto workload = tisa::core::make_signed_matmul(
       "matmul",
@@ -189,16 +263,16 @@ void test_gemmini(const tisa::ValidatedProgram& isa) {
   const std::vector<std::int32_t> expected{11, 1, 3, -1};
   check(tisa::core::evaluate(workload, inputs) == expected,
         "Core returned the wrong matrix");
-  const auto kernel = tisa::codegen::generate_gemmini_kernel(isa, workload);
-  check(tisa::codegen::simulate_gemmini(isa, kernel, workload, inputs) ==
-            expected,
-        "generated kernel did not combine both reduction tiles");
-  const auto assembly = tisa::codegen::emit_gemmini_assembly(isa, kernel);
+  const auto commands = codegen::synthesize_gemmini_matmul(isa, workload);
+  check(codegen::simulate_gemmini(isa, commands, workload, inputs) == expected,
+        "synthesized commands did not combine both reduction tiles");
+  const auto assembly = codegen::emit_gemmini_assembly(
+      isa, commands, codegen::gemmini_buffer_sizes(workload));
   check(
       assembly.find("mv t0, a0") != std::string::npos &&
           assembly.find("mv t1, a1") != std::string::npos &&
           assembly.find("mv t1, a2") != std::string::npos &&
-          assembly.find("fence\n  ret") != std::string::npos,
+          assembly.find("fence\n.Lmatmul_return:\n  ret") != std::string::npos,
       "generated kernel must bind caller addresses and fence before returning");
 
   const auto transposed = tisa::core::make_signed_matmul(
@@ -210,10 +284,20 @@ void test_gemmini(const tisa::ValidatedProgram& isa) {
   const std::vector<std::int32_t> partial_expected{1, -3};
   check(tisa::core::evaluate(transposed, transposed_inputs) == partial_expected,
         "Core used the wrong contraction axes with transposed input");
-  const auto partial_kernel =
-      tisa::codegen::generate_gemmini_kernel(isa, transposed);
-  check(tisa::codegen::simulate_gemmini(isa, partial_kernel, transposed,
-                                        transposed_inputs) == partial_expected,
+
+  auto renamed = isa.program();
+  for (auto& instruction : renamed.instructions) {
+    if (instruction.name == "loop_ws_config_bounds") {
+      instruction.name = "setup_bounds";
+    } else if (instruction.name == "loop_ws") {
+      instruction.name = "launch_matmul";
+    }
+  }
+  const auto renamed_isa = tisa::validate(std::move(renamed));
+  const auto partial_commands =
+      codegen::synthesize_gemmini_matmul(renamed_isa, transposed);
+  check(codegen::simulate_gemmini(renamed_isa, partial_commands, transposed,
+                                  transposed_inputs) == partial_expected,
         "generated kernel returned the wrong cropped result with transposed "
         "input");
 }
@@ -226,7 +310,10 @@ int main(int argc, char** argv) {
     const auto sample = tisa::validate(tisa::load_program(argv[1]));
     test_sample(sample);
     test_matmul_synthesis(sample);
-    test_gemmini(tisa::validate(tisa::load_program(argv[2])));
+    test_staged_synthesis();
+    const auto gemmini = tisa::validate(tisa::load_program(argv[2]));
+    test_gemmini_stride_assembly(gemmini);
+    test_gemmini(gemmini);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

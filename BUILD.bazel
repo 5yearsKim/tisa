@@ -1,4 +1,10 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+sh_binary(
+    name = "format",
+    srcs = ["tools/format.sh"],
+)
 
 cc_library(
     name = "integer",
@@ -9,8 +15,8 @@ cc_library(
 
 cc_binary(
     name = "tisa",
-    srcs = ["src/cli/simulate_main.cc"],
-    deps = ["//src/isa:semantics", "//src/parser"],
+    srcs = ["src/cli/arguments.h", "src/cli/simulate_main.cc"],
+    deps = ["//src/isa:semantics", "//src/parser", "@cli11"],
 )
 
 cc_test(
@@ -50,8 +56,8 @@ cc_test(
 
 cc_binary(
     name = "tisa-compile",
-    srcs = ["src/cli/compile_main.cc"],
-    deps = ["//src/core", "//src/isa:semantics", "//src/parser", "//src/targets/gemmini"],
+    srcs = ["src/cli/arguments.h", "src/cli/compile_main.cc"],
+    deps = ["//src/core", "//src/isa:semantics", "//src/parser", "//src/targets/gemmini", "@cli11"],
 )
 
 cc_test(
@@ -84,11 +90,12 @@ cc_test(
 
 cc_binary(
     name = "tisa-synthesize",
-    srcs = ["src/cli/synthesize_main.cc"],
+    srcs = ["src/cli/arguments.h", "src/cli/synthesize_main.cc"],
     deps = [
         "//src/frontends/tisa",
         "//src/isa:semantics",
         "//src/parser",
         "//src/synthesis",
+        "@cli11",
     ],
 )

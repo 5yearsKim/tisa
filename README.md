@@ -179,10 +179,12 @@ a TISA Core workload. ANTLR4 parsing lives in `//src/parser`. The separate
 Core transitions.
 
 The backend uses the Gemmini 2×2 profile. It supports one output tile,
-up to two reduction tiles, and at most one transposed input. It selects
-one `loop_ws` template, checks the command sequence on zero inputs, and
-uses the ISA's encoding declarations to emit RV64 assembly. The C++ tests
-compare nonzero outputs against the workload and compare the Core and
+up to two reduction tiles, and at most one transposed input. A bounded
+search finds an output-producing command and uses ISA effects to synthesize
+its setup. It proves the full sequence from an arbitrary entry state,
+checking the result for all signed i8 inputs and preserving host memory
+outside the output. The emitter encodes the proved commands as RV64 assembly.
+The C++ tests replay the commands on nonzero inputs and compare the Core and
 TISA executors after each command.
 
 Build the compiler and import the example with [uv](https://docs.astral.sh/uv/).
@@ -198,9 +200,11 @@ uv run --no-project src/frontends/stablehlo/import_workload.py \
 The assembly defines `void tisa_matmul(const int8_t* a, const int8_t* b,
 int32_t* c)`. Supply separate dense row-major buffers accessible to Gemmini.
 For this workload their sizes are eight bytes, eight bytes, and sixteen
-bytes. To link and run the included smoke test, use an RV64 toolchain and
-a Gemmini-enabled Spike extension configured for 2×2 signed i8 inputs and
-i32 accumulators, RoCC custom-3, and full-width accumulator readback.
+bytes. The function returns early for null pointers, overlapping or wrapping
+ranges, or a misaligned output pointer. Callers supply allocated buffers of
+the required sizes. To link and run the included smoke test, use an RV64
+toolchain and a Gemmini-enabled Spike extension configured for 2×2 signed i8
+inputs and i32 accumulators, RoCC custom-3, and full-width accumulator readback.
 Use the `pk` that comes with that Spike toolchain.
 
 ```sh

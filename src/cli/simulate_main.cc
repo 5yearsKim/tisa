@@ -1,34 +1,19 @@
-#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
-#include <utility>
+#include <vector>
 
+#include "CLI/CLI.hpp"
+#include "src/cli/arguments.h"
 #include "src/isa/semantics.h"
 #include "src/parser/parser.h"
 
 namespace {
-
-template <typename T>
-T parse_number(std::string_view text) {
-  T value = 0;
-  const auto input = text;
-  int base = 10;
-  if (text.substr(0, 2) == "0x" || text.substr(0, 2) == "0X") {
-    text.remove_prefix(2);
-    base = 16;
-  }
-  const auto result =
-      std::from_chars(text.data(), text.data() + text.size(), value, base);
-  if (result.ec != std::errc{} || result.ptr != text.data() + text.size()) {
-    throw std::invalid_argument("invalid integer '" + std::string(input) + "'");
-  }
-  return value;
-}
 
 std::vector<std::int32_t> parse_bank(std::string_view text) {
   std::vector<std::int32_t> values;
@@ -37,7 +22,8 @@ std::vector<std::int32_t> parse_bank(std::string_view text) {
   }
   for (;;) {
     const auto comma = text.find(',');
-    values.push_back(parse_number<std::int32_t>(text.substr(0, comma)));
+    values.push_back(
+        tisa::cli::parse_integer<std::int32_t>(text.substr(0, comma), true));
     if (comma == std::string_view::npos) {
       return values;
     }
@@ -45,14 +31,9 @@ std::vector<std::int32_t> parse_bank(std::string_view text) {
   }
 }
 
-int run_program(int argc, char** argv) {
-  if (argc < 4) {
-    throw std::invalid_argument(
-        "usage: tisa FILE INSTRUCTION [OPERAND ...] -- BANK=v1,v2,... "
-        "[BANK=...]");
-  }
-
-  std::filesystem::path path(argv[1]);
+int run_program(std::filesystem::path path, const std::string& instruction,
+                const std::vector<tisa::Integer>& operands,
+                const std::vector<std::string>& state_arguments) {
   // Bazel runs the binary from its runfiles tree.
   if (const char* cwd = std::getenv("BUILD_WORKING_DIRECTORY");
       cwd && path.is_relative()) {
@@ -60,18 +41,8 @@ int run_program(int argc, char** argv) {
   }
   const auto program = tisa::validate(tisa::load_program(path));
 
-  std::vector<tisa::Integer> operands;
-  int arg = 3;
-  for (; arg < argc && std::string_view(argv[arg]) != "--"; ++arg) {
-    operands.emplace_back(parse_number<std::uint64_t>(argv[arg]));
-  }
-  if (arg == argc) {
-    throw std::invalid_argument("expected '--' before initial state");
-  }
-
   tisa::State state;
-  for (++arg; arg < argc; ++arg) {
-    const std::string_view input(argv[arg]);
+  for (const std::string_view input : state_arguments) {
     const auto equals = input.find('=');
     if (equals == std::string_view::npos || equals == 0) {
       throw std::invalid_argument("expected BANK=VALUE,... in initial state");
@@ -82,7 +53,7 @@ int run_program(int argc, char** argv) {
                                   "'");
     }
   }
-  const auto result = tisa::execute(program, argv[2], operands, state);
+  const auto result = tisa::execute(program, instruction, operands, state);
   if (!result) {
     throw std::invalid_argument(result.message);
   }
@@ -104,8 +75,28 @@ int run_program(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  CLI::App app{"Execute one TISA instruction", "tisa"};
+  app.prefix_command(CLI::PrefixCommandMode::SeparatorOnly);
+  app.usage("tisa FILE INSTRUCTION [OPERAND ...] -- [BANK=VALUE,...] ...");
+  app.footer("Supply the initial state after -- as BANK=v1,v2,... arguments.");
+  std::string path, instruction;
+  std::vector<std::uint64_t> operands;
+  app.add_option("FILE", path, "TISA instruction file")->required();
+  app.add_option("INSTRUCTION", instruction, "Instruction to execute")
+      ->required();
+  app.add_option("OPERAND", operands,
+                 "Instruction operands in declaration order")
+      ->transform(tisa::cli::integer_argument<std::uint64_t>(true));
+  CLI11_PARSE(app, argc, argv);
+
   try {
-    return run_program(argc, argv);
+    auto state_arguments = app.remaining();
+    if (state_arguments.empty()) {
+      throw std::invalid_argument("expected '--' before initial state");
+    }
+    state_arguments.erase(state_arguments.begin());
+    return run_program(path, instruction, {operands.begin(), operands.end()},
+                       state_arguments);
   } catch (const std::exception& error) {
     std::cerr << "tisa: " << error.what() << '\n';
     return 1;
