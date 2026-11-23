@@ -1,0 +1,9 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "codegen",
+    srcs = ["gemmini.cc"],
+    hdrs = ["gemmini.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//:semantics", "//src/core", "//src/frontends/tisa"],
+)

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "src/parser.h"
+#include "src/parser/parser.h"
 #include "src/semantics.h"
 
 namespace {

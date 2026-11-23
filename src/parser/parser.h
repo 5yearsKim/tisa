@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <string_view>
 
-#include "ast.h"
+#include "src/ast.h"
 
 namespace tisa {
 

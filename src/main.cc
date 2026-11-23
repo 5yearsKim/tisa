@@ -8,7 +8,7 @@
 #include <string_view>
 #include <utility>
 
-#include "parser.h"
+#include "src/parser/parser.h"
 #include "semantics.h"
 
 namespace {

@@ -1,4 +1,4 @@
-#include "parser.h"
+#include "src/parser/parser.h"
 
 #include <algorithm>
 #include <fstream>
@@ -9,8 +9,8 @@
 #include <utility>
 
 #include "antlr4-runtime.h"
-#include "src/TisaLexer.h"
-#include "src/TisaParser.h"
+#include "src/parser/TisaLexer.h"
+#include "src/parser/TisaParser.h"
 
 namespace tisa {
 namespace {
