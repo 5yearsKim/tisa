@@ -3,7 +3,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(
     name = "core",
     srcs = ["ir.cc", "matmul.cc"],
-    hdrs = ["ir.h", "matmul.h"],
+    hdrs = ["command.h", "ir.h", "matmul.h"],
     visibility = ["//visibility:public"],
     deps = ["//:integer"],
 )

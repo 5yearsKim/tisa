@@ -14,8 +14,7 @@ namespace {
 
 using State = std::map<std::string, std::vector<z3::expr>>;
 using Layout = std::map<std::string, core::Region>;
-using Location = std::pair<std::string, std::size_t>;
-using Writes = std::map<Location, z3::expr>;
+using Writes = std::map<StateLocation, z3::expr>;
 
 // A candidate cannot be checked in this search when, for example, an address
 // depends on the unknown contents of a bank.
@@ -107,10 +106,20 @@ struct Span {
   std::size_t offset, rows, cols, stride;
 };
 
+State apply_writes(const State& state, const Writes& writes) {
+  State next = state;
+  for (const auto& [location, value] : writes) {
+    next.at(location.first).at(location.second) = value;
+  }
+  return next;
+}
+
 // Evaluates Core with concrete indices and symbolic integer tensor elements.
 class Symbolic {
  public:
-  Symbolic(Proof& proof, const State& state) : proof_(proof), state_(state) {}
+  Symbolic(Proof& proof, const State& state,
+           std::set<StateLocation>* reads = nullptr)
+      : proof_(proof), state_(state), reads_(reads) {}
 
   z3::expr evaluate_at(const core::Value& value, std::size_t row,
                        std::size_t col) {
@@ -122,6 +131,11 @@ class Symbolic {
 
   State apply_instruction(const core::Transition& instruction,
                           const std::vector<Integer>& operands) {
+    return apply_writes(state_, stage_instruction(instruction, operands));
+  }
+
+  Writes stage_instruction(const core::Transition& instruction,
+                           const std::vector<Integer>& operands) {
     for (std::size_t i = 0; i < operands.size(); ++i) {
       bind(i, operands[i]);
     }
@@ -130,11 +144,7 @@ class Symbolic {
     }
     Writes writes;
     stage_effects(instruction.effects, instruction.state, writes);
-    State next = state_;
-    for (const auto& [location, value] : writes) {
-      next.at(location.first).at(location.second) = value;
-    }
-    return next;
+    return writes;
   }
 
  private:
@@ -176,9 +186,27 @@ class Symbolic {
   }
 
   Span resolve(const core::View& view) {
+    const auto size = get_bank(view.storage).size();
     const auto* rect = std::get_if<core::Rectangle>(&view.layout);
     if (!rect) {
-      throw Unprovable{};
+      const auto& grid = std::get<core::Grid>(view.layout);
+      const auto rows = evaluate_concrete(grid.rows);
+      const auto cols = evaluate_concrete(grid.cols);
+      if (rows == 0 || cols == 0) {
+        return {};
+      }
+      const auto offset = evaluate_concrete(grid.byte_offset);
+      const auto stride =
+          rows == 1 ? Integer(0) : evaluate_concrete(grid.byte_stride);
+      const auto width = grid.element_bytes;
+      if (!width || rows < 0 || cols < 0 || offset < 0 || stride < 0 ||
+          offset % width != 0 || stride % width != 0 || rows * cols > size ||
+          offset / width + (rows - 1) * (stride / width) + cols > size) {
+        throw Unprovable{};
+      }
+      return {(offset / width).convert_to<std::size_t>(),
+              rows.convert_to<std::size_t>(), cols.convert_to<std::size_t>(),
+              (stride / width).convert_to<std::size_t>()};
     }
     const auto row = evaluate_concrete(rect->row_begin);
     const auto row_end = evaluate_concrete(rect->row_end);
@@ -186,7 +214,7 @@ class Symbolic {
     const auto col_end = evaluate_concrete(rect->col_end);
     if (row < 0 || row_end < row || row_end > rect->height || col < 0 ||
         col_end < col || col_end > rect->width ||
-        Integer(rect->height) * rect->width > get_bank(view.storage).size()) {
+        Integer(rect->height) * rect->width > size) {
       throw Unprovable{};
     }
     if (row == row_end || col == col_end) {
@@ -244,7 +272,7 @@ class Symbolic {
           auto value = evaluate(update.value);
           require(fits(value, layout.at(bank).element));
           const auto offset = span.offset + row * span.stride + col;
-          if (!writes.emplace(Location{bank, offset}, std::move(value))
+          if (!writes.emplace(StateLocation{bank, offset}, std::move(value))
                    .second) {
             throw Unprovable{};
           }
@@ -277,8 +305,9 @@ class Symbolic {
   }
 
   z3::expr evaluate_node(const core::Read& read) {
-    const auto& bank = get_bank(read.storage);
-    return bank[check_offset(read.offset, bank.size())];
+    const auto offset =
+        check_offset(read.offset, get_bank(read.storage).size());
+    return read_element(read.storage, offset);
   }
 
   z3::expr evaluate_node(const core::ViewRead& read) {
@@ -294,10 +323,17 @@ class Symbolic {
       }
       throw Unprovable{};
     }
-    return get_bank(
-        read.view.storage)[span.offset +
-                           row.convert_to<std::size_t>() * span.stride +
-                           col.convert_to<std::size_t>()];
+    const auto offset = span.offset +
+                        row.convert_to<std::size_t>() * span.stride +
+                        col.convert_to<std::size_t>();
+    return read_element(read.view.storage, offset);
+  }
+
+  z3::expr read_element(const std::string& storage, std::size_t offset) {
+    if (reads_) {
+      reads_->emplace(storage, offset);
+    }
+    return get_bank(storage)[offset];
   }
 
   z3::expr evaluate_node(const core::Sum& sum) {
@@ -354,6 +390,7 @@ class Symbolic {
 
   Proof& proof_;
   const State& state_;
+  std::set<StateLocation>* reads_;
   std::map<std::size_t, z3::expr> vars_;
 };
 
@@ -361,7 +398,9 @@ struct Candidate {
   const core::Transition* instruction;
   std::vector<Integer> operands;
 
-  Invocation to_invocation() const { return {instruction->name, operands}; }
+  Command to_command() const {
+    return {instruction->name, {operands.begin(), operands.end()}};
+  }
 };
 
 void enumerate(const core::Transition& instruction,
@@ -404,7 +443,18 @@ State build_expected_state(Proof& proof, const State& initial,
   }
   const auto size = count_bound_elements(goal.output, layout);
   const auto cols = goal.output.type.shape[1];
-  State expected = initial;
+  State expected;
+  if (goal.frame) {
+    for (const auto& bank : *goal.frame) {
+      if (initial.count(bank) == 0) {
+        throw std::invalid_argument("unknown synthesis frame bank: " + bank);
+      }
+      expected.emplace(bank, initial.at(bank));
+    }
+    expected.emplace(goal.output.storage, initial.at(goal.output.storage));
+  } else {
+    expected = initial;
+  }
   auto& output = expected.at(goal.output.storage);
   Symbolic evaluator(proof, inputs);
   for (std::size_t offset = 0; offset < size; ++offset) {
@@ -444,8 +494,224 @@ void check_layout(const Layout& actual, const Layout& expected) {
   }
 }
 
+Integer resolve_argument(const Argument& argument, const StagedSearch& search) {
+  if (const auto* buffer = std::get_if<Buffer>(&argument)) {
+    return search.buffer_addresses.at(*buffer);
+  }
+  return std::get<Integer>(argument);
+}
+
+class SearchBudget {
+ public:
+  explicit SearchBudget(std::size_t remaining) : remaining_(remaining) {}
+
+  void spend() {
+    if (remaining_ == 0) {
+      throw std::invalid_argument("synthesis search budget exhausted");
+    }
+    --remaining_;
+  }
+
+ private:
+  std::size_t remaining_;
+};
+
+void collect_write_banks(const std::vector<core::Effect>& effects,
+                         std::set<std::string>& banks) {
+  for (const auto& effect : effects) {
+    if (const auto* update = std::get_if<core::Update>(&effect.node)) {
+      banks.insert(update->destination.storage);
+    } else if (const auto* loop = std::get_if<core::Loop>(&effect.node)) {
+      collect_write_banks(loop->body, banks);
+    } else {
+      const auto& branch = std::get<core::ConditionalEffect>(effect.node);
+      collect_write_banks(branch.on_true.effects, banks);
+      collect_write_banks(branch.on_false.effects, banks);
+    }
+  }
+}
+
+struct BoundArgument {
+  Argument argument;
+  Integer value;
+};
+
+// The visitor returns true to stop enumeration with a successful result.
+template <typename Visitor>
+bool visit_operands(const core::Transition& instruction,
+                    const std::vector<BoundArgument>& domain,
+                    SearchBudget& budget, Command& command,
+                    std::vector<Integer>& values, const Visitor& visit) {
+  if (values.size() == instruction.operand_widths.size()) {
+    budget.spend();
+    return visit(command, values);
+  }
+  const auto width = instruction.operand_widths[values.size()];
+  const Integer limit = Integer(1) << width;
+  for (const auto& [argument, value] : domain) {
+    if (value < 0 || value >= limit ||
+        (std::holds_alternative<Buffer>(argument) && width != 64)) {
+      continue;
+    }
+    values.push_back(value);
+    command.operands.push_back(argument);
+    if (visit_operands(instruction, domain, budget, command, values, visit)) {
+      return true;
+    }
+    command.operands.pop_back();
+    values.pop_back();
+  }
+  return false;
+}
+
+std::vector<BoundArgument> bind_domain(const std::set<Argument>& domain,
+                                       const StagedSearch& search) {
+  std::vector<BoundArgument> result;
+  for (const auto& argument : domain) {
+    result.push_back({argument, resolve_argument(argument, search)});
+  }
+  return result;
+}
+
+struct SetupAction {
+  const core::Transition* instruction;
+  Command command;
+  std::vector<Integer> operands;
+  std::map<StateLocation, Integer> writes;
+};
+
+std::vector<SetupAction> find_setup_actions(
+    Proof& proof, const State& initial,
+    const std::vector<core::Transition>& instructions,
+    const std::map<std::string, std::set<std::string>>& write_banks,
+    const StagedSearch& search, const std::map<StateLocation, Integer>& goals,
+    SearchBudget& budget) {
+  std::vector<SetupAction> actions;
+  std::set<std::map<StateLocation, Integer>> seen;
+  for (const auto& instruction : instructions) {
+    const auto& banks = write_banks.at(instruction.name);
+    std::set<Argument> domain(search.immediates.begin(),
+                              search.immediates.end());
+    bool relevant = false;
+    for (const auto& [location, value] : goals) {
+      if (banks.count(location.first)) {
+        relevant = true;
+        domain.insert(search.configuration.at(location));
+      }
+    }
+    if (!relevant) {
+      continue;
+    }
+    Command command{instruction.name, {}};
+    std::vector<Integer> operands;
+    visit_operands(instruction, bind_domain(domain, search), budget, command,
+                   operands, [&](const Command& candidate, const auto& values) {
+                     std::set<StateLocation> reads;
+                     Writes writes;
+                     try {
+                       writes = Symbolic(proof, initial, &reads)
+                                    .stage_instruction(instruction, values);
+                     } catch (const Unprovable&) {
+                       return false;
+                     }
+                     if (!reads.empty()) {
+                       return false;
+                     }
+                     std::map<StateLocation, Integer> effects;
+                     bool establishes_goal = false;
+                     for (const auto& [location, value] : writes) {
+                       const auto goal = goals.find(location);
+                       if (goal == goals.end()) {
+                         continue;
+                       }
+                       std::string number;
+                       if (!value.is_numeral(number)) {
+                         return false;
+                       }
+                       Integer integer(number);
+                       establishes_goal |= integer == goal->second;
+                       effects.emplace(location, std::move(integer));
+                     }
+                     if (establishes_goal && seen.insert(effects).second) {
+                       actions.push_back({&instruction, candidate, values,
+                                          std::move(effects)});
+                     }
+                     return false;
+                   });
+  }
+  return actions;
+}
+
+std::optional<std::vector<const SetupAction*>> order_setup(
+    z3::context& context, const std::vector<SetupAction>& actions,
+    const std::map<StateLocation, Integer>& goals, SearchBudget& budget) {
+  z3::solver solver(context);
+  solver.set("timeout", 1000u);
+  std::vector<z3::expr> positions;
+  const auto max_position =
+      context.int_val(static_cast<std::uint64_t>(goals.size()));
+  for (std::size_t i = 0; i < actions.size(); ++i) {
+    budget.spend();
+    positions.push_back(
+        context.int_const(("setup_position_" + std::to_string(i)).c_str()));
+    solver.add(positions.back() >= 0 && positions.back() <= max_position);
+  }
+  // Position zero means unused. Each goal needs a matching writer later
+  // than any chosen command that writes a different value to that location.
+  for (const auto& [location, value] : goals) {
+    const auto name =
+        "last_" + location.first + "_" + std::to_string(location.second);
+    const auto last = context.int_const(name.c_str());
+    z3::expr_vector matching(context);
+    for (std::size_t i = 0; i < actions.size(); ++i) {
+      const auto write = actions[i].writes.find(location);
+      if (write == actions[i].writes.end()) {
+        continue;
+      }
+      if (write->second == value) {
+        matching.push_back(positions[i] == last);
+      } else {
+        solver.add(positions[i] < last);
+      }
+    }
+    if (matching.empty()) {
+      return std::nullopt;
+    }
+    solver.add(last > 0 && z3::mk_or(matching));
+  }
+  const auto solved = solver.check();
+  if (solved == z3::unknown) {
+    throw std::invalid_argument("synthesis setup solver timed out");
+  }
+  if (solved == z3::unsat) {
+    return std::nullopt;
+  }
+  const auto model = solver.get_model();
+  std::multimap<int, const SetupAction*> scheduled;
+  for (std::size_t i = 0; i < actions.size(); ++i) {
+    const auto position = model.eval(positions[i]).get_numeral_int();
+    if (position > 0) {
+      scheduled.emplace(position, &actions[i]);
+    }
+  }
+  auto remaining = goals;
+  std::vector<const SetupAction*> ordered;
+  for (auto it = scheduled.rbegin(); it != scheduled.rend(); ++it) {
+    const auto* action = it->second;
+    const auto count = remaining.size();
+    for (const auto& [location, value] : action->writes) {
+      remaining.erase(location);
+    }
+    if (remaining.size() < count) {
+      ordered.push_back(action);
+    }
+  }
+  std::reverse(ordered.begin(), ordered.end());
+  return ordered;
+}
+
 template <typename BuildExpectedState>
-std::optional<std::vector<Invocation>> search_sequences(
+std::optional<std::vector<Command>> search_sequences(
     const std::vector<core::Transition>& instructions,
     const std::vector<Integer>& immediates,
     const std::map<std::string, std::int32_t>& initial_scalars,
@@ -473,7 +739,7 @@ std::optional<std::vector<Invocation>> search_sequences(
         "initial states");
   }
   if (are_equivalent(proof, initial, expected)) {
-    return std::vector<Invocation>{};
+    return std::vector<Command>{};
   }
 
   std::vector<std::pair<const Candidate*, State>> prefixes;
@@ -483,7 +749,7 @@ std::optional<std::vector<Invocation>> search_sequences(
       continue;
     }
     if (are_equivalent(proof, *next, expected)) {
-      return std::vector<Invocation>{candidate.to_invocation()};
+      return std::vector<Command>{candidate.to_command()};
     }
     prefixes.emplace_back(&candidate, std::move(*next));
   }
@@ -492,8 +758,7 @@ std::optional<std::vector<Invocation>> search_sequences(
     for (const auto& second : candidates) {
       const auto next = try_apply_candidate(proof, state, second);
       if (next && are_equivalent(proof, *next, expected)) {
-        return std::vector<Invocation>{first->to_invocation(),
-                                       second.to_invocation()};
+        return std::vector<Command>{first->to_command(), second.to_command()};
       }
     }
   }
@@ -502,7 +767,113 @@ std::optional<std::vector<Invocation>> search_sequences(
 
 }  // namespace
 
-std::optional<std::vector<Invocation>> synthesize(
+std::optional<std::vector<Command>> synthesize_staged(
+    const std::vector<core::Transition>& instructions,
+    const SynthesisGoal& goal, const StagedSearch& search) {
+  if (instructions.empty()) {
+    return std::nullopt;
+  }
+  const auto& layout = instructions.front().state;
+  Proof proof;
+  const auto initial = proof.make_initial_state(layout, {});
+  State expected;
+  try {
+    expected = build_expected_state(proof, initial, layout, goal);
+  } catch (const Unprovable&) {
+    throw std::invalid_argument(
+        "could not prove the synthesis goal is defined");
+  }
+  auto configured = initial;
+  for (const auto& [location, argument] : search.configuration) {
+    const auto bank = configured.find(location.first);
+    if (bank == configured.end() || location.second >= bank->second.size()) {
+      throw std::invalid_argument("invalid synthesis configuration location: " +
+                                  location.first);
+    }
+    const auto value =
+        make_integer(proof.context, resolve_argument(argument, search));
+    if (!proof.can_prove(fits(value, layout.at(location.first).element))) {
+      throw std::invalid_argument("invalid synthesis configuration value");
+    }
+    bank->second[location.second] = value;
+  }
+  std::map<std::string, std::set<std::string>> write_banks;
+  std::vector<const core::Transition*> producers;
+  for (const auto& instruction : instructions) {
+    check_layout(instruction.state, layout);
+    auto& banks = write_banks[instruction.name];
+    collect_write_banks(instruction.effects, banks);
+    if (banks.count(goal.output.storage)) {
+      producers.push_back(&instruction);
+    }
+  }
+  std::stable_sort(producers.begin(), producers.end(), [](auto lhs, auto rhs) {
+    return lhs->operand_widths.size() < rhs->operand_widths.size();
+  });
+
+  SearchBudget budget(search.budget);
+  std::set<Argument> domain(search.immediates.begin(), search.immediates.end());
+  for (const auto& [buffer, address] : search.buffer_addresses) {
+    domain.insert(buffer);
+  }
+  const auto bound_domain = bind_domain(domain, search);
+  for (const auto* producer : producers) {
+    Command command{producer->name, {}};
+    std::vector<Integer> operands;
+    std::vector<Command> result;
+    const bool proved = visit_operands(
+        *producer, bound_domain, budget, command, operands,
+        [&](const Command& terminal, const auto& values) {
+          try {
+            std::set<StateLocation> reads;
+            const auto trial = Symbolic(proof, configured, &reads)
+                                   .apply_instruction(*producer, values);
+            if (!are_equivalent(proof, trial, expected)) {
+              return false;
+            }
+            std::map<StateLocation, Integer> goals;
+            for (const auto& location : reads) {
+              const auto hinted = search.configuration.find(location);
+              if (hinted != search.configuration.end()) {
+                goals.emplace(location,
+                              resolve_argument(hinted->second, search));
+              }
+            }
+            const auto actions =
+                find_setup_actions(proof, initial, instructions, write_banks,
+                                   search, goals, budget);
+            const auto ordered =
+                order_setup(proof.context, actions, goals, budget);
+            if (!ordered) {
+              return false;
+            }
+            auto state = initial;
+            for (const auto* action : *ordered) {
+              state = Symbolic(proof, state)
+                          .apply_instruction(*action->instruction,
+                                             action->operands);
+            }
+            state = Symbolic(proof, state).apply_instruction(*producer, values);
+            if (!are_equivalent(proof, state, expected)) {
+              return false;
+            }
+            for (const auto* action : *ordered) {
+              result.push_back(action->command);
+            }
+            result.push_back(terminal);
+            return true;
+          } catch (const Unprovable&) {
+            return false;
+          }
+        });
+    if (proved) {
+      return result;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::vector<Command>> synthesize(
     const std::vector<core::Transition>& instructions,
     const SynthesisGoal& goal, const std::vector<Integer>& immediates) {
   return search_sequences(
@@ -512,7 +883,7 @@ std::optional<std::vector<Invocation>> synthesize(
       });
 }
 
-std::optional<std::vector<Invocation>> synthesize(
+std::optional<std::vector<Command>> synthesize(
     const std::vector<core::Transition>& instructions,
     const core::Transition& goal, const std::vector<Integer>& goal_operands,
     const std::vector<Integer>& immediates,

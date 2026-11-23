@@ -49,6 +49,15 @@ class StablehloTest(unittest.TestCase):
         self.assertIn("tisa_matmul:", result.stdout)
         self.assertIn("li t1, 0x2\n  .word 0x1062b07b  # loop_ws\n", result.stdout)
 
+    def test_unsupported_workload_fails_synthesis(self):
+        result = subprocess.run(
+            [COMPILER, ISA, "matmul", "2", "6", "6", "2", "1", "0"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("synthesis does not support this Gemmini workload", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
