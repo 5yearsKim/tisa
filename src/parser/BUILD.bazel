@@ -26,5 +26,5 @@ cc_library(
     ],
     hdrs = ["parser.h"],
     visibility = ["//visibility:public"],
-    deps = ["//:ast", "@antlr4-cpp-runtime"],
+    deps = ["//src/isa:ast", "@antlr4-cpp-runtime"],
 )

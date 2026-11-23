@@ -5,5 +5,5 @@ cc_library(
     srcs = ["lower.cc"],
     hdrs = ["lower.h"],
     visibility = ["//visibility:public"],
-    deps = ["//:semantics", "//src/core"],
+    deps = ["//src/core", "//src/isa:semantics"],
 )

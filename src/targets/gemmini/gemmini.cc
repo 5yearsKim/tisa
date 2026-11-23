@@ -1,4 +1,4 @@
-#include "src/codegen/gemmini.h"
+#include "src/targets/gemmini/gemmini.h"
 
 #include <algorithm>
 #include <array>

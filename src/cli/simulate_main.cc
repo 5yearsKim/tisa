@@ -8,8 +8,8 @@
 #include <string_view>
 #include <utility>
 
+#include "src/isa/semantics.h"
 #include "src/parser/parser.h"
-#include "semantics.h"
 
 namespace {
 

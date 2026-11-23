@@ -7,31 +7,10 @@ cc_library(
     deps = ["@boost.multiprecision"],
 )
 
-cc_library(
-    name = "ast",
-    hdrs = ["src/ast.h"],
-    visibility = ["//src:__subpackages__"],
-    deps = [":integer"],
-)
-
-cc_library(
-    name = "semantics",
-    srcs = [
-        "src/arithmetic.h",
-        "src/encoding.cc",
-        "src/encoding_internal.h",
-        "src/execute.cc",
-        "src/validate.cc",
-    ],
-    hdrs = ["src/semantics.h"],
-    visibility = ["//src:__subpackages__"],
-    deps = [":ast", "@z3//:z3_static"],
-)
-
 cc_binary(
     name = "tisa",
-    srcs = ["src/main.cc"],
-    deps = ["//src/parser", ":semantics"],
+    srcs = ["src/cli/simulate_main.cc"],
+    deps = ["//src/isa:semantics", "//src/parser"],
 )
 
 cc_test(
@@ -51,7 +30,7 @@ cc_test(
         "tests/imports/family/variant.tisa",
         "tests/imports/program.tisa",
     ],
-    deps = ["//src/parser", ":semantics"],
+    deps = ["//src/isa:semantics", "//src/parser"],
 )
 
 cc_test(
@@ -66,13 +45,13 @@ cc_test(
         "examples/gemmini/matmul.tisa",
         "examples/gemmini/state.tisa",
     ],
-    deps = ["//src/parser", ":semantics"],
+    deps = ["//src/isa:semantics", "//src/parser"],
 )
 
 cc_binary(
     name = "tisa-compile",
-    srcs = ["src/codegen_main.cc"],
-    deps = ["//src/codegen", "//src/core", "//src/parser", ":semantics"],
+    srcs = ["src/cli/compile_main.cc"],
+    deps = ["//src/core", "//src/isa:semantics", "//src/parser", "//src/targets/gemmini"],
 )
 
 cc_test(
@@ -93,10 +72,22 @@ cc_test(
         "examples/gemmini/state.tisa",
     ],
     deps = [
-        ":semantics",
-        "//src/codegen",
         "//src/core",
         "//src/frontends/tisa",
+        "//src/isa:semantics",
         "//src/parser",
+        "//src/synthesis",
+        "//src/targets/gemmini",
+    ],
+)
+
+cc_binary(
+    name = "tisa-synthesize",
+    srcs = ["src/cli/synthesize_main.cc"],
+    deps = [
+        "//src/frontends/tisa",
+        "//src/isa:semantics",
+        "//src/parser",
+        "//src/synthesis",
     ],
 )
