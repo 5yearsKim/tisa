@@ -78,6 +78,7 @@ cc_test(
         "//src/parser",
         "//src/synthesis",
         "//src/targets/gemmini",
+        "//src/workloads:matmul_goal",
     ],
 )
 

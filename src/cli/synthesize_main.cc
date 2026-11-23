@@ -1,10 +1,13 @@
-#include <algorithm>
 #include <charconv>
-#include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <iostream>
+#include <map>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "src/frontends/tisa/lower.h"
 #include "src/parser/parser.h"
@@ -12,63 +15,88 @@
 
 namespace {
 
-std::size_t parse_unsigned(std::string_view text) {
-  std::size_t value = 0;
+void print_state(const tisa::Program& isa) {
+  for (const auto& bank : isa.banks) {
+    std::cout << bank.name << ' '
+              << (bank.type.element == tisa::IntegerKind::kI8 ? "i8" : "i32")
+              << ' ' << bank.size << ' ' << bank.is_register << ' ';
+    if (bank.type.tile) {
+      std::cout << bank.type.tile->rows << ' ' << bank.type.tile->cols;
+    } else {
+      std::cout << "0 0";
+    }
+    std::cout << '\n';
+  }
+}
+
+template <typename Number>
+Number parse_number(std::string_view text) {
+  Number value = 0;
   const auto* end = text.data() + text.size();
   const auto result = std::from_chars(text.data(), end, value);
   if (result.ec != std::errc{} || result.ptr != end) {
-    throw std::invalid_argument("expected an unsigned integer: " +
-                                std::string(text));
+    throw std::invalid_argument("expected an integer: " + std::string(text));
   }
   return value;
-}
-
-tisa::codegen::TensorBinding bind_tile(const tisa::Program& program,
-                                       std::string_view bank_name,
-                                       std::size_t slot,
-                                       tisa::core::Element type) {
-  const auto bank = std::find_if(
-      program.banks.begin(), program.banks.end(),
-      [&](const tisa::Bank& candidate) { return candidate.name == bank_name; });
-  const auto element = type == tisa::core::Element::kI8
-                           ? tisa::IntegerKind::kI8
-                           : tisa::IntegerKind::kI32;
-  if (bank == program.banks.end() || !bank->type.tile ||
-      bank->type.element != element || slot >= bank->size) {
-    throw std::invalid_argument("invalid tile binding in bank " +
-                                std::string(bank_name));
-  }
-  const auto [rows, cols] = *bank->type.tile;
-  return {bank->name, slot * bank->elements_per_slot(), {type, {rows, cols}}};
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
   try {
-    const std::string_view mode = argc >= 3 ? argv[2] : "";
-    if (argc < 6 || (mode != "matmul" && mode != "matmul-accumulate")) {
-      std::cerr << "usage: tisa-synthesize ISA {matmul|matmul-accumulate} "
-                   "A_SLOT B_SLOT C_SLOT [IMMEDIATE ...]\n";
+    if (argc == 3 && std::string_view(argv[1]) == "--state") {
+      print_state(tisa::load_program(argv[2]));
+      return 0;
+    }
+    if (argc < 3) {
+      std::cerr << "usage: tisa-synthesize ISA GOAL [--assume=BANK=VALUE] "
+                   "[--instruction=NAME] [GOAL_OPERAND ...] "
+                   "[-- IMMEDIATE ...]\n";
       return 2;
     }
     const auto isa = tisa::validate(tisa::load_program(argv[1]));
-    const auto& program = isa.program();
-    const auto a = parse_unsigned(argv[3]);
-    const auto b = parse_unsigned(argv[4]);
-    const auto c = parse_unsigned(argv[5]);
-    using tisa::core::Element;
-    const auto goal = tisa::codegen::make_matmul_goal(
-        bind_tile(program, "spad", a, Element::kI8),
-        bind_tile(program, "spad", b, Element::kI8),
-        bind_tile(program, "acc", c, Element::kI32),
-        mode == "matmul-accumulate");
-    std::vector<tisa::Integer> immediates{a, b, c};
-    for (int i = 6; i < argc; ++i) {
-      immediates.emplace_back(parse_unsigned(argv[i]));
+    const auto specification = tisa::validate(tisa::load_program(argv[2]));
+    const auto& goal_instructions = specification.program().instructions;
+    if (goal_instructions.size() != 1) {
+      throw std::invalid_argument("the goal file must define one instruction");
+    }
+    const auto goal =
+        tisa::lower_instruction(specification, goal_instructions.front().name);
+
+    std::vector<tisa::Integer> goal_operands;
+    std::map<std::string, std::int32_t> initial_scalars;
+    std::set<std::string> selected_instructions;
+    int i = 3;
+    for (; i < argc && std::string_view(argv[i]) != "--"; ++i) {
+      const std::string_view argument(argv[i]);
+      if (argument.substr(0, 9) == "--assume=") {
+        const auto assumption = argument.substr(9);
+        const auto separator = assumption.find('=');
+        if (separator == 0 || separator == std::string_view::npos) {
+          throw std::invalid_argument("expected a BANK=VALUE assumption");
+        }
+        const std::string bank(assumption.substr(0, separator));
+        const auto value =
+            parse_number<std::int32_t>(assumption.substr(separator + 1));
+        if (!initial_scalars.emplace(bank, value).second) {
+          throw std::invalid_argument("duplicate initial scalar: " + bank);
+        }
+      } else if (argument.substr(0, 14) == "--instruction=") {
+        selected_instructions.emplace(argument.substr(14));
+      } else {
+        goal_operands.emplace_back(parse_number<std::uint64_t>(argument));
+      }
+    }
+    auto immediates = goal_operands;
+    for (++i; i < argc; ++i) {
+      immediates.emplace_back(parse_number<std::uint64_t>(argv[i]));
     }
     std::vector<tisa::core::Transition> instructions;
-    for (const auto& instruction : program.instructions) {
+    for (const auto& instruction : isa.program().instructions) {
+      if (!selected_instructions.empty() &&
+          !selected_instructions.count(instruction.name)) {
+        continue;
+      }
       try {
         instructions.push_back(tisa::lower_instruction(isa, instruction.name));
       } catch (const std::invalid_argument& error) {
@@ -76,8 +104,12 @@ int main(int argc, char** argv) {
                   << '\n';
       }
     }
-    const auto sequence =
-        tisa::codegen::synthesize(instructions, goal, immediates);
+    if (!selected_instructions.empty() &&
+        instructions.size() != selected_instructions.size()) {
+      throw std::invalid_argument("selected instruction is missing or unsupported");
+    }
+    const auto sequence = tisa::codegen::synthesize(
+        instructions, goal, goal_operands, immediates, initial_scalars);
     if (!sequence) {
       std::cerr << "no proved sequence within the two-instruction search\n";
       return 1;

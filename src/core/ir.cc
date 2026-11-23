@@ -83,6 +83,19 @@ class Evaluator {
                  [&] { stage_effects(loop->body, regions, writes); });
         continue;
       }
+      if (const auto* conditional =
+              std::get_if<ConditionalEffect>(&effect.node)) {
+        const auto& branch = evaluate(conditional->condition) != 0
+                                 ? conditional->on_true
+                                 : conditional->on_false;
+        for (const auto& condition : branch.preconditions) {
+          if (evaluate(condition) == 0) {
+            throw std::invalid_argument("Core branch precondition failed");
+          }
+        }
+        stage_effects(branch.effects, regions, writes);
+        continue;
+      }
       const auto& update = std::get<Update>(effect.node);
       const auto& name = update.destination.storage;
       const auto region = regions.find(name);

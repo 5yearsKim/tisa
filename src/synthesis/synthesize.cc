@@ -7,7 +7,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "src/core/matmul.h"
 #include "z3++.h"
 
 namespace tisa::codegen {
@@ -53,10 +52,25 @@ class Proof {
  public:
   Proof() : solver_(context) { solver_.set("timeout", 100u); }
 
-  State make_initial_state(const Layout& layout) {
+  State make_initial_state(
+      const Layout& layout,
+      const std::map<std::string, std::int32_t>& initial_scalars) {
     State result;
+    for (const auto& [bank, value] : initial_scalars) {
+      const auto region = layout.find(bank);
+      if (region == layout.end() || region->second.size != 1 ||
+          (region->second.element == core::Element::kI8 &&
+           (value < -128 || value > 127))) {
+        throw std::invalid_argument("invalid initial scalar: " + bank);
+      }
+    }
     for (const auto& [bank, region] : layout) {
       auto& values = result[bank];
+      if (const auto fixed = initial_scalars.find(bank);
+          fixed != initial_scalars.end()) {
+        values.push_back(context.int_val(fixed->second));
+        continue;
+      }
       for (std::size_t i = 0; i < region.size; ++i) {
         auto value = context.int_const(
             ("initial_" + std::to_string(symbols_++)).c_str());
@@ -204,6 +218,20 @@ class Symbolic {
       if (const auto* loop = std::get_if<core::Loop>(&effect.node)) {
         for_each(loop->range,
                  [&] { stage_effects(loop->body, layout, writes); });
+        continue;
+      }
+      if (const auto* conditional =
+              std::get_if<core::ConditionalEffect>(&effect.node)) {
+        const auto condition = evaluate(conditional->condition) != 0;
+        const auto* branch = &conditional->on_true;
+        if (!proof_.can_prove(condition)) {
+          require(!condition);
+          branch = &conditional->on_false;
+        }
+        for (const auto& precondition : branch->preconditions) {
+          require(evaluate(precondition) != 0);
+        }
+        stage_effects(branch->effects, layout, writes);
         continue;
       }
       const auto& update = std::get<core::Update>(effect.node);
@@ -412,44 +440,16 @@ void check_layout(const Layout& actual, const Layout& expected) {
                            lhs.second.size == rhs.second.size;
                   })) {
     throw std::invalid_argument(
-        "synthesis instructions must share a state layout");
+        "synthesis goal and instructions must share a state layout");
   }
 }
 
-}  // namespace
-
-SynthesisGoal make_matmul_goal(TensorBinding lhs, TensorBinding rhs,
-                               TensorBinding output, bool accumulate) {
-  const auto workload =
-      core::make_signed_matmul("matmul", {lhs.type, rhs.type}, {1, 0});
-  if (output.type.element != workload.output_type.element ||
-      output.type.shape != workload.output_type.shape) {
-    throw std::invalid_argument(
-        "synthesis output must match the matmul result");
-  }
-  SynthesisGoal goal{{{workload.inputs[0], std::move(lhs)},
-                      {workload.inputs[1], std::move(rhs)}},
-                     std::move(output),
-                     workload.body};
-  if (accumulate) {
-    goal.inputs.emplace("c", goal.output);
-    const auto offset = core::compute(
-        core::Op::kAdd,
-        {core::compute(core::Op::kMultiply,
-                       {core::make_variable(0),
-                        core::make_constant(goal.output.type.shape[1])}),
-         core::make_variable(1)});
-    goal.body = core::compute(
-        core::Op::kWrapI32,
-        {core::compute(core::Op::kAdd,
-                       {core::load("c", offset), workload.body})});
-  }
-  return goal;
-}
-
-std::optional<std::vector<Invocation>> synthesize(
+template <typename BuildExpectedState>
+std::optional<std::vector<Invocation>> search_sequences(
     const std::vector<core::Transition>& instructions,
-    const SynthesisGoal& goal, const std::vector<Integer>& immediates) {
+    const std::vector<Integer>& immediates,
+    const std::map<std::string, std::int32_t>& initial_scalars,
+    BuildExpectedState build_expected) {
   if (instructions.empty()) {
     return std::nullopt;
   }
@@ -463,14 +463,14 @@ std::optional<std::vector<Invocation>> synthesize(
   }
 
   Proof proof;
-  const auto initial = proof.make_initial_state(layout);
+  const auto initial = proof.make_initial_state(layout, initial_scalars);
   State expected;
   try {
-    expected = build_expected_state(proof, initial, layout, goal);
+    expected = build_expected(proof, initial, layout);
   } catch (const Unprovable&) {
     throw std::invalid_argument(
-        "could not prove that the synthesis goal is defined for all bound "
-        "inputs");
+        "could not prove that the synthesis goal is defined for all "
+        "initial states");
   }
   if (are_equivalent(proof, initial, expected)) {
     return std::vector<Invocation>{};
@@ -498,6 +498,40 @@ std::optional<std::vector<Invocation>> synthesize(
     }
   }
   return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<std::vector<Invocation>> synthesize(
+    const std::vector<core::Transition>& instructions,
+    const SynthesisGoal& goal, const std::vector<Integer>& immediates) {
+  return search_sequences(
+      instructions, immediates, {},
+      [&](Proof& proof, const State& initial, const Layout& layout) {
+        return build_expected_state(proof, initial, layout, goal);
+      });
+}
+
+std::optional<std::vector<Invocation>> synthesize(
+    const std::vector<core::Transition>& instructions,
+    const core::Transition& goal, const std::vector<Integer>& goal_operands,
+    const std::vector<Integer>& immediates,
+    const std::map<std::string, std::int32_t>& initial_scalars) {
+  if (goal_operands.size() != goal.operand_widths.size()) {
+    throw std::invalid_argument("wrong number of synthesis goal operands");
+  }
+  for (std::size_t i = 0; i < goal_operands.size(); ++i) {
+    const Integer limit = Integer(1) << goal.operand_widths[i];
+    if (goal_operands[i] < 0 || goal_operands[i] >= limit) {
+      throw std::invalid_argument("synthesis goal operand is out of range");
+    }
+  }
+  return search_sequences(
+      instructions, immediates, initial_scalars,
+      [&](Proof& proof, const State& initial, const Layout& layout) {
+        check_layout(goal.state, layout);
+        return Symbolic(proof, initial).apply_instruction(goal, goal_operands);
+      });
 }
 
 }  // namespace tisa::codegen

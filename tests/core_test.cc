@@ -5,6 +5,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "src/core/matmul.h"
@@ -12,11 +13,13 @@
 #include "src/parser/parser.h"
 #include "src/synthesis/synthesize.h"
 #include "src/targets/gemmini/gemmini.h"
+#include "src/workloads/matmul_goal.h"
 
 namespace {
 
 using tisa::core::Element;
 using tisa::core::TensorType;
+namespace codegen = tisa::codegen;
 
 void check(bool condition, const std::string& message) {
   if (!condition) {
@@ -75,8 +78,28 @@ void test_sample(const tisa::ValidatedProgram& isa) {
         "invalid Core instruction modified state");
 }
 
-void test_synthesis(const tisa::ValidatedProgram& sample) {
-  namespace codegen = tisa::codegen;
+std::vector<tisa::core::Transition> lower_instructions(
+    const tisa::ValidatedProgram& isa) {
+  std::vector<tisa::core::Transition> instructions;
+  for (const auto& instruction : isa.program().instructions) {
+    instructions.push_back(tisa::lower_instruction(isa, instruction.name));
+  }
+  return instructions;
+}
+
+void check_sequence(
+    const std::optional<std::vector<codegen::Invocation>>& result,
+    const std::vector<codegen::Invocation>& expected) {
+  check(result && result->size() == expected.size(),
+        "synthesis returned an unexpected sequence length");
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    check((*result)[i].instruction == expected[i].instruction &&
+              (*result)[i].operands == expected[i].operands,
+          "synthesis selected an unexpected instruction or operand");
+  }
+}
+
+void test_matmul_synthesis(const tisa::ValidatedProgram& sample) {
   const codegen::TensorBinding a{"spad", 0, {Element::kI8, {2, 2}}};
   const codegen::TensorBinding b{"spad", 4, {Element::kI8, {2, 2}}};
   const codegen::TensorBinding c{"acc", 0, {Element::kI32, {2, 2}}};
@@ -84,23 +107,8 @@ void test_synthesis(const tisa::ValidatedProgram& sample) {
   const auto accumulate = codegen::make_matmul_goal(a, b, c, true);
   const auto search = [](const tisa::ValidatedProgram& isa,
                          const codegen::SynthesisGoal& goal) {
-    std::vector<tisa::core::Transition> instructions;
-    for (const auto& instruction : isa.program().instructions) {
-      instructions.push_back(tisa::lower_instruction(isa, instruction.name));
-    }
-    return codegen::synthesize(instructions, goal, {0, 1});
+    return codegen::synthesize(lower_instructions(isa), goal, {0, 1});
   };
-  const auto check_sequence =
-      [](const std::optional<std::vector<codegen::Invocation>>& result,
-         const std::vector<codegen::Invocation>& expected) {
-        check(result && result->size() == expected.size(),
-              "synthesis returned an unexpected sequence length");
-        for (std::size_t i = 0; i < expected.size(); ++i) {
-          check((*result)[i].instruction == expected[i].instruction &&
-                    (*result)[i].operands == expected[i].operands,
-                "synthesis selected an unexpected instruction or operand");
-        }
-      };
 
   check_sequence(search(sample, multiply), {{"zero", {0}}, {"mma", {0, 0, 1}}});
   const auto sum = search(sample, accumulate);
@@ -217,7 +225,7 @@ int main(int argc, char** argv) {
     check(argc == 3, "expected sample and Gemmini ISA paths");
     const auto sample = tisa::validate(tisa::load_program(argv[1]));
     test_sample(sample);
-    test_synthesis(sample);
+    test_matmul_synthesis(sample);
     test_gemmini(tisa::validate(tisa::load_program(argv[2])));
     return 0;
   } catch (const std::exception& error) {

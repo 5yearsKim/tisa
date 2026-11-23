@@ -1,0 +1,56 @@
+{
+  "workload": {
+    "name": "gemmini_matmul_add",
+    "isa": "examples/gemmini/instructions.tisa",
+    "goal": {
+      "source": "examples/workloads/gemmini_matmul_add_i8.mlir",
+      "input_tiles": [
+        "spad[0]",
+        ["spad[2]", "spad[3]"],
+        ["acc[0]", "acc[1]"]
+      ],
+      "output_tile": ["acc[0]", "acc[1]"]
+    },
+    "immediates": [0],
+    "operation": "C = C + A * B",
+    "inputs": {
+      "a": [
+        [1, 2],
+        [-3, 4]
+      ],
+      "b": [
+        [2, 1, -1, 2],
+        [0, 3, 3, 1]
+      ],
+      "initial_c": [
+        [7, -1, 2, 4],
+        [3, 5, -2, 6]
+      ]
+    }
+  },
+  "simulation": {
+    "zero_initialize": true,
+    "initial_state": {
+      "spad": [1, 2, -3, 4, 0, 0, 0, 0, 2, 1, 0, 3, -1, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "acc": [7, -1, 3, 5, 2, 4, -2, 6, 0, 0, 0, 0, 0, 0, 0, 0],
+      "weight_stationary": [1],
+      "loop_i": [1],
+      "loop_j": [2],
+      "loop_k": [1]
+    },
+    "instructions": [
+      {
+        "instruction": "loop_ws",
+        "operands": [1, 0, 0]
+      }
+    ],
+    "output": {
+      "bank": "acc",
+      "dtype": "i32",
+      "indices": [
+        [0, 1, 4, 5],
+        [2, 3, 6, 7]
+      ]
+    }
+  }
+}
