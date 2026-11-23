@@ -21,19 +21,6 @@ inline std::vector<Integer> Matmul(const std::vector<Integer>& lhs,
   return result;
 }
 
-inline Integer WrapI32(Integer value) {
-  const Integer modulus = Integer(1) << 32;
-  const Integer sign = Integer(1) << 31;
-  value %= modulus;
-  if (value < 0) {
-    value += modulus;
-  }
-  if (value >= sign) {
-    value -= modulus;
-  }
-  return value;
-}
-
 }  // namespace tisa
 
 #endif  // TISA_ARITHMETIC_H_

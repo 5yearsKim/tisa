@@ -57,7 +57,7 @@ Supply each state bank once as `BANK=v1,v2,...`. Flatten tile banks by tile,
 then by row within each tile.
 
 The C++ API exposes `LoadProgram` for files and `Parse` for self-contained source
-in [parser.h](src/parser.h). See [semantics.h](src/semantics.h) for `Validate`
+in [parser.h](src/parser/parser.h). See [semantics.h](src/semantics.h) for `Validate`
 and `Execute`. Validation checks expression shapes,
 access bounds, and declared regions under the instruction's preconditions.
 Execution checks that results fit their destination element types before
@@ -65,5 +65,56 @@ committing all writes together.
 
 Use `writes none` with no `ensures` clauses for an instruction that leaves
 the modeled state unchanged.
-# tisa
-# tisa
+
+
+## Compile a StableHLO matmul for Gemmini
+
+The prototype imports one static, rank-two signed i8 matmul with i32
+accumulation. The StableHLO frontend uses MLIR to verify two
+`stablehlo.convert` operations followed by `stablehlo.dot_general`. It passes
+the shapes and contraction axes to the C++ compiler, which constructs
+a TISA Core workload. ANTLR4 parsing lives in `//src/parser`. The separate
+`//src/frontends/tisa` library lowers validated instruction equations to
+Core transitions.
+
+The backend uses the Gemmini 2×2 profile. It supports one output tile,
+up to two reduction tiles, and at most one transposed input. It selects
+one `loop_ws` template, checks the command sequence on zero inputs, and
+uses the ISA's encoding declarations to emit RV64 assembly. The C++ tests
+compare nonzero outputs against the workload and compare the Core and
+TISA executors after each command.
+
+Build the compiler and import the example with [uv](https://docs.astral.sh/uv/).
+The importer declares its MLIR bindings dependency in the script.
+
+```sh
+bazel build //:tisa-compile
+uv run --no-project src/frontends/stablehlo/import_workload.py \
+  examples/workloads/matmul_i8.mlir --isa examples/gemmini/instructions.tisa \
+  > matmul.S
+```
+
+The assembly defines `void tisa_matmul(const int8_t* a, const int8_t* b,
+int32_t* c)`. Supply separate dense row-major buffers accessible to Gemmini.
+For this workload their sizes are eight bytes, eight bytes, and sixteen
+bytes. To link and run the included smoke test, use an RV64 toolchain and
+a Gemmini-enabled Spike extension configured for 2×2 signed i8 inputs and
+i32 accumulators, RoCC custom-3, and full-width accumulator readback.
+Use the `pk` that comes with that Spike toolchain.
+
+```sh
+riscv64-unknown-elf-gcc -std=c11 -O2 examples/workloads/matmul_smoke.c \
+  matmul.S -o matmul.elf
+spike --extension=gemmini /path/to/pk matmul.elf
+```
+
+If the Gemmini extension is a separate shared library, pass
+`--extlib=/path/to/libgemmini.so` to Spike. The smoke test checks the
+result `[[11, 1], [3, -1]]`, the neighboring output value, and a repeat call.
+
+Run the compiler tests with `bazel test //...`. After building the compiler,
+run the StableHLO import and CLI tests with the optional MLIR dependency.
+
+```sh
+uv run --no-project --with jaxlib==0.5.3 python tests/stablehlo_test.py
+```

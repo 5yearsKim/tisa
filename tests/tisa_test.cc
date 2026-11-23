@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-#include "src/parser.h"
+#include "src/parser/parser.h"
 #include "src/semantics.h"
 
 namespace {

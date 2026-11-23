@@ -1,7 +1,6 @@
 #ifndef TISA_AST_H_
 #define TISA_AST_H_
 
-#include <boost/multiprecision/cpp_int.hpp>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -9,9 +8,9 @@
 #include <variant>
 #include <vector>
 
-namespace tisa {
+#include "integer.h"
 
-using Integer = boost::multiprecision::cpp_int;
+namespace tisa {
 
 enum class IntegerKind { kI8, kI32, kExact };
 
