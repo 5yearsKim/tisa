@@ -46,13 +46,16 @@ class Lowering {
     bind(instruction.locals);
     function_scope_ = variables_;
     lower_conditions(instruction.preconditions);
-    const auto* effects = std::get_if<Effects>(&instruction.body);
-    if (!effects) {
-      throw std::invalid_argument("conditional instruction effects");
+    if (const auto* effects = std::get_if<Effects>(&instruction.body)) {
+      bind(effects->locals);
+      lower_conditions(effects->preconditions);
+      transition_.effects = lower_statements(effects->statements);
+    } else {
+      const auto& conditional = std::get<Conditional>(instruction.body);
+      transition_.effects.push_back({core::ConditionalEffect{
+          lower_condition(conditional.condition),
+          lower_branch(conditional.on_true), lower_branch(conditional.on_false)}});
     }
-    bind(effects->locals);
-    lower_conditions(effects->preconditions);
-    transition_.effects = lower_statements(effects->statements);
   }
 
   core::Transition finish() { return std::move(transition_); }
@@ -104,17 +107,32 @@ class Lowering {
     }
   }
 
+  Value lower_condition(const Comparison& condition) const {
+    Op op = Op::kEqual;
+    if (condition.op == Comparison::Op::kLess) {
+      op = Op::kLess;
+    } else if (condition.op == Comparison::Op::kLessEqual) {
+      op = Op::kLessEqual;
+    }
+    return compute(op, {lower_index(condition.lhs), lower_index(condition.rhs)});
+  }
+
   void lower_conditions(const std::vector<Comparison>& conditions) {
     for (const auto& condition : conditions) {
-      Op op = Op::kEqual;
-      if (condition.op == Comparison::Op::kLess) {
-        op = Op::kLess;
-      } else if (condition.op == Comparison::Op::kLessEqual) {
-        op = Op::kLessEqual;
-      }
-      transition_.preconditions.push_back(compute(
-          op, {lower_index(condition.lhs), lower_index(condition.rhs)}));
+      transition_.preconditions.push_back(lower_condition(condition));
     }
+  }
+
+  core::Branch lower_branch(const Effects& effects) {
+    auto scope = variables_;
+    bind(effects.locals);
+    core::Branch branch;
+    for (const auto& condition : effects.preconditions) {
+      branch.preconditions.push_back(lower_condition(condition));
+    }
+    branch.effects = lower_statements(effects.statements);
+    variables_ = std::move(scope);
+    return branch;
   }
 
   Value lower_index(const IndexExpr& expr) const {

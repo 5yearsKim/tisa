@@ -114,8 +114,16 @@ struct Loop {
   Range range;
   std::vector<Effect> body;
 };
+struct Branch {
+  std::vector<Value> preconditions;
+  std::vector<Effect> effects;
+};
+struct ConditionalEffect {
+  Value condition;
+  Branch on_true, on_false;
+};
 struct Effect {
-  std::variant<Update, Loop> node;
+  std::variant<Update, Loop, ConditionalEffect> node;
 };
 struct Transition {
   std::string name;

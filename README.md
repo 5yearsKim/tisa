@@ -68,29 +68,105 @@ committing all writes together.
 Use `writes none` with no `ensures` clauses for an instruction that leaves
 the modeled state unchanged.
 
-## Synthesize a resident tile operation
+## Synthesize a workload
 
-The synthesizer searches instruction sequences from shortest to longest, up to
-two instructions. It binds the inputs to slots in `spad` and the output to a
-slot in `acc`. Z3 checks the composed TISA Core effects for all initial states
-that fit the declared types. A sequence must satisfy each precondition, produce
-the requested output, and preserve every element outside the output tile at
-completion.
+A workload specification binds StableHLO inputs and outputs to an ISA's
+storage. The ISA supplies the candidate instructions. The report runner
+checks the MLIR, builds a reference transition using the ISA's state
+layout, and passes that transition to the synthesizer. Z3 checks that the
+candidate sequence is legal and matches the reference on the whole final
+state for every starting state that satisfies the declared assumptions.
+The search tries zero, one, and two instructions in that order.
+
+From the repository root, build the tools and run the attention score example.
 
 ```sh
-bazel run //:tisa-synthesize -- "$PWD/examples/sample/instructions.tisa" matmul 0 1 0
-bazel run //:tisa-synthesize -- "$PWD/examples/sample/instructions.tisa" matmul-accumulate 0 1 0
+bazel build //:tisa //:tisa-synthesize
+uv run --no-project --with jaxlib==0.5.3 python tools/simulation_report.py \
+  workloads/gemmini_attention_scores.json
 ```
 
-The first command prints `zero 0` followed by `mma 0 0 1`. The second prints
-only `mma 0 0 1`, since `matmul-accumulate` includes the original output tile
-in the computation. The numbers passed to the CLI select the left input,
-right input, and output slots in that order. The search tries those values as
-instruction operands. You can append more immediate values to widen the search.
+The attention workload computes `Q × Kᵀ` for two queries and two keys. The
+specification assumes a preconfigured, weight-stationary Gemmini with
+key transposition enabled. It searches the selected
+`matmul_compute_preloaded` instruction from the Gemmini ISA and proves the
+call `matmul_compute_preloaded 0 2 2 0 0 0`. Replay gives
+`[[2, 7], [6, 15]]`. [StableHLO computation](examples/workloads/attention_scores_i8.mlir) ·
+[Gemmini bindings](workloads/gemmini_attention_scores.json)
 
-This path emits TISA instruction names and operands. It searches rectangular
-accesses and loops whose bounds can be resolved from the chosen operands and
-known values. It accepts a sequence only when Z3 proves it correct.
+| Workload | Search result |
+| --- | --- |
+| [Matmul](workloads/matmul_tile.json) | `zero 0`, then `mma 0 0 1` |
+| [Matmul accumulation](workloads/matmul_accumulate.json) | `mma 0 0 1` |
+| [2×2 convolution on a 2×3 image](workloads/convolution.json) | `convolve_at 0`, then `convolve_at 1` |
+| [Gemmini stride setup](workloads/gemmini_strides.json) | `loop_ws_config_strides_ab 4 4`, then `loop_ws_config_strides_dc 4 4` |
+| [Gemmini 2×2 by 2×4 matmul-add](workloads/gemmini_matmul_add.json) | No proved sequence with immediate `0`. Manual `loop_ws 1 0 0` replay matches the reference matrix. |
+
+### Define a new goal
+
+Use a JSON workload specification with `workload.isa` and a `workload.goal`
+object. Paths are relative to the working directory. The attention score
+example uses these bindings.
+
+```json
+{
+  "source": "examples/workloads/attention_scores_i8.mlir",
+  "input_tiles": ["spad[0]", "spad[1]"],
+  "output_tile": "acc[0]"
+}
+```
+
+- `source` points to a verified StableHLO function. The frontend supports
+  signed i8 matrix multiplication with i32 results, optional i32
+  accumulation, and single-channel 2D convolution with unit stride and
+  no padding or dilation.
+- `input_tiles` is in argument order. Bind each matrix to one tile or a
+  list of tiles in row-major tile order. Use `output_tile` for the result,
+  with the same ordering for multiple tiles. For convolution, use
+  `input_slices` and `output_slice` to bind flat row-major buffers.
+- `assumptions` maps scalar registers to their required initial values.
+  All other initial storage is symbolic. For final machine-state effects,
+  `registers` maps scalar registers to an integer or to
+  `{"operand": 0}` for the first entry of `workload.operands`.
+  `tile_copies` describes final tiles copied from initial tiles, with
+  optional transposition. A register-only goal can omit `source`.
+- `workload.immediates` and `workload.operands` supply candidate operand
+  values. Optional `workload.candidate_instructions` restricts which
+  instructions in the ISA are searched.
+
+Handwritten reference transitions can still be passed directly to the
+low-level CLI. Both programs use the same ISA state layout. Goal operands
+are passed in declaration order and are also included in the candidate
+operand pool.
+
+```sh
+bazel run //:tisa-synthesize -- ISA.tisa GOAL.tisa [GOAL_OPERAND ...] [-- IMMEDIATE ...]
+```
+
+C++ callers can supply a reference Core transition or a tensor
+`SynthesisGoal`. The [matmul helper](src/workloads/matmul_goal.h) builds the
+tensor form for resident tiles.
+
+### Read the simulation report
+
+The runner saves `outputs/<specification-name>.json` by default. Use
+`--output` to choose a different path. The report includes the workload,
+log, final output, and the ordered `synthesized_instructions`.
+A proved zero-instruction sequence is `[]`. An unsuccessful search
+records `null`.
+
+Supply `simulation.initial_state` to replay the sequence. With
+`simulation.zero_initialize: true`, missing banks start at zero. Selected
+banks still require a full list of values, and scalar registers must
+agree with the declared assumptions. Set `simulation.instructions` to
+replay a manual sequence. The log identifies the source of each command.
+
+By default, replay compares the whole state to the reference. For matrix
+output, `simulation.output` supplies a bank, a dtype, and a matrix of
+zero-based indices into the flat bank. Replay then compares the selected
+elements. The Z3 proof still compares the whole final state. The runner
+exits with status `1` if a requested replay fails or a synthesis-only run
+produces no proof.
 
 ## Compile a StableHLO matmul for Gemmini
 
@@ -137,9 +213,11 @@ If the Gemmini extension is a separate shared library, pass
 `--extlib=/path/to/libgemmini.so` to Spike. The smoke test checks the
 result `[[11, 1], [3, -1]]`, the neighboring output value, and a repeat call.
 
-Run the compiler tests with `bazel test //...`. After building the compiler,
-run the StableHLO import and CLI tests with the optional MLIR dependency.
+Run the C++ tests with `bazel test //...`. Build the three command-line
+tools and run the StableHLO import and synthesis report tests with the
+optional MLIR dependency.
 
 ```sh
-uv run --no-project --with jaxlib==0.5.3 python tests/stablehlo_test.py
+bazel build //:tisa //:tisa-compile //:tisa-synthesize
+uv run --no-project --with jaxlib==0.5.3 python -m unittest discover -s tests -p '*_test.py'
 ```
