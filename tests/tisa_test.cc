@@ -9,106 +9,106 @@
 
 namespace {
 
-using tisa::Execute;
+using tisa::execute;
 using tisa::Fault;
-using tisa::Parse;
+using tisa::parse;
 using tisa::State;
-using tisa::Validate;
+using tisa::validate;
 
-void Check(bool condition, std::string_view message) {
+void check(bool condition, std::string_view message) {
   if (!condition) {
     throw std::runtime_error(std::string(message));
   }
 }
 
-State ExampleState() {
+State make_example_state() {
   return {{"spad", {1, 2, -3, 4, 5, -6, 7, 8}},
           {"acc", {2147483640, -4, 7, -20, 1, 2, 3, 4}},
           {"buf", {10, 20, 30, 40, 50, 60}}};
 }
 
-void TestZero(const tisa::ValidatedProgram& program) {
-  State before = ExampleState();
+void test_zero(const tisa::ValidatedProgram& program) {
+  State before = make_example_state();
   before.at("acc") = {9, -2, 3, 4, 5, 6, -7, 8};
   State state = before;
 
-  auto result = Execute(program, "zero", {2}, state);
-  Check(result.fault == Fault::kPrecondition && state == before,
+  auto result = execute(program, "zero", {2}, state);
+  check(result.fault == Fault::kPrecondition && state == before,
         "zero precondition fault must preserve state");
 
-  result = Execute(program, "zero", {-1}, state);
-  Check(result.fault == Fault::kInvalidOperands && state == before,
+  result = execute(program, "zero", {-1}, state);
+  check(result.fault == Fault::kInvalidOperands && state == before,
         "zero must reject an invalid u32 operand");
 
-  result = Execute(program, "zero", {}, state);
-  Check(result.fault == Fault::kInvalidOperands && state == before,
+  result = execute(program, "zero", {}, state);
+  check(result.fault == Fault::kInvalidOperands && state == before,
         "zero must reject the wrong number of operands");
 
-  result = Execute(program, "zero", {0}, state);
-  Check(static_cast<bool>(result), result.message);
+  result = execute(program, "zero", {0}, state);
+  check(static_cast<bool>(result), result.message);
   State expected = before;
   expected.at("acc") = {0, 0, 0, 0, 5, 6, -7, 8};
-  Check(state == expected, "zero must clear only the selected accumulator");
+  check(state == expected, "zero must clear only the selected accumulator");
 
-  result = Execute(program, "mma", {0, 0, 1}, state);
-  Check(static_cast<bool>(result), result.message);
+  result = execute(program, "mma", {0, 0, 1}, state);
+  check(static_cast<bool>(result), result.message);
   expected.at("acc") = {19, 10, 13, 50, 5, 6, -7, 8};
-  Check(state == expected,
+  check(state == expected,
         "mma must accumulate into the tile zero initialized");
 }
 
-void TestMma(const tisa::ValidatedProgram& program) {
-  const State before = ExampleState();
+void test_mma(const tisa::ValidatedProgram& program) {
+  const State before = make_example_state();
   State state = before;
 
-  auto result = Execute(program, "mma", {0, 2, 1}, state);
-  Check(result.fault == Fault::kPrecondition && state == before,
+  auto result = execute(program, "mma", {0, 2, 1}, state);
+  check(result.fault == Fault::kPrecondition && state == before,
         "mma precondition fault must preserve state");
 
-  result = Execute(program, "mma", {0, 0, 1}, state);
-  Check(static_cast<bool>(result), result.message);
+  result = execute(program, "mma", {0, 0, 1}, state);
+  check(static_cast<bool>(result), result.message);
   State expected = before;
   expected.at("acc") = {-2147483637, 6, 20, 30, 1, 2, 3, 4};
-  Check(state == expected, "mma must wrap and preserve all other tiles");
+  check(state == expected, "mma must wrap and preserve all other tiles");
 
   state = before;
   state.at("acc")[0] = -2147483648;
-  result = Execute(program, "mma", {0, 0, 0}, state);
-  Check(static_cast<bool>(result), result.message);
+  result = execute(program, "mma", {0, 0, 0}, state);
+  check(static_cast<bool>(result), result.message);
   expected.at("acc") = {2147483643, 6, -8, -10, 1, 2, 3, 4};
-  Check(state == expected,
+  check(state == expected,
         "mma must accept aliasing and wrap negative overflow");
 }
 
-void TestSliceCopy(const tisa::ValidatedProgram& program) {
-  const State before = ExampleState();
+void test_slice_copy(const tisa::ValidatedProgram& program) {
+  const State before = make_example_state();
   State state = before;
 
-  auto result = Execute(program, "slice_copy", {3, 0, 4}, state);
-  Check(result.fault == Fault::kPrecondition && state == before,
+  auto result = execute(program, "slice_copy", {3, 0, 4}, state);
+  check(result.fault == Fault::kPrecondition && state == before,
         "out-of-bounds destination must fault without a write");
 
-  result = Execute(program, "slice_copy", {0, 4294967295u, 1}, state);
-  Check(result.fault == Fault::kPrecondition && state == before,
+  result = execute(program, "slice_copy", {0, 4294967295u, 1}, state);
+  check(result.fault == Fault::kPrecondition && state == before,
         "slice bounds arithmetic must not wrap");
 
-  result = Execute(program, "slice_copy", {6, 6, 0}, state);
-  Check(static_cast<bool>(result) && state == before,
+  result = execute(program, "slice_copy", {6, 6, 0}, state);
+  check(static_cast<bool>(result) && state == before,
         "empty slices are valid at the end of a buffer");
 
-  result = Execute(program, "slice_copy", {1, 0, 4}, state);
-  Check(static_cast<bool>(result), result.message);
+  result = execute(program, "slice_copy", {1, 0, 4}, state);
+  check(static_cast<bool>(result), result.message);
   State expected = before;
   expected.at("buf") = {10, 10, 20, 30, 40, 60};
-  Check(state == expected,
+  check(state == expected,
         "overlapping copy must read the original slice and preserve its frame");
 }
 
-void Reject(std::string_view source, std::string_view error) {
+void reject(std::string_view source, std::string_view error) {
   try {
-    Validate(Parse(source));
+    validate(parse(source));
   } catch (const std::invalid_argument& exception) {
-    Check(std::string_view(exception.what()).find(error) !=
+    check(std::string_view(exception.what()).find(error) !=
               std::string_view::npos,
           exception.what());
     return;
@@ -117,8 +117,8 @@ void Reject(std::string_view source, std::string_view error) {
                            std::string(error));
 }
 
-void TestValidation() {
-  Reject(R"(
+void test_validation() {
+  reject(R"(
     state { acc: Tile<i32, 1, 1>[2] }
     instruction bad(c: u32) {
       requires c <= 2
@@ -129,7 +129,7 @@ void TestValidation() {
   )",
          "out-of-bounds");
 
-  Reject(R"(
+  reject(R"(
     state { buf: i8[6] }
     instruction bad(src: u32) {
       requires src < 2
@@ -140,7 +140,7 @@ void TestValidation() {
   )",
          "outside declared reads");
 
-  Reject(R"(
+  reject(R"(
     state { buf: i8[6] }
     instruction bad() {
       requires 0 < 1
@@ -151,7 +151,7 @@ void TestValidation() {
   )",
          "missing equation targets");
 
-  Reject(R"(
+  reject(R"(
     state { buf: i8[6] }
     instruction bad() {
       requires 0 < 1
@@ -163,7 +163,7 @@ void TestValidation() {
   )",
          "overlapping equation targets");
 
-  Reject(R"(
+  reject(R"(
     state { buf: i8[6] }
     instruction bad() {
       requires 0 < 1
@@ -174,9 +174,9 @@ void TestValidation() {
   )",
          "slice length mismatch");
 
-  Reject("state { buf: i8[6] } @", "line 1:");
+  reject("state { buf: i8[6] } @", "line 1:");
 
-  Reject(R"(
+  reject(R"(
     state { bank: i32 }
     instruction bad(a: u32) {
       requires a < 2
@@ -194,7 +194,7 @@ void TestValidation() {
   )",
          "overlapping encoding fields");
 
-  Reject(R"(
+  reject(R"(
     state { bank: i32 }
     instruction bad(a: u32) {
       requires a <= 2
@@ -212,7 +212,7 @@ void TestValidation() {
   )",
          "can exceed its encoding field");
 
-  Reject(R"(
+  reject(R"(
     state { tiles: Tile<i8, 2, 2>[2] }
     instruction bad() {
       requires 0 < 1
@@ -223,7 +223,7 @@ void TestValidation() {
   )",
          "outside declared reads");
 
-  Reject(R"(
+  reject(R"(
     state { tiles: Tile<i8, 2, 2>[2] }
     instruction bad() {
       requires 0 < 1
@@ -234,7 +234,7 @@ void TestValidation() {
   )",
          "rectangle shape mismatch");
 
-  Reject(R"(
+  reject(R"(
     state { ptr: i32 acc: Tile<i32, 1, 1>[2] }
     instruction bad() {
       requires 0 <= $ptr && $ptr < 2
@@ -245,7 +245,7 @@ void TestValidation() {
   )",
          "scalar read is outside declared reads");
 
-  Reject(R"(
+  reject(R"(
     state { ptr: i32 acc: Tile<i32, 1, 1>[2] }
     instruction bad() {
       requires $ptr < 2
@@ -256,7 +256,7 @@ void TestValidation() {
   )",
          "out-of-bounds");
 
-  Reject(R"(
+  reject(R"(
     state { ptr: i32 }
     instruction bad() {
       requires ptr < 2
@@ -268,8 +268,8 @@ void TestValidation() {
          "unknown operand or local binding 'ptr'");
 }
 
-void TestStateNames() {
-  const auto program = Validate(Parse(R"(
+void test_state_names() {
+  const auto program = validate(parse(R"(
     state { current: i32 saved: i32 }
     instruction copy_with_offset(current: u32) {
       let saved = $current + current
@@ -280,14 +280,14 @@ void TestStateNames() {
     }
   )"));
   State state{{"current", {10}}, {"saved", {21}}};
-  const auto result = Execute(program, "copy_with_offset", {3}, state);
-  Check(static_cast<bool>(result), result.message);
-  Check(state == State{{"current", {10}}, {"saved", {13}}},
+  const auto result = execute(program, "copy_with_offset", {3}, state);
+  check(static_cast<bool>(result), result.message);
+  check(state == State{{"current", {10}}, {"saved", {13}}},
         "state references, operands, and locals must resolve independently");
 }
 
-void TestBoundedLoops() {
-  const auto program = Validate(Parse(R"(
+void test_bounded_loops() {
+  const auto program = validate(parse(R"(
     state { tiles: Tile<i32, 1, 1>[2] }
     instruction add_sum(n: u32) {
       def tile_at(slot) { $tiles[slot] }
@@ -316,20 +316,20 @@ void TestBoundedLoops() {
   )"));
   const State before{{"tiles", {1, 4}}};
   auto state = before;
-  auto result = Execute(program, "add_sum", {0}, state);
-  Check(static_cast<bool>(result) && state == before,
+  auto result = execute(program, "add_sum", {0}, state);
+  check(static_cast<bool>(result) && state == before,
         "an empty for must write nothing");
-  result = Execute(program, "add_sum", {2}, state);
-  Check(static_cast<bool>(result) && state == State{{"tiles", {6, 9}}},
+  result = execute(program, "add_sum", {2}, state);
+  check(static_cast<bool>(result) && state == State{{"tiles", {6, 9}}},
         "each iteration and reduction must read the original tiles");
-  result = Execute(program, "reduce", {0}, state);
-  Check(static_cast<bool>(result) && state == State{{"tiles", {0, 9}}},
+  result = execute(program, "reduce", {0}, state);
+  check(static_cast<bool>(result) && state == State{{"tiles", {0, 9}}},
         "an empty sum must return a zero tile");
-  result = Execute(program, "reduce_indexed", {}, state);
-  Check(static_cast<bool>(result) && state == State{{"tiles", {9, 9}}},
+  result = execute(program, "reduce_indexed", {}, state);
+  check(static_cast<bool>(result) && state == State{{"tiles", {9, 9}}},
         "reduction bounds must preserve proofs for enumerable index products");
 
-  Reject(R"(
+  reject(R"(
     state { tile: Tile<i32, 1, 1>[1] }
     instruction duplicate() {
       requires 0 < 1
@@ -341,7 +341,7 @@ void TestBoundedLoops() {
     }
   )",
          "overlapping equation targets");
-  Reject(R"(
+  reject(R"(
     state { tile: Tile<i32, 1, 1>[3] }
     instruction unbounded(n: u32) {
       requires n <= 3
@@ -353,7 +353,7 @@ void TestBoundedLoops() {
     }
   )",
          "loop can exceed its declared limit");
-  Reject(R"(
+  reject(R"(
     state { tile: Tile<i32, 1, 1>[1] }
     instruction empty_max(n: u32) {
       requires n <= 1
@@ -365,8 +365,8 @@ void TestBoundedLoops() {
          "max requires a nonempty range");
 }
 
-void TestAtomicEquations() {
-  const auto program = Validate(Parse(R"(
+void test_atomic_equations() {
+  const auto program = validate(parse(R"(
     state { acc: Tile<i32, 1, 1>[2] }
     instruction swap() {
       requires 0 < 1
@@ -392,21 +392,21 @@ void TestAtomicEquations() {
 
   const State before{{"acc", {7, 31}}};
   State state = before;
-  auto result = Execute(program, "fail", {}, state);
-  Check(result.fault == Fault::kUnrepresentable && state == before,
+  auto result = execute(program, "fail", {}, state);
+  check(result.fault == Fault::kUnrepresentable && state == before,
         "a late assignment fault must leave every target untouched");
 
-  result = Execute(program, "swap", {}, state);
-  Check(static_cast<bool>(result) && state == State{{"acc", {31, 7}}},
+  result = execute(program, "swap", {}, state);
+  check(static_cast<bool>(result) && state == State{{"acc", {31, 7}}},
         "all equations must read the pre-state");
 
-  result = Execute(program, "wrap", {}, state);
-  Check(static_cast<bool>(result) && state == State{{"acc", {4, 7}}},
+  result = execute(program, "wrap", {}, state);
+  check(static_cast<bool>(result) && state == State{{"acc", {4, 7}}},
         "mathematical integers can exceed host integer widths");
 }
 
-void TestGuardValidation() {
-  Reject(R"(
+void test_guard_validation() {
+  reject(R"(
     state { tiles: Tile<i8, 1, 1>[2] }
     instruction bad(i: u32) {
       requires i <= 2
@@ -417,7 +417,7 @@ void TestGuardValidation() {
   )",
          "out-of-bounds");
 
-  Reject(R"(
+  reject(R"(
     state { tiles: Tile<i8, 1, 1>[1] }
     instruction bad(i: u32) {
       requires i <= 1
@@ -429,25 +429,25 @@ void TestGuardValidation() {
          "same fixed tile shape");
 }
 
-void TestInstructionImports(const char* entry, const char* cycle) {
-  const auto program = Validate(tisa::LoadProgram(entry));
-  Check(program.program().instructions.size() == 2,
+void test_instruction_imports(const char* entry, const char* cycle) {
+  const auto program = validate(tisa::load_program(entry));
+  check(program.program().instructions.size() == 2,
         "a file reached by two import paths must be loaded once");
   State state{{"instructions", {0}}};
-  const auto result = Execute(program, "set_two", {}, state);
-  Check(static_cast<bool>(result) && state == State{{"instructions", {2}}},
+  const auto result = execute(program, "set_two", {}, state);
+  check(static_cast<bool>(result) && state == State{{"instructions", {2}}},
         "a module variant can use a base instruction from a relative import");
 
-  Reject(R"(
+  reject(R"(
     state { value: i32 }
     import instructions from "base.tisa"
   )",
          "instruction imports require loading a program file");
 
   try {
-    tisa::LoadProgram(cycle);
+    tisa::load_program(cycle);
   } catch (const std::invalid_argument& error) {
-    Check(std::string_view(error.what()).find("cyclic instruction import") !=
+    check(std::string_view(error.what()).find("cyclic instruction import") !=
               std::string_view::npos,
           error.what());
     return;
@@ -459,17 +459,17 @@ void TestInstructionImports(const char* entry, const char* cycle) {
 
 int main(int argc, char** argv) {
   try {
-    Check(argc == 4, "expected sample and import fixtures");
-    const auto program = Validate(tisa::LoadProgram(argv[1]));
-    TestZero(program);
-    TestMma(program);
-    TestSliceCopy(program);
-    TestValidation();
-    TestStateNames();
-    TestBoundedLoops();
-    TestAtomicEquations();
-    TestGuardValidation();
-    TestInstructionImports(argv[2], argv[3]);
+    check(argc == 4, "expected sample and import fixtures");
+    const auto program = validate(tisa::load_program(argv[1]));
+    test_zero(program);
+    test_mma(program);
+    test_slice_copy(program);
+    test_validation();
+    test_state_names();
+    test_bounded_loops();
+    test_atomic_equations();
+    test_guard_validation();
+    test_instruction_imports(argv[2], argv[3]);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

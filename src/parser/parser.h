@@ -9,11 +9,11 @@
 namespace tisa {
 
 // Parses a self-contained program. Throws std::invalid_argument on bad source.
-Program Parse(std::string_view source);
+Program parse(std::string_view source);
 
 // Loads a program and resolves imports relative to each importing file.
 // Throws std::invalid_argument on an invalid source or unreadable file.
-Program LoadProgram(const std::filesystem::path& path);
+Program load_program(const std::filesystem::path& path);
 
 }  // namespace tisa
 

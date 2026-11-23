@@ -37,7 +37,7 @@ struct Bank {
   std::size_t size;
   bool is_register = false;
 
-  std::size_t ElementsPerSlot() const {
+  std::size_t elements_per_slot() const {
     return type.tile ? type.tile->rows * type.tile->cols : 1;
   }
 };

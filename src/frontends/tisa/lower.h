@@ -10,8 +10,8 @@ namespace tisa {
 
 // Lowers tile equations, scalar effects, and bounded loops. Unsupported
 // instructions throw std::invalid_argument with the instruction name.
-core::Transition LowerInstruction(const ValidatedProgram& program,
-                                  std::string_view name);
+core::Transition lower_instruction(const ValidatedProgram& program,
+                                   std::string_view name);
 
 }  // namespace tisa
 

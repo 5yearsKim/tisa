@@ -14,7 +14,7 @@
 namespace {
 
 template <typename T>
-T ParseNumber(std::string_view text) {
+T parse_number(std::string_view text) {
   T value = 0;
   const auto input = text;
   int base = 10;
@@ -30,14 +30,14 @@ T ParseNumber(std::string_view text) {
   return value;
 }
 
-std::vector<std::int32_t> ParseBank(std::string_view text) {
+std::vector<std::int32_t> parse_bank(std::string_view text) {
   std::vector<std::int32_t> values;
   if (text.empty()) {
     return values;
   }
   for (;;) {
     const auto comma = text.find(',');
-    values.push_back(ParseNumber<std::int32_t>(text.substr(0, comma)));
+    values.push_back(parse_number<std::int32_t>(text.substr(0, comma)));
     if (comma == std::string_view::npos) {
       return values;
     }
@@ -45,7 +45,7 @@ std::vector<std::int32_t> ParseBank(std::string_view text) {
   }
 }
 
-int Run(int argc, char** argv) {
+int run_program(int argc, char** argv) {
   if (argc < 4) {
     throw std::invalid_argument(
         "usage: tisa FILE INSTRUCTION [OPERAND ...] -- BANK=v1,v2,... "
@@ -58,12 +58,12 @@ int Run(int argc, char** argv) {
       cwd && path.is_relative()) {
     path = std::filesystem::path(cwd) / path;
   }
-  const auto program = tisa::Validate(tisa::LoadProgram(path));
+  const auto program = tisa::validate(tisa::load_program(path));
 
   std::vector<tisa::Integer> operands;
   int arg = 3;
   for (; arg < argc && std::string_view(argv[arg]) != "--"; ++arg) {
-    operands.emplace_back(ParseNumber<std::uint64_t>(argv[arg]));
+    operands.emplace_back(parse_number<std::uint64_t>(argv[arg]));
   }
   if (arg == argc) {
     throw std::invalid_argument("expected '--' before initial state");
@@ -77,12 +77,12 @@ int Run(int argc, char** argv) {
       throw std::invalid_argument("expected BANK=VALUE,... in initial state");
     }
     auto name = std::string(input.substr(0, equals));
-    if (!state.emplace(name, ParseBank(input.substr(equals + 1))).second) {
+    if (!state.emplace(name, parse_bank(input.substr(equals + 1))).second) {
       throw std::invalid_argument("duplicate initial state bank '" + name +
                                   "'");
     }
   }
-  const auto result = tisa::Execute(program, argv[2], operands, state);
+  const auto result = tisa::execute(program, argv[2], operands, state);
   if (!result) {
     throw std::invalid_argument(result.message);
   }
@@ -105,7 +105,7 @@ int Run(int argc, char** argv) {
 
 int main(int argc, char** argv) {
   try {
-    return Run(argc, argv);
+    return run_program(argc, argv);
   } catch (const std::exception& error) {
     std::cerr << "tisa: " << error.what() << '\n';
     return 1;

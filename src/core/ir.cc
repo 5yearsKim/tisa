@@ -7,7 +7,7 @@
 namespace tisa::core {
 namespace {
 
-bool Fits(const Integer& value, Element element) {
+bool fits(const Integer& value, Element element) {
   if (element == Element::kI8) {
     return value >= -128 && value <= 127;
   }
@@ -15,14 +15,14 @@ bool Fits(const Integer& value, Element element) {
          value <= std::numeric_limits<std::int32_t>::max();
 }
 
-std::size_t Offset(const Integer& value, std::size_t size) {
+std::size_t check_offset(const Integer& value, std::size_t size) {
   if (value < 0 || value >= size) {
     throw std::invalid_argument("Core storage access out of bounds");
   }
   return value.convert_to<std::size_t>();
 }
 
-std::size_t Count(TensorType type) {
+std::size_t count_elements(TensorType type) {
   const auto [rows, cols] = type.shape;
   if (rows == 0 || cols == 0 ||
       rows > std::numeric_limits<std::size_t>::max() / cols) {
@@ -31,18 +31,18 @@ std::size_t Count(TensorType type) {
   return rows * cols;
 }
 
-void CheckStorage(const std::vector<std::int32_t>& values, Region region) {
+void check_storage(const std::vector<std::int32_t>& values, Region region) {
   if (values.size() != region.size) {
     throw std::invalid_argument("incorrect Core storage size");
   }
   for (const auto value : values) {
-    if (!Fits(value, region.element)) {
+    if (!fits(value, region.element)) {
       throw std::invalid_argument("Core storage value does not fit its type");
     }
   }
 }
 
-const std::vector<std::int32_t>& Lookup(const Storage& storage,
+const std::vector<std::int32_t>& lookup(const Storage& storage,
                                         const std::string& name) {
   const auto found = storage.find(name);
   if (found == storage.end()) {
@@ -66,19 +66,21 @@ class Evaluator {
     }
   }
 
-  Integer Eval(const Value& expr) {
+  Integer evaluate(const Value& expr) {
     if (!expr) {
       throw std::invalid_argument("missing Core expression");
     }
-    return std::visit([&](const auto& node) { return EvalNode(node); },
+    return std::visit([&](const auto& node) { return evaluate_node(node); },
                       expr->node);
   }
 
-  void Stage(const std::vector<Effect>& effects,
-             const std::map<std::string, Region>& regions, Writes& writes) {
+  void stage_effects(const std::vector<Effect>& effects,
+                     const std::map<std::string, Region>& regions,
+                     Writes& writes) {
     for (const auto& effect : effects) {
       if (const auto* loop = std::get_if<Loop>(&effect.node)) {
-        ForEach(loop->range, [&] { Stage(loop->body, regions, writes); });
+        for_each(loop->range,
+                 [&] { stage_effects(loop->body, regions, writes); });
         continue;
       }
       const auto& update = std::get<Update>(effect.node);
@@ -87,38 +89,43 @@ class Evaluator {
       if (region == regions.end()) {
         throw std::invalid_argument("undeclared Core update storage");
       }
-      const auto span = Resolve(update.destination);
+      const auto span = resolve(update.destination);
       if (span.rows > 1 && span.stride < span.cols) {
         throw std::invalid_argument("overlapping Core update rows");
       }
-      ForEach({update.row, Constant(0), Constant(span.rows), span.rows}, [&] {
-        ForEach({update.col, Constant(0), Constant(span.cols), span.cols}, [&] {
-          const auto row =
-              EvalNode(Variable{update.row}).convert_to<std::size_t>();
-          const auto col =
-              EvalNode(Variable{update.col}).convert_to<std::size_t>();
-          const auto offset = span.offset + row * span.stride + col;
-          const auto value = Eval(update.value);
-          if (!Fits(value, region->second.element)) {
-            throw std::invalid_argument(
-                "Core update does not fit destination type");
-          }
-          if (!writes
-                   .emplace(std::make_pair(name, offset),
-                            value.convert_to<std::int32_t>())
-                   .second) {
-            throw std::invalid_argument("overlapping Core updates");
-          }
-        });
-      });
+      for_each(
+          {update.row, make_constant(0), make_constant(span.rows), span.rows},
+          [&] {
+            for_each(
+                {update.col, make_constant(0), make_constant(span.cols),
+                 span.cols},
+                [&] {
+                  const auto row = evaluate_node(Variable{update.row})
+                                       .convert_to<std::size_t>();
+                  const auto col = evaluate_node(Variable{update.col})
+                                       .convert_to<std::size_t>();
+                  const auto offset = span.offset + row * span.stride + col;
+                  const auto value = evaluate(update.value);
+                  if (!fits(value, region->second.element)) {
+                    throw std::invalid_argument(
+                        "Core update does not fit destination type");
+                  }
+                  if (!writes
+                           .emplace(std::make_pair(name, offset),
+                                    value.convert_to<std::int32_t>())
+                           .second) {
+                    throw std::invalid_argument("overlapping Core updates");
+                  }
+                });
+          });
     }
   }
 
  private:
   template <typename Body>
-  void ForEach(const Range& range, Body body) {
-    const Integer begin = Eval(range.begin);
-    const Integer end = Eval(range.end);
+  void for_each(const Range& range, Body body) {
+    const Integer begin = evaluate(range.begin);
+    const Integer end = evaluate(range.end);
     if (end < begin || end - begin > range.limit) {
       throw std::invalid_argument("Core iteration exceeds its bound");
     }
@@ -132,13 +139,13 @@ class Evaluator {
     variables_.erase(binding);
   }
 
-  Span Resolve(const View& view) {
-    const auto size = Lookup(storage_, view.storage).size();
+  Span resolve(const View& view) {
+    const auto size = lookup(storage_, view.storage).size();
     if (const auto* rect = std::get_if<Rectangle>(&view.layout)) {
-      const Integer row = Eval(rect->row_begin);
-      const Integer row_end = Eval(rect->row_end);
-      const Integer col = Eval(rect->col_begin);
-      const Integer col_end = Eval(rect->col_end);
+      const Integer row = evaluate(rect->row_begin);
+      const Integer row_end = evaluate(rect->row_end);
+      const Integer col = evaluate(rect->col_begin);
+      const Integer col_end = evaluate(rect->col_end);
       if (row < 0 || row_end < row || row_end > rect->height || col < 0 ||
           col_end < col || col_end > rect->width ||
           Integer(rect->height) * rect->width > size) {
@@ -153,13 +160,13 @@ class Evaluator {
               (col_end - col).convert_to<std::size_t>(), rect->width};
     }
     const auto& grid = std::get<Grid>(view.layout);
-    const Integer rows = Eval(grid.rows);
-    const Integer cols = Eval(grid.cols);
+    const Integer rows = evaluate(grid.rows);
+    const Integer cols = evaluate(grid.cols);
     if (rows == 0 || cols == 0) {
       return {};
     }
-    const Integer offset = Eval(grid.byte_offset);
-    const Integer stride = rows == 1 ? Integer(0) : Eval(grid.byte_stride);
+    const Integer offset = evaluate(grid.byte_offset);
+    const Integer stride = rows == 1 ? Integer(0) : evaluate(grid.byte_stride);
     const auto width = grid.element_bytes;
     if (!width || rows < 0 || cols < 0 || offset < 0 || stride < 0 ||
         offset % width != 0 || stride % width != 0 || rows * cols > size ||
@@ -171,22 +178,23 @@ class Evaluator {
             (stride / width).convert_to<std::size_t>()};
   }
 
-  Integer EvalNode(const ViewRead& read) {
-    const auto span = Resolve(read.view);
-    const auto row = Eval(read.row);
-    const auto col = Eval(read.col);
+  Integer evaluate_node(const ViewRead& read) {
+    const auto span = resolve(read.view);
+    const auto row = evaluate(read.row);
+    const auto col = evaluate(read.col);
     if (read.zero_pad && row >= 0 && col >= 0 &&
         (row >= span.rows || col >= span.cols)) {
       return 0;
     }
-    const auto index = span.offset + Offset(row, span.rows) * span.stride +
-                       Offset(col, span.cols);
-    return Lookup(storage_, read.view.storage)[index];
+    const auto index = span.offset +
+                       check_offset(row, span.rows) * span.stride +
+                       check_offset(col, span.cols);
+    return lookup(storage_, read.view.storage)[index];
   }
 
-  Integer EvalNode(const Integer& value) { return value; }
+  Integer evaluate_node(const Integer& value) { return value; }
 
-  Integer EvalNode(Variable var) {
+  Integer evaluate_node(Variable var) {
     const auto found = variables_.find(var.id);
     if (found == variables_.end()) {
       throw std::invalid_argument("unbound Core variable");
@@ -194,23 +202,23 @@ class Evaluator {
     return found->second;
   }
 
-  Integer EvalNode(const Read& read) {
-    const auto& values = Lookup(storage_, read.storage);
-    return values[Offset(Eval(read.offset), values.size())];
+  Integer evaluate_node(const Read& read) {
+    const auto& values = lookup(storage_, read.storage);
+    return values[check_offset(evaluate(read.offset), values.size())];
   }
 
-  Integer EvalNode(const Apply& apply) {
-    const Integer lhs = Eval(apply.args.at(0));
+  Integer evaluate_node(const Apply& apply) {
+    const Integer lhs = evaluate(apply.args.at(0));
     if (apply.op == Op::kSignExtendI8) {
-      if (!Fits(lhs, Element::kI8)) {
+      if (!fits(lhs, Element::kI8)) {
         throw std::invalid_argument("Core sign extension expects an i8");
       }
       return lhs;
     }
     if (apply.op == Op::kWrapI32) {
-      return WrapI32(lhs);
+      return wrap_i32(lhs);
     }
-    const Integer rhs = Eval(apply.args.at(1));
+    const Integer rhs = evaluate(apply.args.at(1));
     switch (apply.op) {
       case Op::kAdd:
         return lhs + rhs;
@@ -239,7 +247,7 @@ class Evaluator {
       case Op::kEqual:
         return lhs == rhs;
       case Op::kSelectEqual:
-        return Eval(apply.args.at(lhs == rhs ? 2 : 3));
+        return evaluate(apply.args.at(lhs == rhs ? 2 : 3));
       case Op::kSignExtendI8:
       case Op::kWrapI32:
         break;
@@ -247,9 +255,9 @@ class Evaluator {
     throw std::invalid_argument("unknown Core operation");
   }
 
-  Integer EvalNode(const Sum& sum) {
+  Integer evaluate_node(const Sum& sum) {
     Integer result = 0;
-    ForEach(sum.range, [&] { result += Eval(sum.term); });
+    for_each(sum.range, [&] { result += evaluate(sum.term); });
     return result;
   }
 
@@ -259,18 +267,20 @@ class Evaluator {
 
 }  // namespace
 
-Value Constant(Integer value) {
+Value make_constant(Integer value) {
   return std::make_shared<Expr>(Expr{std::move(value)});
 }
 
-Value Var(std::size_t id) { return std::make_shared<Expr>(Expr{Variable{id}}); }
+Value make_variable(std::size_t id) {
+  return std::make_shared<Expr>(Expr{Variable{id}});
+}
 
-Value Load(std::string storage, Value offset) {
+Value load(std::string storage, Value offset) {
   return std::make_shared<Expr>(
       Expr{Read{std::move(storage), std::move(offset)}});
 }
 
-Value Compute(Op op, std::vector<Value> args) {
+Value compute(Op op, std::vector<Value> args) {
   const std::size_t arity = op == Op::kSelectEqual                          ? 4
                             : op == Op::kWrapI32 || op == Op::kSignExtendI8 ? 1
                                                                             : 2;
@@ -280,16 +290,16 @@ Value Compute(Op op, std::vector<Value> args) {
   return std::make_shared<Expr>(Expr{Apply{op, std::move(args)}});
 }
 
-Value ReduceSum(Range range, Value term) {
+Value reduce_sum(Range range, Value term) {
   return std::make_shared<Expr>(Expr{Sum{std::move(range), std::move(term)}});
 }
 
-Value LoadView(View view, Value row, Value col, bool zero_pad) {
+Value load_view(View view, Value row, Value col, bool zero_pad) {
   return std::make_shared<Expr>(Expr{
       ViewRead{std::move(view), std::move(row), std::move(col), zero_pad}});
 }
 
-bool Equal(const Value& lhs, const Value& rhs) {
+bool are_equal(const Value& lhs, const Value& rhs) {
   if (lhs == rhs) {
     return true;
   }
@@ -304,38 +314,40 @@ bool Equal(const Value& lhs, const Value& rhs) {
   }
   if (const auto* read = std::get_if<Read>(&lhs->node)) {
     const auto& other = std::get<Read>(rhs->node);
-    return read->storage == other.storage && Equal(read->offset, other.offset);
+    return read->storage == other.storage &&
+           are_equal(read->offset, other.offset);
   }
   if (const auto* sum = std::get_if<Sum>(&lhs->node)) {
     const auto& other = std::get<Sum>(rhs->node);
     return sum->range.iterator == other.range.iterator &&
            sum->range.limit == other.range.limit &&
-           Equal(sum->range.begin, other.range.begin) &&
-           Equal(sum->range.end, other.range.end) &&
-           Equal(sum->term, other.term);
+           are_equal(sum->range.begin, other.range.begin) &&
+           are_equal(sum->range.end, other.range.end) &&
+           are_equal(sum->term, other.term);
   }
   if (const auto* read = std::get_if<ViewRead>(&lhs->node)) {
     const auto& other = std::get<ViewRead>(rhs->node);
     if (read->zero_pad != other.zero_pad ||
         read->view.storage != other.view.storage ||
-        !Equal(read->row, other.row) || !Equal(read->col, other.col) ||
+        !are_equal(read->row, other.row) || !are_equal(read->col, other.col) ||
         read->view.layout.index() != other.view.layout.index()) {
       return false;
     }
     if (const auto* rect = std::get_if<Rectangle>(&read->view.layout)) {
       const auto& right = std::get<Rectangle>(other.view.layout);
       return rect->height == right.height && rect->width == right.width &&
-             Equal(rect->row_begin, right.row_begin) &&
-             Equal(rect->row_end, right.row_end) &&
-             Equal(rect->col_begin, right.col_begin) &&
-             Equal(rect->col_end, right.col_end);
+             are_equal(rect->row_begin, right.row_begin) &&
+             are_equal(rect->row_end, right.row_end) &&
+             are_equal(rect->col_begin, right.col_begin) &&
+             are_equal(rect->col_end, right.col_end);
     }
     const auto& grid = std::get<Grid>(read->view.layout);
     const auto& right = std::get<Grid>(other.view.layout);
     return grid.element_bytes == right.element_bytes &&
-           Equal(grid.rows, right.rows) && Equal(grid.cols, right.cols) &&
-           Equal(grid.byte_offset, right.byte_offset) &&
-           Equal(grid.byte_stride, right.byte_stride);
+           are_equal(grid.rows, right.rows) &&
+           are_equal(grid.cols, right.cols) &&
+           are_equal(grid.byte_offset, right.byte_offset) &&
+           are_equal(grid.byte_stride, right.byte_stride);
   }
   const auto& apply = std::get<Apply>(lhs->node);
   const auto& other = std::get<Apply>(rhs->node);
@@ -343,27 +355,27 @@ bool Equal(const Value& lhs, const Value& rhs) {
     return false;
   }
   for (std::size_t i = 0; i < apply.args.size(); ++i) {
-    if (!Equal(apply.args[i], other.args[i])) {
+    if (!are_equal(apply.args[i], other.args[i])) {
       return false;
     }
   }
   return true;
 }
 
-std::vector<std::int32_t> Evaluate(const Workload& workload,
+std::vector<std::int32_t> evaluate(const Workload& workload,
                                    const Storage& inputs) {
   for (std::size_t i = 0; i < workload.inputs.size(); ++i) {
     const auto type = workload.input_types[i];
-    CheckStorage(Lookup(inputs, workload.inputs[i]),
-                 {type.element, Count(type)});
+    check_storage(lookup(inputs, workload.inputs[i]),
+                  {type.element, count_elements(type)});
   }
   std::vector<std::int32_t> result;
-  result.reserve(Count(workload.output_type));
+  result.reserve(count_elements(workload.output_type));
   const auto [rows, cols] = workload.output_type.shape;
   for (std::size_t i = 0; i < rows; ++i) {
     for (std::size_t j = 0; j < cols; ++j) {
-      const auto value = Evaluator(inputs, {i, j}).Eval(workload.body);
-      if (!Fits(value, workload.output_type.element)) {
+      const auto value = Evaluator(inputs, {i, j}).evaluate(workload.body);
+      if (!fits(value, workload.output_type.element)) {
         throw std::invalid_argument("Core result does not fit output type");
       }
       result.push_back(value.convert_to<std::int32_t>());
@@ -372,7 +384,7 @@ std::vector<std::int32_t> Evaluate(const Workload& workload,
   return result;
 }
 
-void Execute(const Transition& transition, const std::vector<Integer>& operands,
+void execute(const Transition& transition, const std::vector<Integer>& operands,
              Storage& state) {
   if (operands.size() != transition.operand_widths.size()) {
     throw std::invalid_argument("incorrect Core operand count");
@@ -384,17 +396,17 @@ void Execute(const Transition& transition, const std::vector<Integer>& operands,
     }
   }
   for (const auto& [name, region] : transition.state) {
-    CheckStorage(Lookup(state, name), region);
+    check_storage(lookup(state, name), region);
   }
   Evaluator evaluator(state, operands);
   for (const auto& condition : transition.preconditions) {
-    if (evaluator.Eval(condition) == 0) {
+    if (evaluator.evaluate(condition) == 0) {
       throw std::invalid_argument("Core precondition failed: " +
                                   transition.name);
     }
   }
   Writes writes;
-  evaluator.Stage(transition.effects, transition.state, writes);
+  evaluator.stage_effects(transition.effects, transition.state, writes);
   for (const auto& [location, value] : writes) {
     state.at(location.first)[location.second] = value;
   }
