@@ -1,0 +1,37 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+genrule(
+    name = "generate_parser",
+    srcs = ["Schedule.g4"],
+    outs = [
+        "ScheduleLexer.cpp",
+        "ScheduleLexer.h",
+        "ScheduleParser.cpp",
+        "ScheduleParser.h",
+    ],
+    cmd = "$(JAVA) -jar $(location @antlr4_tool//file) -Dlanguage=Cpp -no-listener " +
+          "-Xexact-output-dir -o $(RULEDIR) $(location Schedule.g4)",
+    toolchains = ["@bazel_tools//tools/jdk:current_java_runtime"],
+    tools = ["@antlr4_tool//file"],
+)
+
+cc_library(
+    name = "schedule",
+    srcs = [
+        "ScheduleLexer.cpp",
+        "ScheduleLexer.h",
+        "ScheduleParser.cpp",
+        "ScheduleParser.h",
+        "check.cc",
+    ],
+    hdrs = ["check.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/core",
+        "//src/frontends/tisa",
+        "//src/isa:semantics",
+        "//src/parser",
+        "//src/verification",
+        "@antlr4-cpp-runtime",
+    ],
+)

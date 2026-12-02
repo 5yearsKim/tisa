@@ -2,13 +2,9 @@
 # requires-python = ">=3.10,<3.14"
 # dependencies = ["jaxlib==0.5.3"]
 # ///
-"""Read verified StableHLO workloads and pass matmul contractions to TISA Core."""
+"""Read verified StableHLO workload signatures."""
 
-import argparse
 from dataclasses import dataclass
-from pathlib import Path
-import subprocess
-import sys
 
 from jaxlib.mlir import ir
 from jaxlib.mlir._mlir_libs import register_jax_dialects
@@ -27,10 +23,6 @@ class Contraction:
     @property
     def output_shape(self):
         return (self.lhs_shape[1 - self.lhs_axis], self.rhs_shape[1 - self.rhs_axis])
-
-    def compiler_arguments(self):
-        dims = (*self.lhs_shape, *self.rhs_shape, self.lhs_axis, self.rhs_axis)
-        return [self.name, *map(str, dims)]
 
 
 @dataclass(frozen=True)
@@ -173,23 +165,3 @@ def import_contraction(source):
     if not isinstance(workload, Contraction) or workload.accumulate:
         raise ValueError("expected a standalone dot_general")
     return workload
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("workload", type=Path)
-    parser.add_argument("--isa", type=Path, required=True)
-    parser.add_argument("--compiler", type=Path, default=Path("bazel-bin/tisa-compile"))
-    args = parser.parse_args()
-    try:
-        contraction = import_contraction(args.workload.read_text())
-        return subprocess.run([
-            args.compiler.resolve(), args.isa, *contraction.compiler_arguments()
-        ], check=False).returncode
-    except (ir.MLIRError, OSError, ValueError) as error:
-        print(f"{args.workload}: {error}", file=sys.stderr)
-        return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

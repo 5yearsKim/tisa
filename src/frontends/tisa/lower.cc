@@ -28,16 +28,11 @@ core::Element lower_element_type(IntegerKind element) {
 
 class Lowering {
  public:
-  Lowering(const Program& program, const Instruction& instruction)
-      : program_(program),
+  Lowering(const ValidatedProgram& program, const Instruction& instruction)
+      : program_(program.program()),
         instruction_(instruction),
-        transition_{instruction.name, {}, {}, {}, {}},
+        transition_{instruction.name, {}, lower_state_layout(program), {}, {}},
         next_variable_(instruction.operands.size()) {
-    for (const Bank& bank : program.banks) {
-      transition_.state.emplace(
-          bank.name, core::Region{lower_element_type(bank.type.element),
-                                  bank.size * bank.elements_per_slot()});
-    }
     for (const Operand& operand : instruction.operands) {
       const auto id = transition_.operand_widths.size();
       transition_.operand_widths.push_back(operand.width);
@@ -335,6 +330,16 @@ class Lowering {
 
 }  // namespace
 
+std::map<std::string, core::Region> lower_state_layout(
+    const ValidatedProgram& program) {
+  std::map<std::string, core::Region> layout;
+  for (const Bank& bank : program.program().banks) {
+    layout.emplace(bank.name, core::Region{lower_element_type(bank.type.element),
+                                           bank.size * bank.elements_per_slot()});
+  }
+  return layout;
+}
+
 core::Transition lower_instruction(const ValidatedProgram& program,
                                    std::string_view name) {
   const auto& instructions = program.program().instructions;
@@ -346,7 +351,7 @@ core::Transition lower_instruction(const ValidatedProgram& program,
                                 std::string(name));
   }
   try {
-    return Lowering(program.program(), *found).finish();
+    return Lowering(program, *found).finish();
   } catch (const std::invalid_argument& error) {
     throw std::invalid_argument(found->name + ": " + error.what());
   }

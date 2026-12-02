@@ -1,0 +1,52 @@
+grammar Schedule;
+
+file: isaImport goal schedule EOF;
+isaImport: 'import' 'isa' name=ID 'from' PATH;
+goal: 'goal' name=ID ('<' parameters+=ID (',' parameters+=ID)* '>')?
+      '(' (inputs+=tensor (',' inputs+=tensor)*)? ')'
+      '->' output=tensor '{' result=ID '[' row=ID ',' col=ID ']' '=' expr '}';
+tensor: name=ID ':' element=('i8' | 'i32') '[' rows=dimension ',' cols=dimension ']';
+dimension: UINT | ID;
+
+schedule: '@exact'? 'schedule' name=ID 'implements' specification=ID 'on' target=ID
+          '{' placement* item* '}';
+placement: kind=('input' | 'output')
+           (name=ID 'at' '$' bank=ID '[' slot=UINT ']'
+           | names+=ID (',' names+=ID)* 'in' '$' bank=ID);
+tileRef: '$' bank=ID '[' slot=scalarExpr ']';
+item: statement | clobber;
+clobber: 'clobber' names+=ID (',' names+=ID)*;
+statement: local | invocation | loop;
+local: 'let' name=ID '=' (tileRef | scalarExpr);
+invocation: '>>' name=ID '(' (args+=scalarExpr (',' args+=scalarExpr)*)? ')';
+loop: 'for' iterator=ID 'in' begin=scalarExpr '..' end=scalarExpr
+      ('step' stride=scalarExpr)? '{' statement* '}';
+
+scalarExpr: scalarProduct (ops+=('+' | '-') scalarProduct)*;
+scalarProduct: scalarAtom ('*' scalarAtom)*;
+scalarAtom
+    : integer
+    | name=ID
+    | 'base' '(' tensorName=ID ')'
+    | 'min' '(' left=scalarExpr ',' right=scalarExpr ')'
+    | '(' scalarExpr ')'
+    ;
+
+expr: product (ops+=('+' | '-') product)*;
+product: atom ('*' atom)*;
+atom
+    : integer
+    | tensorRead
+    | '(' expr ')'
+    | cast=('i32' | 'wrap_i32') '(' expr ')'
+    | 'sum' iterator=ID 'in' begin=dimension '..' end=dimension '{' expr '}'
+    ;
+tensorRead: name=ID '[' row=index ',' col=index ']';
+index: ID | UINT;
+integer: '-'? UINT;
+
+ID: [a-zA-Z_] [a-zA-Z_0-9]*;
+UINT: [0-9]+;
+PATH: '"' ~["\r\n]+ '"';
+WS: [ \t\r\n]+ -> skip;
+COMMENT: '//' ~[\r\n]* -> skip;

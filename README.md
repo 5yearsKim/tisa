@@ -49,14 +49,95 @@ See the [style guide](docs/STYLE.md) for C++ naming conventions.
 Run the overlapping slice copy example from the repository root.
 
 ```sh
+host_zeros=$(python3 -c 'print(",".join(["0"] * 64))')
 bazel run //:tisa -- examples/sample/instructions.tisa slice_copy 1 0 4 -- \
-  spad=1,2,-3,4,5,-6,7,8 acc=0,0,0,0,0,0,0,0 buf=10,20,30,40,50,60
+  spad=1,2,-3,4,5,-6,7,8 acc=0,0,0,0,0,0,0,0 buf=10,20,30,40,50,60 \
+  host_i8="$host_zeros" host_i32="$host_zeros"
 ```
 
 The result includes `buf=10,10,20,30,40,60` and the original `spad` and
 `acc` values. Operands follow the declaration order.
 Supply each state bank once as `BANK=v1,v2,...`. Flatten tile banks by tile,
 then by row within each tile.
+
+The sample ISA's `load(dst, offset, stride, rows, cols)` reads a rectangle
+from `host_i8` into a 2×2 scratchpad tile and zero-fills the unused lanes.
+`store(src, offset, stride, rows, cols)` writes the upper-left rectangle of
+an accumulator tile to `host_i32`. Both instructions take offsets and row
+strides in **elements** of their host bank. Each bank holds 64 elements.
+The transfers run in the ISA simulator.
+
+## Check a goal and schedule
+
+Verify the [dot2 example](examples/sample/dot2.tisa) from the repository root.
+
+```sh
+bazel run //:tisa-check -- examples/sample/dot2.tisa
+```
+
+The checker resolves the ISA import relative to the schedule file. It
+symbolically executes the written instructions, checks that they are legal
+for every initial state, and compares the output and preserved storage.
+Removing `>> zero(0)` produces a counterexample with an old accumulator
+value. The checker reports an inconclusive result if it cannot finish a proof.
+
+Each file checked this way contains one goal and one schedule. The goal uses
+half-open sum ranges and exact integer arithmetic.
+`i32` and `wrap_i32` convert to signed 32-bit values with wraparound.
+
+### Verify a tiled schedule
+
+Pass concrete dimensions to check the [tiled matmul schedule](examples/sample/matmul.tisa).
+
+```sh
+bazel run //:tisa-check -- examples/sample/matmul.tisa --shape M=3,K=5,N=7
+```
+
+The checker expands the half-open loops using these dimensions and checks
+the resulting instructions for all input values at this shape. It packs
+the dense row-major views declared with `in` consecutively in each bank,
+starting at element zero. In this example, `base(A)` is 0 and `base(B)` is
+15 in `$host_i8`. `base(C)` is 0 in `$host_i32`. The views must fit in their
+banks. A binding such as `input A at $spad[0]` fixes the location to that tile.
+
+`let a = $spad[0]` gives the existing tile a local name, and
+`>> mma(c, a, b)` emits one instruction from the selected ISA.
+`clobber a, b, c` allows the schedule to leave those three tiles changed.
+The checker verifies the output and requires all other storage to be
+preserved. Exact verification is the default, and the optional
+`@exact` decorator makes it explicit.
+
+### Proposed schedule composition
+
+The [GEMM example](examples/sample/gemm.tisa) shows two ways to invoke matmul.
+
+- `apply matmul_tiled(A, B) into D` selects the schedule and passes the
+  caller's view of `D` as its output. GEMM still needs the original `C` for
+  the scale-and-add loop, so this schedule requires `disjoint(C, D)`.
+- `let P = optimize matmul(A, B) by cycles` asks for the applicable verified
+  schedule with the lowest estimated cycle count. Its result gets a temporary
+  view in the callee's output bank, separate from live storage and reserved
+  through the last use of `P`. The call requires enough free space for this
+  view. With `by host_bytes`, the cost would be bytes transferred between
+  host memory and the accelerator. This example imports one candidate.
+
+Both call forms check the target, shapes, bindings, and preconditions.
+The checker would infer writes from the emitted ISA instructions and nested
+calls. For example, `matmul_tiled` overwrites `$spad[0]`, `$spad[1]`, and
+`$acc[0]`. A call is invalid if any write destroys a value the caller still
+needs. On return, the callee's writes must be visible to the next statement,
+including a block running on another target.
+
+For in-place GEMM, `same_view(C, D)` means both names cover exactly the same
+elements in the same order. The temporary-product schedule reads each original
+`C[i,j]` before writing `D[i,j]`, so it supports this case. The direct-output
+schedule would destroy the original `C` during matmul. Both schedules exclude
+partially overlapping views.
+
+In both schedules, `target cpu = backend("riscv64")` binds the name `cpu`
+to the RISC-V backend. The `on cpu { ... }` block selects that target for
+the GEMM scale-and-add loops. In the proposed language, an undeclared
+target or an unavailable backend is a compile-time error.
 
 The C++ API exposes `load_program` for files and `parse` for self-contained
 source in [parser.h](src/parser/parser.h). See [semantics.h](src/isa/semantics.h)
@@ -68,160 +149,16 @@ committing all writes together.
 Use `writes none` with no `ensures` clauses for an instruction that leaves
 the modeled state unchanged.
 
-## Synthesize a workload
+## StableHLO input examples
 
-A workload specification binds StableHLO inputs and outputs to an ISA's
-storage. The ISA supplies the candidate instructions. The report runner
-checks the MLIR, builds a reference transition using the ISA's state
-layout, and passes that transition to the synthesizer. Z3 checks that the
-candidate sequence is legal and matches the reference on the whole final
-state for every starting state that satisfies the declared assumptions.
-The search tries zero, one, and two instructions in that order.
-
-From the repository root, build the tools and run the attention score example.
+The [StableHLO importer](src/frontends/stablehlo/import_workload.py) reads
+verified computations and extracts tensor shapes and contraction axes. Run the
+parser tests with the optional MLIR dependency.
 
 ```sh
-bazel build //:tisa //:tisa-synthesize
-uv run --no-project --with jaxlib==0.5.3 python tools/simulation_report.py \
-  workloads/gemmini_attention_scores.json
+uv run --no-project --with jaxlib==0.5.3 python tests/stablehlo_test.py
 ```
 
-The attention workload computes `Q × Kᵀ` for two queries and two keys. The
-specification assumes a preconfigured, weight-stationary Gemmini with
-key transposition enabled. It searches the selected
-`matmul_compute_preloaded` instruction from the Gemmini ISA and proves the
-call `matmul_compute_preloaded 0 2 2 0 0 0`. Replay gives
-`[[2, 7], [6, 15]]`. [StableHLO computation](examples/workloads/attention_scores_i8.mlir) ·
-[Gemmini bindings](workloads/gemmini_attention_scores.json)
-
-| Workload | Search result |
-| --- | --- |
-| [Matmul](workloads/matmul_tile.json) | `zero 0`, then `mma 0 0 1` |
-| [Matmul accumulation](workloads/matmul_accumulate.json) | `mma 0 0 1` |
-| [2×2 convolution on a 2×3 image](workloads/convolution.json) | `convolve_at 0`, then `convolve_at 1` |
-| [Gemmini stride setup](workloads/gemmini_strides.json) | `loop_ws_config_strides_ab 4 4`, then `loop_ws_config_strides_dc 4 4` |
-| [Gemmini 2×2 by 2×4 matmul-add](workloads/gemmini_matmul_add.json) | No proved sequence with immediate `0`. Manual `loop_ws 1 0 0` replay matches the reference matrix. |
-
-### Define a new goal
-
-Use a JSON workload specification with `workload.isa` and a `workload.goal`
-object. Paths are relative to the working directory. The attention score
-example uses these bindings.
-
-```json
-{
-  "source": "examples/workloads/attention_scores_i8.mlir",
-  "input_tiles": ["spad[0]", "spad[1]"],
-  "output_tile": "acc[0]"
-}
-```
-
-- `source` points to a verified StableHLO function. The frontend supports
-  signed i8 matrix multiplication with i32 results, optional i32
-  accumulation, and single-channel 2D convolution with unit stride and
-  no padding or dilation.
-- `input_tiles` is in argument order. Bind each matrix to one tile or a
-  list of tiles in row-major tile order. Use `output_tile` for the result,
-  with the same ordering for multiple tiles. For convolution, use
-  `input_slices` and `output_slice` to bind flat row-major buffers.
-- `assumptions` maps scalar registers to their required initial values.
-  All other initial storage is symbolic. For final machine-state effects,
-  `registers` maps scalar registers to an integer or to
-  `{"operand": 0}` for the first entry of `workload.operands`.
-  `tile_copies` describes final tiles copied from initial tiles, with
-  optional transposition. A register-only goal can omit `source`.
-- `workload.immediates` and `workload.operands` supply candidate operand
-  values. Optional `workload.candidate_instructions` restricts which
-  instructions in the ISA are searched.
-
-Handwritten reference transitions can still be passed directly to the
-low-level CLI. Both programs use the same ISA state layout. Goal operands
-are passed in declaration order and are also included in the candidate
-operand pool.
-
-```sh
-bazel run //:tisa-synthesize -- ISA.tisa GOAL.tisa [GOAL_OPERAND ...] [-- IMMEDIATE ...]
-```
-
-C++ callers can supply a reference Core transition or a tensor
-`SynthesisGoal`. The [matmul helper](src/workloads/matmul_goal.h) builds the
-tensor form for resident tiles.
-
-### Read the simulation report
-
-The runner saves `outputs/<specification-name>.json` by default. Use
-`--output` to choose a different path. The report includes the workload,
-log, final output, and the ordered `synthesized_instructions`.
-A proved zero-instruction sequence is `[]`. An unsuccessful search
-records `null`.
-
-Supply `simulation.initial_state` to replay the sequence. With
-`simulation.zero_initialize: true`, missing banks start at zero. Selected
-banks still require a full list of values, and scalar registers must
-agree with the declared assumptions. Set `simulation.instructions` to
-replay a manual sequence. The log identifies the source of each command.
-
-By default, replay compares the whole state to the reference. For matrix
-output, `simulation.output` supplies a bank, a dtype, and a matrix of
-zero-based indices into the flat bank. Replay then compares the selected
-elements. The Z3 proof still compares the whole final state. The runner
-exits with status `1` if a requested replay fails or a synthesis-only run
-produces no proof.
-
-## Compile a StableHLO matmul for Gemmini
-
-The prototype imports one static, rank-two signed i8 matmul with i32
-accumulation. The StableHLO frontend uses MLIR to verify two
-`stablehlo.convert` operations followed by `stablehlo.dot_general`. It passes
-the shapes and contraction axes to the C++ compiler, which constructs
-a TISA Core workload. ANTLR4 parsing lives in `//src/parser`. The separate
-`//src/frontends/tisa` library lowers validated instruction equations to
-Core transitions.
-
-The backend uses the Gemmini 2×2 profile. It supports one output tile,
-up to two reduction tiles, and at most one transposed input. A bounded
-search finds an output-producing command and uses ISA effects to synthesize
-its setup. It proves the full sequence from an arbitrary entry state,
-checking the result for all signed i8 inputs and preserving host memory
-outside the output. The emitter encodes the proved commands as RV64 assembly.
-The C++ tests replay the commands on nonzero inputs and compare the Core and
-TISA executors after each command.
-
-Build the compiler and import the example with [uv](https://docs.astral.sh/uv/).
-The importer declares its MLIR bindings dependency in the script.
-
-```sh
-bazel build //:tisa-compile
-uv run --no-project src/frontends/stablehlo/import_workload.py \
-  examples/workloads/matmul_i8.mlir --isa examples/gemmini/instructions.tisa \
-  > matmul.S
-```
-
-The assembly defines `void tisa_matmul(const int8_t* a, const int8_t* b,
-int32_t* c)`. Supply separate dense row-major buffers accessible to Gemmini.
-For this workload their sizes are eight bytes, eight bytes, and sixteen
-bytes. The function returns early for null pointers, overlapping or wrapping
-ranges, or a misaligned output pointer. Callers supply allocated buffers of
-the required sizes. To link and run the included smoke test, use an RV64
-toolchain and a Gemmini-enabled Spike extension configured for 2×2 signed i8
-inputs and i32 accumulators, RoCC custom-3, and full-width accumulator readback.
-Use the `pk` that comes with that Spike toolchain.
-
-```sh
-riscv64-unknown-elf-gcc -std=c11 -O2 examples/workloads/matmul_smoke.c \
-  matmul.S -o matmul.elf
-spike --extension=gemmini /path/to/pk matmul.elf
-```
-
-If the Gemmini extension is a separate shared library, pass
-`--extlib=/path/to/libgemmini.so` to Spike. The smoke test checks the
-result `[[11, 1], [3, -1]]`, the neighboring output value, and a repeat call.
-
-Run the C++ tests with `bazel test //...`. Build the three command-line
-tools and run the StableHLO import and synthesis report tests with the
-optional MLIR dependency.
-
-```sh
-bazel build //:tisa //:tisa-compile //:tisa-synthesize
-uv run --no-project --with jaxlib==0.5.3 python -m unittest discover -s tests -p '*_test.py'
-```
+The [Gemmini emitter](src/targets/gemmini/gemmini.h) accepts an explicit
+command sequence and encodes it as RV64 assembly. The Core tests exercise
+emission and replay for handwritten command sequences.

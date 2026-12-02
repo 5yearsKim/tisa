@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "src/isa/semantics.h"
 #include "src/parser/parser.h"
@@ -24,7 +25,30 @@ void check(bool condition, std::string_view message) {
 State make_example_state() {
   return {{"spad", {1, 2, -3, 4, 5, -6, 7, 8}},
           {"acc", {2147483640, -4, 7, -20, 1, 2, 3, 4}},
-          {"buf", {10, 20, 30, 40, 50, 60}}};
+          {"buf", {10, 20, 30, 40, 50, 60}},
+          {"host_i8", std::vector<std::int32_t>(64)},
+          {"host_i32", std::vector<std::int32_t>(64)}};
+}
+
+void test_transfers(const tisa::ValidatedProgram& program) {
+  State state = make_example_state();
+  state.at("host_i8")[60] = -9;
+  state.at("host_i8")[63] = 7;
+  State expected = state;
+  auto result = execute(program, "load", {1, 60, 3, 2, 1}, state);
+  expected.at("spad") = {1, 2, -3, 4, -9, 0, 7, 0};
+  check(result && state == expected, "load must pad a strided edge tile");
+
+  result = execute(program, "store", {0, 60, 3, 2, 1}, state);
+  expected.at("host_i32")[60] = 2147483640;
+  expected.at("host_i32")[63] = 7;
+  check(result && state == expected, "store must write only valid i32 lanes");
+
+  for (const auto* op : {"load", "store"}) {
+    result = execute(program, op, {0, 61, 3, 2, 1}, state);
+    check(result.fault == Fault::kPrecondition && state == expected,
+          "out-of-bounds transfers must fault before writing");
+  }
 }
 
 void test_zero(const tisa::ValidatedProgram& program) {
@@ -462,6 +486,7 @@ int main(int argc, char** argv) {
     check(argc == 4, "expected sample and import fixtures");
     const auto program = validate(tisa::load_program(argv[1]));
     test_zero(program);
+    test_transfers(program);
     test_mma(program);
     test_slice_copy(program);
     test_validation();
