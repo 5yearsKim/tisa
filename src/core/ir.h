@@ -72,6 +72,14 @@ struct View {
   std::string storage;
   std::variant<Rectangle, Grid> layout;
 };
+struct Span {
+  std::size_t offset, rows, cols, stride;  // In elements.
+};
+
+// Resolves an operand-dependent view without reading machine state.
+Span resolve_operand_view(const View& view, std::size_t bank_size,
+                          const std::vector<Integer>& operands);
+
 struct ViewRead {
   View view;
   Value row, col;
@@ -131,6 +139,11 @@ struct Transition {
   std::map<std::string, Region> state;
   std::vector<Value> preconditions;
   std::vector<Effect> effects;
+};
+
+struct InstructionStep {
+  Transition instruction;
+  std::vector<Integer> operands;
 };
 
 using Storage = std::map<std::string, std::vector<std::int32_t>>;

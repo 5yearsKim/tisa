@@ -7,6 +7,7 @@ instructions and imports the shared bank layout from
 [Gemmini example](examples/gemmini/README.md) models a weight-stationary command
 sequence and its data movement. The caller supplies the initial bank values.
 
+The sample wraps its state and instructions in `isa sample { ... }`. A named ISA import must match that declaration.
 An entry file declares state or uses `import state from "state.tisa"`.
 It can then load instruction families with
 `import instructions from "matmul.tisa"` before its own definitions.
@@ -75,19 +76,44 @@ Verify the [dot2 example](examples/sample/dot2.tisa) from the repository root.
 bazel run //:tisa-check -- examples/sample/dot2.tisa
 ```
 
-The checker resolves the ISA import relative to the schedule file. It
+The dot2 module imports the ISA directly so the checker can verify it independently of any hardware profile. It
 symbolically executes the written instructions, checks that they are legal
 for every initial state, and compares the output and preserved storage.
 Removing `>> zero(0)` produces a counterexample with an old accumulator
 value. The checker reports an inconclusive result if it cannot finish a proof.
 
-Each file checked this way contains one goal and one schedule. The goal uses
+Single-schedule checking accepts an inline goal or an imported goal. The goal uses
 half-open sum ranges and exact integer arithmetic.
 `i32` and `wrap_i32` convert to signed 32-bit values with wraparound.
 
 ### Verify a tiled schedule
 
-Pass concrete dimensions to check the [tiled matmul schedule](examples/sample/matmul.tisa).
+The [tiled matmul example](examples/sample/matmul.tisa) imports its hardware once.
+The goal names the target and the schedule inherits its ISA.
+
+```tisa
+import hardware sample_v1 from "hardware.tisa"
+
+goal matmul<M, K, N>(A: i8[M,K], B: i8[K,N]) -> C: i32[M,N]
+  on sample_v1
+{
+  C[i,j] = wrap_i32(sum k in 0..K { i32(A[i,k]) * i32(B[k,j]) })
+}
+
+schedule matmul_tiled implements matmul { ... }
+```
+
+In the hardware file, `hardware sample_v1 implements sample` binds the profile
+to its `import isa sample from "instructions.tisa"`. Each path resolves relative
+to the file containing that import. A schedule in another module inherits the
+same ISA through `import goal matmul from "..."`.
+
+A goal without a hardware target can still use a schedule module's single ISA
+import. With multiple ISA imports, use `schedule ... implements matmul uses sample`
+to choose one explicitly. The checker also accepts the earlier `on sample`
+schedule spelling and `hardware ... models sample` declarations.
+
+Pass concrete dimensions to verify and cost the schedule.
 
 ```sh
 bazel run //:tisa-check -- examples/sample/matmul.tisa --shape M=3,K=5,N=7
@@ -102,10 +128,158 @@ banks. A binding such as `input A at $spad[0]` fixes the location to that tile.
 
 `let a = $spad[0]` gives the existing tile a local name, and
 `>> mma(c, a, b)` emits one instruction from the selected ISA.
-`clobber a, b, c` allows the schedule to leave those three tiles changed.
+`may_overwrite a, b, c` allows the schedule to leave those three tiles changed.
 The checker verifies the output and requires all other storage to be
 preserved. Exact verification is the default, and the optional
 `@exact` decorator makes it explicit.
+
+### Declare input requirements and schedule constraints
+
+Place optional clauses between the goal's return type and its equation block.
+For example, the [single-tile matmul goal](examples/sample/matmul_bounded.tisa)
+restricts each dimension to the range 1 through 2 and sets a 300-cycle budget.
+
+```tisa
+goal matmul_bounded<M, K, N>(A: i8[M,K], B: i8[K,N]) -> C: i32[M,N]
+  on sample_v1
+  requires M > 0 && M <= 2
+  requires K > 0 && K <= 2
+  requires N > 0 && N <= 2
+  constraint cycles <= 300
+  minimize cycles
+{
+  C[i,j] = wrap_i32(sum k in 0..K { i32(A[i,k]) * i32(B[k,j]) })
+}
+```
+
+`requires` checks concrete shape parameters before schedule expansion. Each
+condition can compare integer expressions using `<`, `<=`, `==`, `!=`, `>=`
+or `>`. Use `&&` or multiple clauses to require every condition.
+`constraint` compares a schedule metric against an integer expression
+that may depend on the shape. Every constraint must hold. Currently the
+available metric is `cycles`, evaluated using the goal's hardware target or the CLI override.
+`minimize cycles` declares the objective and reports the verified schedule's
+score. Checking one schedule gives a score for that candidate.
+
+```sh
+bazel run //:tisa-check -- examples/sample/matmul_bounded.tisa \
+  --shape M=2,K=2,N=2
+```
+
+The sample profile gives 231 cycles, within the 300-cycle limit.
+
+### Estimate schedule cost on a hardware profile
+
+The checker estimates cycles on the goal's declared target. Pass `--hardware PATH` to try another profile implementing the same ISA.
+
+```sh
+bazel run //:tisa-check -- examples/sample/matmul.tisa \
+  --shape M=2,K=2,N=2
+```
+
+The [sample hardware profile](examples/sample/hardware.tisa) imports the ISA
+and maps each state bank to a physical memory. Banks mapped to one memory
+occupy disjoint, densely packed regions. The checker sums their declared sizes
+in bytes, including tile dimensions. For example, `$host_i8` and `$host_i32`
+together require 320 B of DRAM. Changing the hardware capacity leaves the
+ISA's declared bank sizes in force.
+
+Give each memory a `capacity` in B or KiB. To charge for accesses, also set
+`read_latency`, `write_latency` and `bandwidth`. A request costs its latency
+in cycles plus its byte length divided by bandwidth, rounded up.
+`requests = per_row` (the default) issues one request per nonempty row.
+`requests = contiguous` merges touching rows within one transfer. A
+capacity-only memory contributes no separate access latency.
+
+The checker recognizes direct view copies, including padded loads and cropped
+stores, from their ISA equations. It counts the actual rows and columns
+transferred at each schedule invocation. When both endpoint memories have
+timing, it adds their read and write service times.
+
+For whole i32 tiles, `unit clear { throughput = 4 i32/cycle }` clears four
+elements per cycle. For i8 tile products with an optional i32 accumulator,
+`unit mac { throughput = 2 MAC/cycle }` performs two multiply-accumulates
+per cycle. The checker recognizes these equations by their operations and
+tile shapes. It divides the work by the unit throughput and rounds up per
+instruction. These rates include local operand access and writeback and
+assume zero startup latency. A profile can still override an estimate or
+model an unrecognized instruction with an explicit end-to-end cost.
+
+With the sample profile, a 2×2×2 matmul costs **231 cycles**. The two loads
+take 164 cycles, the store takes 62, and zero plus MMA take 5. The estimate
+assumes serial execution and excludes host loop and instruction issue overhead.
+
+### Suggest and apply schedule optimizations
+
+Use the same shape and hardware profile for both modes.
+
+```sh
+bazel run //:tisa-check -- examples/sample/matmul.tisa \
+  --shape M=2,K=2,N=4 --suggest
+
+bazel run //:tisa-check -- examples/sample/matmul.tisa \
+  --shape M=2,K=2,N=4 --optimize \
+  > optimized.tisa
+```
+
+`--suggest` reports the estimated savings and shows a source diff.
+`--optimize` writes a complete TISA file to stdout and reports the
+estimated cycles on stderr. It uses an absolute import for the effective hardware profile so the result
+can be saved in another directory. A rewritten schedule includes a shape
+requirement for the exact dimensions used during verification.
+
+The optimizer looks for repeated transfers with identical operands within
+each loop execution. It tries moving one copy before the loop, proves the
+candidate against the original goal and `may_overwrite` declarations, and
+scores it using the same profile. It continues from the cheapest verified
+improvement, checking at most 32 candidates, and returns the cheapest
+eligible result it found. Goal cycle constraints apply to the returned
+schedule, so an initial schedule can exceed the cycle budget.
+
+For the sample above, the A tile can stay in scratchpad across two output
+tiles. Hoisting the repeated load takes the estimate from 462 to 380 cycles.
+
+### Build an index and select a schedule
+
+A package can define several schedules for the same goal. Declare each one
+with `implements` and put specialization guards on the schedule.
+
+```tisa
+schedule matmul_reuse_a implements matmul
+  requires K == 2 && N > 0
+{
+  // placement and instruction declarations
+}
+```
+
+Keep the goal beside its schedules or import it from another module with
+`import goal matmul from "goal.tisa"`. The index uses the resolved module
+path and declaration name for identity. Supply the package's complete
+module list when building or refreshing its registrations.
+
+```sh
+bazel run //:tisa-check -- --index build/tisa/schedules.json \
+  examples/sample/matmul_selection.tisa
+
+bazel run //:tisa-check -- --index build/tisa/schedules.json \
+  --select matmul --shape M=2,K=2,N=4
+```
+
+Selection uses the registered modules and checks each candidate's ISA,
+shape guard, and tensor placements. The goal's `constraint` clauses filter the
+verified candidates and `minimize cycles` chooses the cheapest one.
+Without an objective, selection picks the first feasible schedule in ID
+order. Use `--select 'path/to/module.tisa#matmul'` to disambiguate goal names.
+The command prints the selected schedule ID and its estimated cycles on stdout.
+Candidate decisions and cache usage appear on stderr.
+
+The JSON index stores verification results and estimated metrics for each
+evaluation. A proof depends on the goal computation, schedule and placements,
+concrete shape, transitive ISA sources, and compiled verifier version.
+The cost entry also depends on the hardware profile and cost model.
+Changing DRAM latency recomputes the estimates using cached proofs.
+Changing a goal's cycle budget or objective reruns selection using cached
+proofs and estimates.
 
 ### Proposed schedule composition
 

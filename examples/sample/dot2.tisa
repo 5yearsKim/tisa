@@ -6,7 +6,7 @@ goal dot2(A: i8[2,2], B: i8[2,2]) -> C: i32[2,2] {
   })
 }
 
-schedule dot2_sample implements dot2 on sample {
+schedule dot2_sample implements dot2 {
   input  A at $spad[0]
   input  B at $spad[1]
   output C at $acc[0]

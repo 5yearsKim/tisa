@@ -10,7 +10,7 @@ goal gemm<M, K, N>(alpha: i32, A: i8[M,K], B: i8[K,N],
   D[i,j] = wrap_i32(alpha * P[i,j] + beta * C[i,j])
 }
 
-schedule gemm_tiled implements gemm on sample {
+schedule gemm_tiled implements gemm {
   input  A, B in $host_i8
   input  C in $host_i32
   output D in $host_i32
@@ -26,7 +26,7 @@ schedule gemm_tiled implements gemm on sample {
   }
 }
 
-schedule gemm_by_cycles implements gemm on sample {
+schedule gemm_by_cycles implements gemm {
   input  A, B in $host_i8
   input  C in $host_i32
   output D in $host_i32

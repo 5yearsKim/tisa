@@ -1,40 +1,42 @@
-import state from "state.tisa"
+isa sample {
+  import state from "state.tisa"
 
-instruction load(dst: u32, offset: u32, stride: u32, rows: u16, cols: u16) {
-  requires dst < 2 && 0 < rows && rows <= 2 && 0 < cols && cols <= 2
-        && cols <= stride && offset + select_eq(rows, 1, 0, stride) + cols <= 64
-  reads $host_i8[0 : 64]
-  writes $spad[dst]
-  ensures $spad'[dst] =
-    pad_tile($host_i8[grid(offset, rows, cols, stride)], scalar(2), scalar(2))
-}
+  instruction load(dst: u32, offset: u32, stride: u32, rows: u16, cols: u16) {
+    requires dst < 2 && 0 < rows && rows <= 2 && 0 < cols && cols <= 2
+          && cols <= stride && offset + select_eq(rows, 1, 0, stride) + cols <= 64
+    reads $host_i8[0 : 64]
+    writes $spad[dst]
+    ensures $spad'[dst] =
+      pad_tile($host_i8[grid(offset, rows, cols, stride)], scalar(2), scalar(2))
+  }
 
-instruction store(src: u32, offset: u32, stride: u32, rows: u16, cols: u16) {
-  requires src < 2 && 0 < rows && rows <= 2 && 0 < cols && cols <= 2
-        && cols <= stride && offset + select_eq(rows, 1, 0, stride) + cols <= 64
-  reads $acc[src]
-  writes within $host_i32[0 : 64]
-  ensures $host_i32'[grid(4 * offset, rows, cols, 4 * stride)] =
-    crop_tile($acc[src], scalar(rows), scalar(cols))
-}
+  instruction store(src: u32, offset: u32, stride: u32, rows: u16, cols: u16) {
+    requires src < 2 && 0 < rows && rows <= 2 && 0 < cols && cols <= 2
+          && cols <= stride && offset + select_eq(rows, 1, 0, stride) + cols <= 64
+    reads $acc[src]
+    writes within $host_i32[0 : 64]
+    ensures $host_i32'[grid(4 * offset, rows, cols, 4 * stride)] =
+      crop_tile($acc[src], scalar(rows), scalar(cols))
+  }
 
-instruction zero(c: u32) {
-  requires c < 2
-  reads none
-  writes $acc[c]
-  ensures $acc'[c] = [[0, 0], [0, 0]]
-}
+  instruction zero(c: u32) {
+    requires c < 2
+    reads none
+    writes $acc[c]
+    ensures $acc'[c] = [[0, 0], [0, 0]]
+  }
 
-instruction mma(c: u32, a: u32, b: u32) {
-  requires c < 2 && a < 2 && b < 2
-  reads $spad[a], $spad[b], $acc[c]
-  writes $acc[c]
-  ensures $acc'[c] = wrap_i32($acc[c] + matmul_int($spad[a], $spad[b]))
-}
+  instruction mma(c: u32, a: u32, b: u32) {
+    requires c < 2 && a < 2 && b < 2
+    reads $spad[a], $spad[b], $acc[c]
+    writes $acc[c]
+    ensures $acc'[c] = wrap_i32($acc[c] + matmul_int($spad[a], $spad[b]))
+  }
 
-instruction slice_copy(dst: u32, src: u32, len: u32) {
-  requires src + len <= 6 && dst + len <= 6
-  reads $buf[src : src + len]
-  writes $buf[dst : dst + len]
-  ensures $buf'[dst : dst + len] = $buf[src : src + len]
+  instruction slice_copy(dst: u32, src: u32, len: u32) {
+    requires src + len <= 6 && dst + len <= 6
+    reads $buf[src : src + len]
+    writes $buf[dst : dst + len]
+    ensures $buf'[dst : dst + len] = $buf[src : src + len]
+  }
 }

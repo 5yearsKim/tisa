@@ -479,7 +479,7 @@ VerificationResult verify_sequence(const Layout& layout, const Goal& goal,
     const auto region = layout.find(bank);
     if (region == layout.end() || offset > region->second.size ||
         size > region->second.size - offset) {
-      throw std::invalid_argument("invalid clobber range: " + bank);
+      throw std::invalid_argument("invalid overwrite range: " + bank);
     }
     for (std::size_t i = offset; i < offset + size; ++i) {
       if (bank != goal.output.storage || i < goal.output.offset ||

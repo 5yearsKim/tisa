@@ -14,3 +14,20 @@ http_file(
     sha256 = "eae2dfa119a64327444672aff63e9ec35a20180dc5b8090b7a6ab85125df4d76",
     urls = ["https://www.antlr.org/download/antlr-4.13.2-complete.jar"],
 )
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_archive(
+    name = "nlohmann_json",
+    build_file_content = """
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "json",
+    hdrs = glob(["include/nlohmann/**/*.hpp"]),
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+""",
+    integrity = "sha256-uMsO8t1/V/GJM5l8mTS7H6liWU9wHNWo08LIBUFVk3I=",
+    urls = ["https://github.com/nlohmann/json/releases/download/v3.12.0/include.zip"],
+)

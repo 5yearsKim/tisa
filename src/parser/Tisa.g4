@@ -1,6 +1,7 @@
 grammar Tisa;
 
-program: (stateBlock | stateImport) instructionBody EOF;
+program: ('isa' name=ID '{' isaBody '}' | isaBody) EOF;
+isaBody: (stateBlock | stateImport) instructionBody;
 stateFile: stateBlock EOF;
 instructionFile: instructionBody EOF;
 instructionBody: instructionImport+ instructionDefinition* | instructionDefinition+;

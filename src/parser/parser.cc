@@ -49,7 +49,8 @@ class ParseSession {
 };
 
 template <typename ParseSource>
-auto parse_file(const std::filesystem::path& path, ParseSource parse_source) {
+auto parse_file(const std::filesystem::path& path, ParseSource parse_source,
+                ProgramSources* sources = nullptr) {
   std::ifstream file(path);
   if (!file) {
     throw std::invalid_argument("cannot open '" + path.string() + "'");
@@ -57,6 +58,8 @@ auto parse_file(const std::filesystem::path& path, ParseSource parse_source) {
   try {
     const std::string source((std::istreambuf_iterator<char>(file)),
                              std::istreambuf_iterator<char>());
+    if (sources)
+      sources->emplace_back(std::filesystem::canonical(path).string(), source);
     return parse_source(source);
   } catch (const std::ios_base::failure&) {
     throw std::invalid_argument("cannot read '" + path.string() + "'");
@@ -496,8 +499,11 @@ std::filesystem::path resolve_file_identity(const std::filesystem::path& path) {
 class InstructionFiles {
  public:
   InstructionFiles(const std::filesystem::path& root,
-                   std::vector<Instruction>& instructions)
-      : instructions_(instructions), active_{resolve_file_identity(root)} {}
+                   std::vector<Instruction>& instructions,
+                   ProgramSources* sources)
+      : instructions_(instructions),
+        active_{resolve_file_identity(root)},
+        sources_(sources) {}
 
   void append(TisaParser::InstructionBodyContext* body,
               const std::filesystem::path& path) {
@@ -517,10 +523,14 @@ class InstructionFiles {
         continue;
       }
       active_.insert(identity);
-      parse_file(imported, [&](std::string_view source) {
-        ParseSession session(source);
-        append(session.parser().instructionFile()->instructionBody(), imported);
-      });
+      parse_file(
+          imported,
+          [&](std::string_view source) {
+            ParseSession session(source);
+            append(session.parser().instructionFile()->instructionBody(),
+                   imported);
+          },
+          sources_);
       active_.erase(identity);
       loaded_.insert(identity);
     }
@@ -531,22 +541,29 @@ class InstructionFiles {
   std::vector<Instruction>& instructions_;
   std::set<std::filesystem::path> active_;
   std::set<std::filesystem::path> loaded_;
+  ProgramSources* sources_;
 };
 
 Program parse_program(std::string_view source,
-                      const std::filesystem::path* path) {
+                      const std::filesystem::path* path,
+                      ProgramSources* sources = nullptr) {
   ParseSession session(source);
-  auto* tree = session.parser().program();
+  auto* declaration = session.parser().program();
+  auto* tree = declaration->isaBody();
   Program program;
+  if (declaration->name) program.name = declaration->name->getText();
   if (auto* state = tree->stateBlock()) {
     program.banks = translate(state);
   } else {
     const auto imported =
         resolve_import(tree->stateImport()->PATH(), path, "state");
-    program.banks = parse_file(imported, [](std::string_view state_source) {
-      ParseSession state(state_source);
-      return translate(state.parser().stateFile()->stateBlock());
-    });
+    program.banks = parse_file(
+        imported,
+        [](std::string_view state_source) {
+          ParseSession state(state_source);
+          return translate(state.parser().stateFile()->stateBlock());
+        },
+        sources);
   }
   auto* body = tree->instructionBody();
   if (body->instructionImport().empty()) {
@@ -556,7 +573,7 @@ Program parse_program(std::string_view source,
       throw std::invalid_argument(
           "instruction imports require loading a program file");
     }
-    InstructionFiles(*path, program.instructions).append(body, *path);
+    InstructionFiles(*path, program.instructions, sources).append(body, *path);
   }
   return program;
 }
@@ -567,10 +584,14 @@ Program parse(std::string_view source) {
   return parse_program(source, nullptr);
 }
 
-Program load_program(const std::filesystem::path& path) {
-  return parse_file(path, [&](std::string_view source) {
-    return parse_program(source, &path);
-  });
+Program load_program(const std::filesystem::path& path,
+                     ProgramSources* sources) {
+  return parse_file(
+      path,
+      [&](std::string_view source) {
+        return parse_program(source, &path, sources);
+      },
+      sources);
 }
 
 }  // namespace tisa
