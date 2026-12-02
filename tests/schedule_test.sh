@@ -272,3 +272,26 @@ grep -Fx '  reset_tile: 1 call, 2 cycles' "$work/compute_cost"
 grep -Fx '  multiply: 1 call, 3 cycles' "$work/compute_cost"
 sed 's/2 MAC/0 MAC/' "$profile" > "$variant"
 check_failure 'throughput must be positive' "$work/dot2.tisa" --hardware "$variant"
+
+# A fixed shape expands the host loop into two launches with distinct A/C offsets.
+mkdir "$work/gemmini"
+cp "$(dirname "$7")"/*.tisa "$work/gemmini"
+gemmini="$work/gemmini/matmul_schedule.tisa"
+"$checker" "$gemmini" --shape M=4,K=4,N=2 --emit-gemmini-asm > "$work/kernel.S"
+test "$(grep -c '  # loop_ws$' "$work/kernel.S")" -eq 2
+grep -Fx '  addi t0, a0, 8' "$work/kernel.S"
+grep -Fx '  addi t1, a2, 16' "$work/kernel.S"
+check_failure 'assembly export requires the Gemmini ISA' "$example" --emit-gemmini-asm
+
+# The modeled DRAM bank includes B after A, but a DMA load through A must fit A.
+sed '/  >> config_mvout/a\  >> mvin(address(A, 6), 0, 2, 2, 0)' \
+  "$gemmini" > "$work/gemmini/overread.tisa"
+"$checker" "$work/gemmini/overread.tisa" --shape M=2,K=4,N=2 |
+  grep -Fx 'Verified gemmini_matmul for M=2,K=4,N=2'
+if "$checker" "$work/gemmini/overread.tisa" --shape M=2,K=4,N=2 \
+    --emit-gemmini-asm > "$work/rejected.S" 2> "$work/rejected"; then
+  echo 'Unexpected assembly export for a DMA read past A' >&2
+  exit 1
+fi
+test ! -s "$work/rejected.S"
+grep -F 'mvin: DMA transfer exceeds its caller buffer' "$work/rejected"

@@ -37,9 +37,16 @@ sh_test(
         "$(location examples/sample/hardware.tisa)",
         "$(location examples/sample/matmul_bounded.tisa)",
         "$(location examples/sample/matmul_selection.tisa)",
+        "$(location examples/gemmini/matmul_schedule.tisa)",
     ],
     data = [
         ":tisa-check",
+        "examples/gemmini/convolution.tisa",
+        "examples/gemmini/data_movement.tisa",
+        "examples/gemmini/instructions.tisa",
+        "examples/gemmini/matmul.tisa",
+        "examples/gemmini/matmul_schedule.tisa",
+        "examples/gemmini/state.tisa",
         "examples/sample/dot2.tisa",
         "examples/sample/hardware.tisa",
         "examples/sample/matmul_bounded.tisa",
@@ -92,6 +99,7 @@ cc_test(
     args = [
         "$(location examples/sample/instructions.tisa)",
         "$(location examples/gemmini/instructions.tisa)",
+        "$(location examples/gemmini/matmul_schedule.tisa)",
     ],
     data = [
         "examples/sample/instructions.tisa",
@@ -100,10 +108,12 @@ cc_test(
         "examples/gemmini/data_movement.tisa",
         "examples/gemmini/instructions.tisa",
         "examples/gemmini/matmul.tisa",
+        "examples/gemmini/matmul_schedule.tisa",
         "examples/gemmini/state.tisa",
     ],
     deps = [
         "//src/core",
+        "//src/frontends/schedule",
         "//src/frontends/tisa",
         "//src/isa:semantics",
         "//src/parser",

@@ -22,6 +22,12 @@ CheckResult check_file(const std::filesystem::path& path,
                        const std::map<std::string, std::size_t>& shapes,
                        const std::optional<std::filesystem::path>& hardware);
 
+// Verifies and emits a concrete Gemmini matmul as a callable RV64 function.
+std::string emit_gemmini_file(
+    const std::filesystem::path& path,
+    const std::map<std::string, std::size_t>& shapes,
+    const std::optional<std::filesystem::path>& hardware);
+
 struct OptimizationResult {
   CheckResult initial;
   CheckResult best;

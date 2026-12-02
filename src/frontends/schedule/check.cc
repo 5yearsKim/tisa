@@ -1,5 +1,6 @@
 #include "src/frontends/schedule/check.h"
 
+#include <array>
 #include <stdexcept>
 #include <utility>
 
@@ -7,13 +8,41 @@
 #include "src/frontends/schedule/optimize.h"
 #include "src/frontends/schedule/source.h"
 #include "src/parser/parser.h"
+#include "src/targets/gemmini/gemmini.h"
 
 namespace tisa::schedule {
 namespace {
 
+codegen::BufferSizes gemmini_buffer_sizes(ScheduleParser::GoalContext* goal,
+                                          const verification::Goal& bound) {
+  if (goal->inputs.size() != 2 || bound.output.storage != "dram_i32" ||
+      bound.output.type.element != core::Element::kI32) {
+    throw std::invalid_argument(
+        "Gemmini export requires two i8 host inputs and one i32 host output");
+  }
+  codegen::BufferSizes sizes{};
+  std::array<std::size_t, 2> offsets;
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto& input = bound.inputs.at(goal->inputs[i]->name->getText());
+    if (input.storage != "dram_i8" ||
+        input.type.element != core::Element::kI8) {
+      throw std::invalid_argument("Gemmini inputs must be bound in $dram_i8");
+    }
+    sizes[i] = input.type.shape[0] * input.type.shape[1];
+    offsets[i] = input.offset;
+  }
+  if (offsets[0] < offsets[1] + sizes[1] &&
+      offsets[1] < offsets[0] + sizes[0]) {
+    throw std::invalid_argument("Gemmini host input placements overlap");
+  }
+  sizes[2] = bound.output.type.shape[0] * bound.output.type.shape[1] * 4;
+  return sizes;
+}
+
 OptimizationResult analyze_file(
     const std::filesystem::path& path, const Shapes& shapes,
-    const std::optional<std::filesystem::path>& override_path, bool optimize) {
+    const std::optional<std::filesystem::path>& override_path, bool optimize,
+    std::string* assembly = nullptr) {
   SchedulePackage package({path});
   if (package.schedules.size() != 1) {
     throw std::invalid_argument(
@@ -41,23 +70,37 @@ OptimizationResult analyze_file(
   auto parsed_isa = load_program(binding.path);
   check_isa_name(parsed_isa, binding.name);
   if (hardware) check_isa_name(parsed_isa, hardware->binding().isa_name);
+  if (assembly && parsed_isa.name != "gemmini") {
+    throw std::invalid_argument("assembly export requires the Gemmini ISA");
+  }
   const auto isa = validate(std::move(parsed_isa));
-  auto prepared = prepare_schedule(goal, schedule, isa, shapes, optimize);
+  std::vector<codegen::Command> commands;
+  auto prepared = prepare_schedule(goal, schedule, isa, shapes, optimize,
+                                   assembly ? &commands : nullptr);
+  std::optional<codegen::BufferSizes> buffer_sizes;
+  if (assembly) buffer_sizes = gemmini_buffer_sizes(goal, prepared.goal);
   require_verified(prove_schedule(isa, prepared), prepared, schedule->name);
 
   CheckResult checked{schedule->name->getText(), std::nullopt,
                       policy.objective};
-  if (!hardware) return {checked, checked, {}, {}, {}};
-  const auto profile = hardware->resolve_profile(binding.path, isa.program());
-  checked.cost = estimate_cost(profile, prepared.steps);
+  std::optional<HardwareProfile> profile;
+  if (hardware) {
+    profile = hardware->resolve_profile(binding.path, isa.program());
+    checked.cost = estimate_cost(*profile, prepared.steps);
+  }
   if (!optimize) {
-    policy.check(checked.cost->cycles, checked.cost->hardware);
+    if (checked.cost)
+      policy.check(checked.cost->cycles, checked.cost->hardware);
+    if (assembly) {
+      codegen::validate_gemmini_matmul_buffers(commands, *buffer_sizes);
+      *assembly = codegen::emit_gemmini_assembly(isa, commands, buffer_sizes);
+    }
     return {checked, checked, {}, {}, {}};
   }
 
   auto rewrite = optimize_schedule(path, implementation, registered, isa,
-                                   profile, hardware->binding(), shapes, policy,
-                                   std::move(prepared), *checked.cost);
+                                   *profile, hardware->binding(), shapes,
+                                   policy, std::move(prepared), *checked.cost);
   CheckResult best{checked.schedule, std::move(rewrite.cost),
                    checked.objective};
   return {std::move(checked), std::move(best), std::move(rewrite.source),
@@ -69,6 +112,14 @@ OptimizationResult analyze_file(
 CheckResult check_file(const std::filesystem::path& path, const Shapes& shapes,
                        const std::optional<std::filesystem::path>& hardware) {
   return analyze_file(path, shapes, hardware, false).best;
+}
+
+std::string emit_gemmini_file(
+    const std::filesystem::path& path, const Shapes& shapes,
+    const std::optional<std::filesystem::path>& hardware) {
+  std::string assembly;
+  analyze_file(path, shapes, hardware, false, &assembly);
+  return assembly;
 }
 
 OptimizationResult optimize_file(

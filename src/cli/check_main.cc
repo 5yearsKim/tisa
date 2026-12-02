@@ -55,6 +55,9 @@ int main(int argc, char** argv) {
   auto* optimize = app.add_flag(
       "--optimize", "Write the best verified TISA schedule to stdout");
   optimize->excludes(suggest);
+  auto* emit = app.add_flag("--emit-gemmini-asm",
+                            "Write a verified Gemmini matmul as RV64 assembly");
+  emit->excludes(suggest)->excludes(optimize);
   std::filesystem::path index;
   auto* index_option =
       app.add_option("--index", index, "Build or reuse a schedule index");
@@ -62,7 +65,7 @@ int main(int argc, char** argv) {
   auto* select = app.add_option("--select", goal,
                                 "Select a schedule by goal or MODULE#NAME");
   select->needs(index_option);
-  index_option->excludes(suggest)->excludes(optimize);
+  index_option->excludes(suggest)->excludes(optimize)->excludes(emit);
   CLI11_PARSE(app, argc, argv);
 
   // Bazel runs the binary from its runfiles tree.
@@ -111,6 +114,12 @@ int main(int argc, char** argv) {
           "expected one TISA file (use --index for modules)");
     }
     const auto& path = modules.front();
+    if (emit->count()) {
+      std::cout << tisa::schedule::emit_gemmini_file(
+          path, shapes,
+          hardware_option->count() ? std::optional(profile) : std::nullopt);
+      return 0;
+    }
     if (suggest->count() || optimize->count()) {
       const auto result = tisa::schedule::optimize_file(
           path, shapes,
