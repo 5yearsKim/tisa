@@ -7,6 +7,13 @@ the shared [state.tisa](state.tisa) and three instruction families.
 - Execution configuration, preload, compute, and tiled matmul. [matmul.tisa](matmul.tisa)
 - Convolution setup and launch. [convolution.tisa](convolution.tisa)
 
+## Chipyard hardware profile
+
+The [hardware profile](hardware.tisa) records the memory capacities of
+Chipyard's `HwisaGemminiDim2Config` and maps every Gemmini ISA bank. It covers
+capacity checks. Cycle estimates require timing rules for the instructions a
+schedule executes.
+
 ## Export a matmul schedule
 
 Use `tisa-check` to verify a concrete shape and emit a callable RV64 function.

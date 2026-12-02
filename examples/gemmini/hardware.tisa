@@ -1,0 +1,110 @@
+import isa gemmini from "instructions.tisa"
+
+// Chipyard HwisaGemminiDim2Config, with 2 x 2 i8 tiles and i32 accumulation.
+// The DMA interface has 16-byte beats and 64-byte maximum transactions.
+hardware hwisa_gemmini_dim2 implements gemmini {
+  // Chipyard device tree exposes 256 MiB of main memory.
+  memory dram        { capacity = 262144 KiB }
+  // Four banks of four rows, each holding two i8 elements.
+  memory scratchpad  { capacity = 32 B }
+  // Eight rows, each holding two i32 elements.
+  memory accumulator { capacity = 64 B }
+
+  // Byte counts for logical ISA state used during verification.
+  memory control_state       { capacity = 295 B }
+  memory array_state         { capacity = 20 B }
+  memory convolution_staging { capacity = 672 B }
+
+  map $dram_i8                to dram
+  map $dram_i32               to dram
+
+  map $spad                   to scratchpad
+
+  map $acc                    to accumulator
+
+  map $load_stride            to control_state
+  map $load_narrow            to control_state
+  map $store_stride           to control_state
+  map $weight_stationary      to control_state
+  map $transpose_a            to control_state
+  map $transpose_b            to control_state
+  map $preload_row            to control_state
+  map $preload_rows           to control_state
+  map $preload_cols           to control_state
+  map $output_rows            to control_state
+  map $output_cols            to control_state
+  map $output_c               to control_state
+  map $accumulate             to control_state
+  map $weights_ready          to control_state
+  map $os_ready               to control_state
+  map $loop_i                 to control_state
+  map $loop_j                 to control_state
+  map $loop_k                 to control_state
+  map $loop_pad_i             to control_state
+  map $loop_pad_j             to control_state
+  map $loop_pad_k             to control_state
+  map $loop_a                 to control_state
+  map $loop_b                 to control_state
+  map $loop_d                 to control_state
+  map $loop_c                 to control_state
+  map $loop_a_stride          to control_state
+  map $loop_b_stride          to control_state
+  map $loop_d_stride          to control_state
+  map $loop_c_stride          to control_state
+  map $loop_a_row             to control_state
+  map $loop_b_end             to control_state
+  map $conv_batch_size        to control_state
+  map $conv_in_rows           to control_state
+  map $conv_in_channels       to control_state
+  map $conv_out_channels      to control_state
+  map $conv_out_rows          to control_state
+  map $conv_pool_out_rows     to control_state
+  map $conv_out_cols          to control_state
+  map $conv_stride            to control_state
+  map $conv_padding           to control_state
+  map $conv_pool_padding      to control_state
+  map $conv_pool_stride       to control_state
+  map $conv_pool_size         to control_state
+  map $conv_pool_out_cols     to control_state
+  map $conv_kernel_dim        to control_state
+  map $conv_ochs              to control_state
+  map $conv_pocols            to control_state
+  map $conv_porows            to control_state
+  map $conv_batches           to control_state
+  map $conv_lpad              to control_state
+  map $conv_kchs              to control_state
+  map $conv_kcols             to control_state
+  map $conv_krows             to control_state
+  map $conv_in_cols           to control_state
+  map $conv_plpad             to control_state
+  map $conv_dpad              to control_state
+  map $conv_upad              to control_state
+  map $conv_rpad              to control_state
+  map $conv_kernel_dilation   to control_state
+  map $conv_pdpad             to control_state
+  map $conv_pupad             to control_state
+  map $conv_prpad             to control_state
+  map $conv_orows             to control_state
+  map $conv_ocols             to control_state
+  map $conv_out_stride        to control_state
+  map $conv_weight_stride     to control_state
+  map $conv_in_stride         to control_state
+  map $conv_weight_addr_lo    to control_state
+  map $conv_weight_addr_hi    to control_state
+  map $conv_output_addr_lo    to control_state
+  map $conv_output_addr_hi    to control_state
+  map $conv_bias_addr_lo      to control_state
+  map $conv_bias_addr_hi      to control_state
+  map $conv_input_addr_lo     to control_state
+  map $conv_input_addr_hi     to control_state
+  map $store_relu             to control_state
+  map $conv_half              to control_state
+  map $conv_stage_half        to control_state
+
+  map $weights                to array_state
+  map $os_sums                to array_state
+
+  map $conv_input_tiles       to convolution_staging
+  map $conv_weight_tiles      to convolution_staging
+  map $conv_sums              to convolution_staging
+}
