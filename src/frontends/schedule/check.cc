@@ -14,11 +14,13 @@ namespace tisa::schedule {
 namespace {
 
 codegen::BufferSizes gemmini_buffer_sizes(ScheduleParser::GoalContext* goal,
-                                          const verification::Goal& bound) {
-  if (goal->inputs.size() != 2 || bound.output.storage != "dram_i32" ||
+                                         const verification::Goal& bound) {
+  if ((goal->inputs.size() != 2 && goal->inputs.size() != 3) ||
+      bound.output.storage != "dram_i32" ||
       bound.output.type.element != core::Element::kI32) {
     throw std::invalid_argument(
-        "Gemmini export requires two i8 host inputs and one i32 host output");
+        "Gemmini export requires two i8 host inputs, an optional i32 addend "
+        "and one i32 host output");
   }
   codegen::BufferSizes sizes{};
   std::array<std::size_t, 2> offsets;
@@ -36,6 +38,18 @@ codegen::BufferSizes gemmini_buffer_sizes(ScheduleParser::GoalContext* goal,
     throw std::invalid_argument("Gemmini host input placements overlap");
   }
   sizes[2] = bound.output.type.shape[0] * bound.output.type.shape[1] * 4;
+  if (goal->inputs.size() == 3) {
+    const auto& addend = bound.inputs.at(goal->inputs[2]->name->getText());
+    if (addend.storage != "dram_i32" ||
+        addend.type.element != core::Element::kI32) {
+      throw std::invalid_argument("Gemmini addend must be bound in $dram_i32");
+    }
+    sizes[3] = addend.type.shape[0] * addend.type.shape[1] * 4;
+    if (addend.offset < bound.output.offset + sizes[2] / 4 &&
+        bound.output.offset < addend.offset + sizes[3] / 4) {
+      throw std::invalid_argument("Gemmini addend and output placements overlap");
+    }
+  }
   return sizes;
 }
 
@@ -108,6 +122,20 @@ OptimizationResult analyze_file(
 }
 
 }  // namespace
+
+std::string emit_verified_gemmini(
+    ScheduleParser::GoalContext* goal, ScheduleParser::ScheduleContext* schedule,
+    const ValidatedProgram& isa, const Shapes& shapes) {
+  if (isa.program().name != "gemmini") {
+    throw std::invalid_argument("assembly export requires the Gemmini ISA");
+  }
+  std::vector<codegen::Command> commands;
+  const auto prepared = prepare_schedule(goal, schedule, isa, shapes, false,
+                                         &commands);
+  const auto sizes = gemmini_buffer_sizes(goal, prepared.goal);
+  codegen::validate_gemmini_matmul_buffers(commands, sizes);
+  return codegen::emit_gemmini_assembly(isa, commands, sizes);
+}
 
 CheckResult check_file(const std::filesystem::path& path, const Shapes& shapes,
                        const std::optional<std::filesystem::path>& hardware) {

@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
   auto* select = app.add_option("--select", goal,
                                 "Select a schedule by goal or MODULE#NAME");
   select->needs(index_option);
-  index_option->excludes(suggest)->excludes(optimize)->excludes(emit);
+  index_option->excludes(suggest)->excludes(optimize);
   CLI11_PARSE(app, argc, argv);
 
   // Bazel runs the binary from its runfiles tree.
@@ -87,10 +87,15 @@ int main(int argc, char** argv) {
                             ? parse_shapes(shape_text)
                             : std::map<std::string, std::size_t>{};
     if (index_option->count()) {
+      if (emit->count() && !select->count()) {
+        throw std::invalid_argument(
+            "--index with --emit-gemmini-asm requires --select");
+      }
       const auto result = tisa::schedule::build_index(
           index, modules, select->count() ? std::optional(goal) : std::nullopt,
           shapes,
-          hardware_option->count() ? std::optional(profile) : std::nullopt);
+          hardware_option->count() ? std::optional(profile) : std::nullopt,
+          emit->count());
       if (!select->count()) {
         std::cout << "Indexed " << result.schedule_count << " schedules\n";
         return 0;
@@ -105,8 +110,10 @@ int main(int argc, char** argv) {
         std::cerr << "No eligible verified schedule for " << goal << '\n';
         return 1;
       }
-      std::cout << "Selected " << *result.selected << " (" << result.cycles
-                << " cycles)\n";
+      auto& report = emit->count() ? std::cerr : std::cout;
+      report << "Selected " << *result.selected << " (" << result.cycles
+             << " cycles)\n";
+      if (emit->count()) std::cout << result.assembly;
       return 0;
     }
     if (modules.size() != 1) {
@@ -154,6 +161,10 @@ int main(int argc, char** argv) {
       if (checked.objective) {
         std::cout << "Objective (minimize " << *checked.objective
                   << "): " << cost.cycles << '\n';
+      }
+      if (cost.kernel_overhead != 0) {
+        std::cout << "  Kernel overhead: " << cost.kernel_overhead
+                  << " cycles\n";
       }
       for (const auto& [instruction, item] : cost.instructions) {
         std::cout << "  " << instruction << ": " << item.count

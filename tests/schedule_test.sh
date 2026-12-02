@@ -273,25 +273,71 @@ grep -Fx '  multiply: 1 call, 3 cycles' "$work/compute_cost"
 sed 's/2 MAC/0 MAC/' "$profile" > "$variant"
 check_failure 'throughput must be positive' "$work/dot2.tisa" --hardware "$variant"
 
-# A fixed shape expands the host loop into two launches with distinct A/C offsets.
+# Export the fixed kernel for the original shape with both reduction tiles.
+gemmini_src=$(dirname "$(dirname "$7")")
 mkdir "$work/gemmini"
-cp "$(dirname "$7")"/*.tisa "$work/gemmini"
-gemmini="$work/gemmini/matmul_schedule.tisa"
+cp -RL "$gemmini_src"/{isa,hardware,schedules} "$work/gemmini"
+gemmini_matmul="$work/gemmini/schedules/matmul"
+gemmini_add="$work/gemmini/schedules/matmul_add"
+gemmini="$gemmini_matmul/matmul_schedule.tisa"
 "$checker" "$gemmini" --shape M=4,K=4,N=2 --emit-gemmini-asm > "$work/kernel.S"
-test "$(grep -c '  # loop_ws$' "$work/kernel.S")" -eq 2
+test "$(grep -c '  # matmul_compute_' "$work/kernel.S")" -eq 4
 grep -Fx '  addi t0, a0, 8' "$work/kernel.S"
-grep -Fx '  addi t1, a2, 16' "$work/kernel.S"
+grep -Fx '  addi t0, a1, 4' "$work/kernel.S"
 check_failure 'assembly export requires the Gemmini ISA' "$example" --emit-gemmini-asm
 
 # The modeled DRAM bank includes B after A, but a DMA load through A must fit A.
 sed '/  >> config_mvout/a\  >> mvin(address(A, 6), 0, 2, 2, 0)' \
-  "$gemmini" > "$work/gemmini/overread.tisa"
-"$checker" "$work/gemmini/overread.tisa" --shape M=2,K=4,N=2 |
+  "$gemmini" > "$gemmini_matmul/overread.tisa"
+"$checker" "$gemmini_matmul/overread.tisa" --shape M=2,K=4,N=2 |
   grep -Fx 'Verified gemmini_matmul for M=2,K=4,N=2'
-if "$checker" "$work/gemmini/overread.tisa" --shape M=2,K=4,N=2 \
+if "$checker" "$gemmini_matmul/overread.tisa" --shape M=2,K=4,N=2 \
     --emit-gemmini-asm > "$work/rejected.S" 2> "$work/rejected"; then
   echo 'Unexpected assembly export for a DMA read past A' >&2
   exit 1
 fi
 test ! -s "$work/rejected.S"
 grep -F 'mvin: DMA transfer exceeds its caller buffer' "$work/rejected"
+
+# The index compares eligible schedules for the same goal and exports the
+# cheapest verified kernel without mixing the selection report into stdout.
+package=("$gemmini" "$gemmini_matmul/matmul_grouped.tisa"
+  "$gemmini_matmul/matmul_split_k.tisa" "$gemmini_matmul/matmul_slab.tisa")
+selection=(--index "$work/gemmini/index.json" --select matmul --shape M=4,K=2,N=2)
+"$checker" "${selection[@]}" "${package[@]}" --emit-gemmini-asm \
+  > "$work/selected.S" 2> "$work/selected.log"
+grep -Fx '.globl tisa_matmul' "$work/selected.S"
+test "$(grep -c ' = .* cycles$' "$work/selected.log")" -eq 3
+selected=$(sed -n 's/^Selected \(.*\)#.* (.* cycles)$/\1/p' "$work/selected.log")
+score=$(sed -n 's/^Selected .* (\([0-9]*\) cycles)$/\1/p' "$work/selected.log")
+minimum=$(sed -n 's/^.* = \([0-9]*\) cycles$/\1/p' "$work/selected.log" | sort -n | head -1)
+test "$score" -eq "$minimum"
+"$checker" "$selected" --shape M=4,K=2,N=2 --emit-gemmini-asm > "$work/checked.S"
+cmp "$work/selected.S" "$work/checked.S"
+"$checker" "$gemmini" --shape M=3,K=3,N=2 |
+  grep -Fx 'Verified gemmini_matmul for M=3,K=3,N=2'
+
+# RTL loop slots do not inherit setup from the preceding launch.
+awk '!/>> loop_ws_config_strides_ab/ || ++setup == 1' \
+  "$gemmini_matmul/matmul_split_k.tisa" > "$gemmini_matmul/incomplete.tisa"
+"$checker" "$gemmini_matmul/incomplete.tisa" --shape M=4,K=4,N=2 |
+  grep -Fx 'Verified gemmini_matmul_split_k for M=4,K=4,N=2'
+check_failure 'configure the matmul loop before launch' \
+  "$gemmini_matmul/incomplete.tisa" --shape M=4,K=4,N=2 --emit-gemmini-asm
+
+# The fused goal exports a separate four-buffer ABI. With a partial second
+# K tile, both primitive orders are eligible and the fused looper is skipped.
+add_index="$work/gemmini/add-index.json"
+"$checker" --index "$add_index" --select matmul_add --shape M=2,K=3,N=4 \
+  --emit-gemmini-asm "$gemmini_add"/matmul_add_{seeded,post,looper}.tisa \
+  > "$work/add.S" 2> "$work/add.log"
+grep -Fx '.globl tisa_matmul_add' "$work/add.S"
+grep -Fx '  andi t3, a3, 3' "$work/add.S"
+grep -Fx '  mv t0, a3' "$work/add.S"
+grep -F 'matmul_add_looper skipped:' "$work/add.log"
+grep -E '^Selected .+#gemmini_matmul_add_seeded ' "$work/add.log"
+test "$(grep -c ' = .* cycles$' "$work/add.log")" -eq 2
+"$checker" "$gemmini_add/matmul_add_looper.tisa" --shape M=2,K=2,N=4 \
+  --emit-gemmini-asm > "$work/looper.S"
+grep -Fx '  mv t0, a3' "$work/looper.S"
+grep -Fx '  mv t1, a2' "$work/looper.S"

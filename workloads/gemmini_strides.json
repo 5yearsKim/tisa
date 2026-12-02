@@ -1,7 +1,7 @@
 {
   "workload": {
     "name": "gemmini_strides",
-    "isa": "examples/gemmini/instructions.tisa",
+    "isa": "examples/gemmini/isa/instructions.tisa",
     "goal": {
       "registers": {
         "loop_a_stride": {

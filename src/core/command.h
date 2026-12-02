@@ -11,7 +11,7 @@
 
 namespace tisa::codegen {
 
-enum class Buffer { kA, kB, kC };
+enum class Buffer { kA, kB, kC, kD };
 struct BufferAddress {
   Buffer buffer;
   std::uint64_t byte_offset = 0;

@@ -20,6 +20,7 @@ struct CostEstimate {
   std::string hardware;
   std::map<std::string, InstructionCost> instructions;
   Integer cycles = 0;
+  Integer kernel_overhead = 0;
 };
 
 struct Memory {
@@ -28,12 +29,19 @@ struct Memory {
   bool merge_contiguous = false;
 };
 
+struct GemminiMatmulTiming {
+  Integer kernel, load_row, store_row, accumulator_update;
+  Integer loop_start, loop_tile, loop_accumulate;
+  Integer loop_bias = 0;
+};
+
 struct HardwareProfile {
   std::filesystem::path path;
   std::string name;
   std::map<std::string, Memory> memories;
   std::map<std::string, std::string> mapping;
   std::map<std::string, Integer> instruction_cycles;
+  std::optional<GemminiMatmulTiming> gemmini_matmul;
 };
 
 struct ViewCopy {

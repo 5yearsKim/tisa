@@ -1,7 +1,7 @@
 {
   "workload": {
     "name": "gemmini_attention_scores",
-    "isa": "examples/gemmini/instructions.tisa",
+    "isa": "examples/gemmini/isa/instructions.tisa",
     "goal": {
       "source": "examples/workloads/attention_scores_i8.mlir",
       "input_tiles": ["spad[0]", "spad[1]"],

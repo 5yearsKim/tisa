@@ -16,8 +16,8 @@ constexpr unsigned kT0 = 5;
 constexpr unsigned kT1 = 6;
 constexpr std::array<unsigned, 3> kAddresses{0x1000, 0x1010, 0x2000};
 constexpr std::size_t kBOffset = kAddresses[1] - kAddresses[0];
-constexpr std::array<const char*, 3> kRegisters{"a0", "a1", "a2"};
-constexpr std::array<const char*, 3> kEndRegisters{"t0", "t1", "t2"};
+constexpr std::array<const char*, 4> kRegisters{"a0", "a1", "a2", "a3"};
+constexpr std::array<const char*, 4> kEndRegisters{"t0", "t1", "t2", "t4"};
 
 std::size_t get_buffer_index(Buffer buffer) {
   return static_cast<std::size_t>(buffer);
@@ -59,7 +59,9 @@ void emit_register_load(std::ostream& out, const char* reg, std::uint64_t value,
 }
 
 void emit_buffer_checks(std::ostream& out, const BufferSizes& sizes) {
-  for (std::size_t i = 0; i < sizes.size(); ++i) {
+  const bool has_addend = sizes.back() != 0;
+  const std::size_t count = has_addend ? sizes.size() : sizes.size() - 1;
+  for (std::size_t i = 0; i < count; ++i) {
     const auto* start = kRegisters[i];
     const auto* end = kEndRegisters[i];
     if (sizes[i] == 0) {
@@ -71,8 +73,9 @@ void emit_buffer_checks(std::ostream& out, const BufferSizes& sizes) {
         << "  bltu " << end << ", " << start << ", .Lmatmul_return\n";
   }
   out << "  andi t3, a2, 3\n  bnez t3, .Lmatmul_return\n";
-  for (std::size_t i = 0; i < sizes.size(); ++i) {
-    for (std::size_t j = i + 1; j < sizes.size(); ++j) {
+  if (has_addend) out << "  andi t3, a3, 3\n  bnez t3, .Lmatmul_return\n";
+  for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t j = i + 1; j < count; ++j) {
       out << "  bgeu " << kRegisters[i] << ", " << kEndRegisters[j] << ", 1f\n"
           << "  bltu " << kRegisters[j] << ", " << kEndRegisters[i]
           << ", .Lmatmul_return\n1:\n";
@@ -111,8 +114,11 @@ std::string emit_gemmini_assembly(const ValidatedProgram& isa,
                                   const std::vector<Command>& commands,
                                   std::optional<BufferSizes> buffer_sizes) {
   std::ostringstream out;
-  out << ".text\n.p2align 2\n.globl tisa_matmul\n"
-      << ".type tisa_matmul, @function\ntisa_matmul:\n";
+  const auto* symbol = buffer_sizes && buffer_sizes->back() != 0
+                           ? "tisa_matmul_add"
+                           : "tisa_matmul";
+  out << ".text\n.p2align 2\n.globl " << symbol << "\n.type " << symbol
+      << ", @function\n" << symbol << ":\n";
   if (buffer_sizes) {
     emit_buffer_checks(out, *buffer_sizes);
   }
@@ -126,6 +132,10 @@ std::string emit_gemmini_assembly(const ValidatedProgram& isa,
       const auto buffer = buffer_address(command.operands[i]);
       if (!buffer) {
         continue;
+      }
+      if (buffer->buffer == Buffer::kD &&
+          (!buffer_sizes || buffer_sizes->back() == 0)) {
+        throw std::invalid_argument("Gemmini addend requires a fourth buffer");
       }
       auto probe = operands;
       constexpr auto kAllBits = std::numeric_limits<std::uint64_t>::max();
@@ -152,7 +162,7 @@ std::string emit_gemmini_assembly(const ValidatedProgram& isa,
   if (buffer_sizes) {
     out << ".Lmatmul_return:\n";
   }
-  out << "  ret\n.size tisa_matmul, .-tisa_matmul\n"
+  out << "  ret\n.size " << symbol << ", .-" << symbol << '\n'
       << ".section .note.GNU-stack,\"\",@progbits\n";
   return out.str();
 }

@@ -436,8 +436,9 @@ class Expansion {
       ScheduleParser::ArgumentContext* arg,
       const ScalarEvaluation& scalars) const {
     using codegen::Buffer;
-    if (isa_.program().name != "gemmini" || goal_->inputs.size() != 2) {
-      fail(arg->bufferName, "address() requires the Gemmini three-buffer ABI");
+    if (isa_.program().name != "gemmini" ||
+        (goal_->inputs.size() != 2 && goal_->inputs.size() != 3)) {
+      fail(arg->bufferName, "address() requires a Gemmini matmul ABI");
     }
     const auto name = arg->bufferName->getText();
     const auto& bindings = prepared_.goal;
@@ -452,15 +453,19 @@ class Expansion {
         fail(arg->bufferName, "unknown tensor '" + name + "'");
       }
       binding = &found->second;
-      buffer =
-          name == goal_->inputs[0]->name->getText() ? Buffer::kA : Buffer::kB;
+      if (name == goal_->inputs[0]->name->getText()) {
+        buffer = Buffer::kA;
+      } else {
+        buffer =
+            name == goal_->inputs[1]->name->getText() ? Buffer::kB : Buffer::kD;
+      }
     }
+    const bool wide = buffer == Buffer::kC || buffer == Buffer::kD;
     const auto base = codegen::gemmini_host_base(binding->storage);
-    if (!base || (buffer == Buffer::kC ? binding->storage != "dram_i32"
-                                       : binding->storage != "dram_i8")) {
+    if (!base || binding->storage != (wide ? "dram_i32" : "dram_i8")) {
       fail(arg->bufferName, "tensor is outside its Gemmini ABI host bank");
     }
-    const auto bytes = buffer == Buffer::kC ? 4 : 1;
+    const auto bytes = wide ? 4 : 1;
     const auto [rows, cols] = binding->type.shape;
     const Integer offset = arg->offset ? scalars.evaluate(arg->offset) : 0;
     if (offset < 0 || offset >= Integer(rows) * cols * bytes ||

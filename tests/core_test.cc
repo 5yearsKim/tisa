@@ -110,14 +110,16 @@ void test_gemmini(const tisa::ValidatedProgram& isa, const char* schedule) {
       {"config_ex", {1, 0, 0}},
       {"config_mvin", {4, 0}},
       {"config_mvin", {2, 1}},
-      {"config_mvin", {0, 2}},
       {"config_mvout", {8}},
-      {"loop_ws_config_bounds", {1, 1, 2, 0, 0, 0}},
-      {"loop_ws_config_addrs_ab", {codegen::Buffer::kA, codegen::Buffer::kB}},
-      {"loop_ws_config_addrs_dc", {0, codegen::Buffer::kC}},
-      {"loop_ws_config_strides_ab", {4, 2}},
-      {"loop_ws_config_strides_dc", {0, 2}},
-      {"loop_ws", {0, 0, 0}},
+      {"mvin2", {codegen::Buffer::kB, 8, 2, 2, 0}},
+      {"mvin", {codegen::Buffer::kA, 0, 2, 2, 0}},
+      {"matmul_preload", {8, 2, 2, 0x80000000, 2, 2}},
+      {"matmul_compute_preloaded", {0, 2, 2, 0xffffffff, 2, 2}},
+      {"mvin2", {codegen::BufferAddress{codegen::Buffer::kB, 4}, 10, 2, 2, 0}},
+      {"mvin", {codegen::BufferAddress{codegen::Buffer::kA, 2}, 2, 2, 2, 0}},
+      {"matmul_preload", {10, 2, 2, 0xc0000000, 2, 2}},
+      {"matmul_compute_preloaded", {2, 2, 2, 0xffffffff, 2, 2}},
+      {"mvout", {codegen::Buffer::kC, 0, 2, 2, 1, 1}},
   };
   check(codegen::simulate_gemmini(isa, commands, workload, inputs) == expected,
         "explicit commands did not combine both reduction tiles");
@@ -125,8 +127,8 @@ void test_gemmini(const tisa::ValidatedProgram& isa, const char* schedule) {
       isa, commands, codegen::gemmini_buffer_sizes(workload));
   check(
       assembly.find("mv t0, a0") != std::string::npos &&
-          assembly.find("mv t1, a1") != std::string::npos &&
-          assembly.find("mv t1, a2") != std::string::npos &&
+          assembly.find("mv t0, a1") != std::string::npos &&
+          assembly.find("mv t0, a2") != std::string::npos &&
           assembly.find("fence\n.Lmatmul_return:\n  ret") != std::string::npos,
       "generated kernel must bind caller addresses and fence before returning");
   check(tisa::schedule::emit_gemmini_file(

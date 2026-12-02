@@ -1,7 +1,7 @@
 {
   "workload": {
     "name": "gemmini_matmul_add",
-    "isa": "examples/gemmini/instructions.tisa",
+    "isa": "examples/gemmini/isa/instructions.tisa",
     "goal": {
       "source": "examples/workloads/gemmini_matmul_add_i8.mlir",
       "input_tiles": [

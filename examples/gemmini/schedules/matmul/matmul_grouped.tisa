@@ -1,0 +1,28 @@
+import goal matmul from "matmul_goal.tisa"
+
+schedule gemmini_matmul_grouped implements matmul
+  requires M >= 3 && K <= 2
+{
+  input A, B in $dram_i8
+  output C in $dram_i32
+  may_overwrite $weight_stationary, $transpose_a, $transpose_b,
+    $load_stride, $load_narrow, $store_stride, $store_relu,
+    $loop_i, $loop_j, $loop_k, $loop_pad_i, $loop_pad_j, $loop_pad_k,
+    $loop_a, $loop_b, $loop_d, $loop_c,
+    $loop_a_stride, $loop_b_stride, $loop_d_stride, $loop_c_stride,
+    $spad, $acc, $weights, $weights_ready, $os_ready,
+    $preload_row, $preload_rows, $preload_cols,
+    $output_c, $output_rows, $output_cols, $accumulate
+
+  >> config_ex(1, 0, 0)
+  >> config_mvin(K, 0)
+  >> config_mvin(N, 1)
+  >> config_mvin(0, 2)
+  >> config_mvout(4*N)
+  >> loop_ws_config_bounds(2, 1, 1, 4 - M, 0, 2 - K)
+  >> loop_ws_config_addrs_ab(address(A), address(B))
+  >> loop_ws_config_addrs_dc(0, address(C))
+  >> loop_ws_config_strides_ab(K, N)
+  >> loop_ws_config_strides_dc(0, N)
+  >> loop_ws(0, 0, 0)
+}

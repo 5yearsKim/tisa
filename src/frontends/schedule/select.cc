@@ -101,7 +101,8 @@ BuildResult build_index(
     const std::filesystem::path& path,
     const std::vector<std::filesystem::path>& modules,
     const std::optional<std::string>& goal, const Shapes& shapes,
-    const std::optional<std::filesystem::path>& override_path) {
+    const std::optional<std::filesystem::path>& override_path,
+    bool emit_gemmini) {
   ScheduleIndex index(path);
   const auto paths = modules.empty() ? index.modules() : modules;
   if (paths.empty()) {
@@ -168,14 +169,20 @@ BuildResult build_index(
                                 found->second.snapshot}),
           cost_key, schedule, tree, found->second, shapes, *hardware, result);
       policy.check(cost.cycles, cost.hardware);
-      result.candidates.push_back(id + " = " + cost.cycles.str() + " cycles");
       // The ordered schedule IDs break ties and pick the first feasible
       // implementation when the goal has no objective.
       if (!result.selected ||
           (policy.objective && cost.cycles < result.cycles)) {
+        if (emit_gemmini) {
+          auto& isa = found->second;
+          if (!isa.validated) isa.validated = validate(isa.parsed);
+          result.assembly =
+              emit_verified_gemmini(tree, schedule.tree, *isa.validated, shapes);
+        }
         result.selected = id;
         result.cycles = cost.cycles;
       }
+      result.candidates.push_back(id + " = " + cost.cycles.str() + " cycles");
     } catch (const std::invalid_argument& error) {
       result.candidates.push_back(id + " skipped: " + error.what());
     }

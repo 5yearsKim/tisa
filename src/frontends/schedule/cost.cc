@@ -1,6 +1,7 @@
 #include "src/frontends/schedule/cost.h"
 
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 
 namespace tisa::schedule {
@@ -26,6 +27,72 @@ bool is_variable(const core::Value& value, std::size_t id) {
   const auto* var = std::get_if<core::Variable>(&value->node);
   return var && var->id == id;
 }
+
+// The DIM=2 looper can load all adjacent tile columns in a single block.
+// Count DMA row requests and executed tiles from the target command stream.
+class GemminiMatmulCost {
+ public:
+  explicit GemminiMatmulCost(const GemminiMatmulTiming& timing)
+      : timing_(timing) {}
+
+  Integer estimate_extra(const core::InstructionStep& step) {
+    const auto& name = step.instruction.name;
+    const auto& args = step.operands;
+    if (name.compare(0, 8, "loop_ws_") != 0 && name != "loop_ws") {
+      loop_started_ = false;
+    }
+    if (name == "mvin" || name == "mvin2" || name == "mvin3" ||
+        name == "mvin3_accumulate") {
+      return timing_.load_row * args.at(2);
+    }
+    if (name == "mvout") return timing_.store_row * args.at(2);
+    if (name == "matmul_preload") {
+      const auto& destination = args.at(3);
+      if (destination >= 0xc0000000 && destination != 0xffffffff) {
+        return timing_.accumulator_update;
+      }
+    }
+    if (name == "loop_ws_config_bounds") {
+      bounds_ = {args.at(0), args.at(1), args.at(2)};
+      m_ = 2 * args.at(0) - args.at(3);
+      k_ = 2 * args.at(2) - args.at(5);
+      n_ = 2 * args.at(1) - args.at(4);
+    } else if (name == "loop_ws_config_addrs_ab") {
+      ab_ = {args.at(0) != 0, args.at(1) != 0};
+    } else if (name == "loop_ws_config_addrs_dc") {
+      dc_ = {args.at(0) != 0, args.at(1) != 0};
+    } else if (name == "loop_ws") {
+      if (!bounds_ || !ab_ || !dc_) {
+        throw std::invalid_argument(
+            "configure loop bounds and addresses before loop_ws");
+      }
+      Integer loads = 0;
+      if ((*ab_)[0]) loads += args.at(1) == 0 ? m_ : k_;
+      if ((*ab_)[1]) loads += args.at(2) == 0 ? k_ : n_;
+      if ((*dc_)[0]) loads += m_;
+      Integer stores = 0;
+      if ((*dc_)[1]) stores = m_ * (*bounds_)[1];
+      Integer cycles = timing_.load_row * loads + timing_.store_row * stores +
+                       timing_.loop_tile * (*bounds_)[0] * (*bounds_)[1] *
+                           (*bounds_)[2];
+      // The looper's second slot overlaps issue for consecutive launches.
+      // A split reduction also has to wait for the earlier partial sum.
+      if (!loop_started_) cycles += timing_.loop_start;
+      if (args.at(0) != 0) cycles += timing_.loop_accumulate;
+      if ((*dc_)[0]) cycles += timing_.loop_bias;
+      loop_started_ = true;
+      return cycles;
+    }
+    return 0;
+  }
+
+ private:
+  const GemminiMatmulTiming& timing_;
+  std::optional<std::array<Integer, 3>> bounds_;
+  std::optional<std::array<bool, 2>> ab_, dc_;
+  Integer m_, k_, n_;
+  bool loop_started_ = false;
+};
 
 Integer estimate_instruction(const HardwareProfile& profile,
                              const core::InstructionStep& step) {
@@ -91,9 +158,16 @@ CostEstimate estimate_cost(const HardwareProfile& profile,
   try {
     CostEstimate result;
     result.hardware = profile.name;
+    std::optional<GemminiMatmulCost> gemmini;
+    if (profile.gemmini_matmul && !steps.empty()) {
+      gemmini.emplace(*profile.gemmini_matmul);
+      result.kernel_overhead = profile.gemmini_matmul->kernel;
+      result.cycles = result.kernel_overhead;
+    }
     for (const auto& step : steps) {
       auto& item = result.instructions[step.instruction.name];
-      const auto cycles = estimate_instruction(profile, step);
+      Integer cycles = estimate_instruction(profile, step);
+      if (gemmini) cycles += gemmini->estimate_extra(step);
       ++item.count;
       item.cycles += cycles;
       result.cycles += cycles;

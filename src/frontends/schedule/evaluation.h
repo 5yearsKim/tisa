@@ -59,6 +59,11 @@ void require_verified(const verification::VerificationResult& result,
                       const PreparedSchedule& prepared,
                       const antlr4::Token* schedule);
 
+// The caller must have proved this schedule at the same shape.
+std::string emit_verified_gemmini(
+    ScheduleParser::GoalContext* goal, ScheduleParser::ScheduleContext* schedule,
+    const ValidatedProgram& isa, const Shapes& shapes);
+
 }  // namespace tisa::schedule
 
 #endif  // TISA_FRONTENDS_SCHEDULE_EVALUATION_H_

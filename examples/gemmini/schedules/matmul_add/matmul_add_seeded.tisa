@@ -1,0 +1,37 @@
+import goal matmul_add from "matmul_add_goal.tisa"
+
+schedule gemmini_matmul_add_seeded implements matmul_add {
+  input A, B in $dram_i8
+  input D in $dram_i32
+  output C in $dram_i32
+  may_overwrite $weight_stationary, $transpose_a, $transpose_b,
+    $load_stride, $load_narrow, $store_stride, $store_relu,
+    $spad, $acc, $weights, $weights_ready, $os_ready,
+    $preload_row, $preload_rows, $preload_cols,
+    $output_c, $output_rows, $output_cols, $accumulate
+
+  >> config_ex(1, 0, 0)
+  >> config_mvin(K, 0)
+  >> config_mvin(N, 1)
+  >> config_mvin(4*N, 2)
+  >> config_mvout(4*N)
+  // Put the two output tiles in separate accumulator banks.
+  for j in 0..N step 2 {
+    >> mvin3(address(D, 4*j), 2*j, M, 2, 1)
+  }
+  let acc_add = 3221225472
+  let garbage = 4294967295
+  for k in 0..K step 2 {
+    let depth = min(2, K - k)
+    >> mvin(address(A, k), k, M, depth, 0)
+    for j in 0..N step 2 {
+      let b_row = 8 + k + 2*j
+      >> mvin2(address(B, k*N + j), b_row, depth, 2, 0)
+      >> matmul_preload(b_row, 2, depth, acc_add + 2*j, 2, M)
+      >> matmul_compute_preloaded(k, depth, M, garbage, 2, 2)
+    }
+  }
+  for j in 0..N step 2 {
+    >> mvout(address(C, 4*j), 2*j, M, 2, 1, 1)
+  }
+}

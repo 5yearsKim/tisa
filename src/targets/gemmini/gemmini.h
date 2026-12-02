@@ -1,6 +1,7 @@
 #ifndef TISA_CODEGEN_GEMMINI_H_
 #define TISA_CODEGEN_GEMMINI_H_
 
+#include <array>
 #include <optional>
 #include <string_view>
 
@@ -10,7 +11,8 @@
 
 namespace tisa::codegen {
 
-using BufferSizes = std::array<std::size_t, 3>;
+// The optional fourth entry is the byte size of the i32 addend.
+using BufferSizes = std::array<std::size_t, 4>;
 
 BufferSizes gemmini_buffer_sizes(const core::Workload& workload);
 
@@ -21,8 +23,8 @@ std::optional<std::uint64_t> gemmini_host_base(std::string_view bank);
 void validate_gemmini_matmul_buffers(const std::vector<Command>& commands,
                                      const BufferSizes& sizes);
 
-// The emitted function has RV64 C ABI:
-// void tisa_matmul(const int8_t* a, const int8_t* b, int32_t* c).
+// The emitted RV64 C ABI is tisa_matmul(a, b, c) or
+// tisa_matmul_add(a, b, c, d) when an i32 addend is present.
 // With buffer sizes, invalid pointer ranges return before issuing commands.
 std::string emit_gemmini_assembly(
     const ValidatedProgram& isa, const std::vector<Command>& commands,

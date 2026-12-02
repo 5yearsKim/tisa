@@ -48,6 +48,7 @@ struct BuildResult {
   std::size_t proof_hits = 0, proofs_run = 0;
   std::size_t cost_hits = 0, costs_computed = 0;
   std::optional<std::string> selected;
+  std::string assembly;
   Integer cycles = 0;
   std::vector<std::string> candidates;
 };
@@ -58,7 +59,8 @@ BuildResult build_index(const std::filesystem::path& index,
                         const std::vector<std::filesystem::path>& modules,
                         const std::optional<std::string>& goal,
                         const std::map<std::string, std::size_t>& shapes,
-                        const std::optional<std::filesystem::path>& hardware);
+                        const std::optional<std::filesystem::path>& hardware,
+                        bool emit_gemmini = false);
 
 // Returns the schedule name on verification success. Throws on errors,
 // counterexamples, and inconclusive checks.

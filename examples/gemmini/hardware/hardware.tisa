@@ -1,8 +1,41 @@
-import isa gemmini from "instructions.tisa"
+import isa gemmini from "../isa/instructions.tisa"
 
 // Chipyard HwisaGemminiDim2Config, with 2 x 2 i8 tiles and i32 accumulation.
 // The DMA interface has 16-byte beats and 64-byte maximum transactions.
 hardware hwisa_gemmini_dim2 implements gemmini {
+  // Effective costs fitted to warm Rocket rdcycle measurements on this RTL.
+  // Extra stores and tile work overlap on the measured 2-column kernels.
+  timing gemmini_dim2_matmul {
+    kernel = 140 cycles
+    load_row = 1 cycle
+    store_row = 0 cycles
+    accumulator_update = 13 cycles
+    loop_start = 25 cycles
+    loop_tile = 0 cycles
+    loop_accumulate = 8 cycles
+    loop_bias = 14 cycles
+  }
+  cost config_ex = 4 cycles
+  cost config_mvin = 3 cycles
+  cost config_mvin_narrow = 3 cycles
+  cost config_mvout = 3 cycles
+  cost flush = 3 cycles
+  cost loop_ws_config_bounds = 1 cycle
+  cost loop_ws_config_addrs_ab = 1 cycle
+  cost loop_ws_config_addrs_dc = 1 cycle
+  cost loop_ws_config_strides_ab = 1 cycle
+  cost loop_ws_config_strides_dc = 1 cycle
+  cost loop_ws = 0 cycles
+  cost mvin = 1 cycle
+  cost mvin2 = 1 cycle
+  cost mvin3 = 1 cycle
+  // A late accumulating DMA waits for the product and delays its store.
+  cost mvin3_accumulate = 22 cycles
+  cost mvout = 1 cycle
+  cost matmul_preload = 2 cycles
+  cost matmul_compute_preloaded = 2 cycles
+  cost matmul_compute_accumulated = 2 cycles
+
   // Chipyard device tree exposes 256 MiB of main memory.
   memory dram        { capacity = 262144 KiB }
   // Four banks of four rows, each holding two i8 elements.

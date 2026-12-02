@@ -9,13 +9,17 @@ namespace {
 void check_transfer(const Argument& operand, const BufferSizes& sizes,
                     const Integer& rows, const Integer& row_bytes,
                     const std::optional<Integer>& stride, bool wide,
-                    bool allow_null = false) {
+                    bool allow_null = false, bool write = false) {
   const auto address = buffer_address(operand);
   if (!address && allow_null && std::get<Integer>(operand) == 0) return;
-  if (!address || (address->buffer == Buffer::kC) != wide) {
+  if (!address ||
+      (address->buffer == Buffer::kC || address->buffer == Buffer::kD) != wide) {
     throw std::invalid_argument(
         "DMA operand requires address() in a buffer of the matching element "
         "width");
+  }
+  if (write && address->buffer != Buffer::kC) {
+    throw std::invalid_argument("DMA stores must target the output buffer");
   }
   if (rows > 1 && !stride) {
     throw std::invalid_argument("set the DMA stride before the transfer");
@@ -39,10 +43,14 @@ struct MatmulLoop {
     if (m <= 0 || k <= 0 || n <= 0 || !ab || !dc || !ab_stride || !dc_stride) {
       throw std::invalid_argument("configure the matmul loop before launch");
     }
+    if (k > 2) {
+      throw std::invalid_argument(
+          "DIM=2 needs separate loop launches for each reduction tile");
+    }
     const auto check_matrix = [&](const Argument& address, const Integer& rows,
                                   const Integer& cols, const Integer& stride,
                                   const std::optional<Integer>& configured,
-                                  bool wide) {
+                                  bool wide, bool allow_null, bool write = false) {
       const Integer byte_stride = stride * (wide ? 4 : 1);
       // The loop places tile starts with its element stride. DMA advances
       // within each tile with the separately configured byte stride.
@@ -51,14 +59,14 @@ struct MatmulLoop {
             "matmul loop and DMA byte strides disagree");
       }
       check_transfer(address, sizes, rows, cols * (wide ? 4 : 1), byte_stride,
-                     wide, true);
+                     wide, allow_null, write);
     };
     check_matrix((*ab)[0], transpose_a ? k : m, transpose_a ? m : k,
-                 (*ab_stride)[0], load[0], false);
+                 (*ab_stride)[0], load[0], false, false);
     check_matrix((*ab)[1], transpose_b ? n : k, transpose_b ? k : n,
-                 (*ab_stride)[1], load[1], false);
-    check_matrix((*dc)[0], m, n, (*dc_stride)[0], load[2], true);
-    check_matrix((*dc)[1], m, n, (*dc_stride)[1], store, true);
+                 (*ab_stride)[1], load[1], false, false);
+    check_matrix((*dc)[0], m, n, (*dc_stride)[0], load[2], true, true);
+    check_matrix((*dc)[1], m, n, (*dc_stride)[1], store, true, true, true);
   }
 };
 
@@ -69,11 +77,14 @@ void validate_gemmini_matmul_buffers(const std::vector<Command>& commands,
   std::array<std::optional<Integer>, 3> load_strides;
   std::optional<Integer> store_stride;
   MatmulLoop loop;
+  bool retained_loop_output = false;
   for (const auto& [name, args] : commands) {
     const auto integer = [&](std::size_t i) -> const Integer& {
       return std::get<Integer>(args.at(i));
     };
-    const bool load = name == "mvin" || name == "mvin2" || name == "mvin3";
+    const bool accumulating_load = name == "mvin3_accumulate";
+    const bool load =
+        name == "mvin" || name == "mvin2" || name == "mvin3" || accumulating_load;
     const bool store = name == "mvout";
     const bool loop_address =
         name == "loop_ws_config_addrs_ab" || name == "loop_ws_config_addrs_dc";
@@ -91,7 +102,7 @@ void validate_gemmini_matmul_buffers(const std::vector<Command>& commands,
         store_stride = integer(0);
       } else if (load) {
         const auto channel = name == "mvin" ? 0 : name == "mvin2" ? 1 : 2;
-        const bool wide = integer(4) == 1;
+        const bool wide = accumulating_load || integer(4) == 1;
         check_transfer(args[0], sizes, integer(2), integer(3) * (wide ? 4 : 1),
                        load_strides[channel], wide);
       } else if (store) {
@@ -100,7 +111,7 @@ void validate_gemmini_matmul_buffers(const std::vector<Command>& commands,
               "matmul output requires full-width accumulator stores");
         }
         check_transfer(args[0], sizes, integer(2), integer(3) * 4, store_stride,
-                       true);
+                       true, false, true);
       } else if (name == "loop_ws_config_bounds") {
         loop.m = 2 * integer(0) - integer(3);
         loop.n = 2 * integer(1) - integer(4);
@@ -116,6 +127,13 @@ void validate_gemmini_matmul_buffers(const std::vector<Command>& commands,
       } else if (name == "loop_ws") {
         loop.check(sizes, load_strides, store_stride, integer(1) != 0,
                    integer(2) != 0);
+        if (retained_loop_output && integer(0) != 0 && loop.m == 2) {
+          throw std::invalid_argument(
+              "use primitive commands for a two-row DIM=2 split reduction");
+        }
+        retained_loop_output = !buffer_address((*loop.dc)[1]);
+        // The two RTL slots have separate configuration and scratchpad halves.
+        loop = {};
       } else if (name != "config_ex" && name != "flush" &&
                  name != "matmul_preload" &&
                  name != "matmul_compute_preloaded" &&

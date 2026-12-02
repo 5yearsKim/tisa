@@ -159,6 +159,37 @@ std::filesystem::path profile_isa(HardwareParser::FileContext* file,
   return path.parent_path() / import.substr(1, import.size() - 2);
 }
 
+GemminiMatmulTiming read_gemmini_timing(HardwareParser::TimingContext* timing) {
+  GemminiMatmulTiming result;
+  std::map<std::string, Integer*> fields{
+      {"kernel", &result.kernel},
+      {"load_row", &result.load_row},
+      {"store_row", &result.store_row},
+      {"accumulator_update", &result.accumulator_update},
+      {"loop_start", &result.loop_start},
+      {"loop_tile", &result.loop_tile},
+      {"loop_accumulate", &result.loop_accumulate},
+      {"loop_bias", &result.loop_bias}};
+  for (auto* property : timing->property()) {
+    const auto name = property->name->getText();
+    const auto field = fields.find(name);
+    if (field == fields.end() || !property->unit || property->denominator ||
+        !is_cycle_unit(property->unit->getText())) {
+      throw std::invalid_argument("invalid Gemmini timing property " +
+                                  property->getText());
+    }
+    *field->second = parse_integer(property->amount);
+    fields.erase(field);
+  }
+  // Earlier profiles omit the extra startup cost of the looper's bias DMA.
+  fields.erase("loop_bias");
+  if (!fields.empty()) {
+    throw std::invalid_argument("missing Gemmini timing property " +
+                                fields.begin()->first);
+  }
+  return result;
+}
+
 HardwareProfile read_profile(HardwareParser::FileContext* file,
                              const std::filesystem::path& path,
                              const HardwareBinding& binding,
@@ -169,7 +200,15 @@ HardwareProfile read_profile(HardwareParser::FileContext* file,
     throw std::invalid_argument(
         "hardware profile must model the schedule's imported ISA");
   }
-  HardwareProfile profile{path, binding.name, {}, {}, {}};
+  HardwareProfile profile{path, binding.name, {}, {}, {}, std::nullopt};
+  for (auto* timing : file->timing()) {
+    if (timing->model->getText() != "gemmini_dim2_matmul" ||
+        isa.name != "gemmini" || profile.gemmini_matmul) {
+      throw std::invalid_argument("unsupported or duplicate timing model " +
+                                  timing->model->getText());
+    }
+    profile.gemmini_matmul = read_gemmini_timing(timing);
+  }
   for (auto* memory : file->memory()) {
     const auto name = memory->name->getText();
     if (!profile.memories.emplace(name, read_memory(memory)).second) {

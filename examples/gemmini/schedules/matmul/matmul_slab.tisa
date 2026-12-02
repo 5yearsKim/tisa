@@ -1,11 +1,7 @@
-import isa gemmini from "instructions.tisa"
+import goal matmul from "matmul_goal.tisa"
 
-goal matmul<M, K, N>(A: i8[M,K], B: i8[K,N]) -> C: i32[M,N] {
-  C[i,j] = wrap_i32(sum k in 0..K { i32(A[i,k]) * i32(B[k,j]) })
-}
-
-schedule gemmini_matmul implements matmul
-  requires 1 <= M && M <= 4 && K == 4 && N == 2
+schedule gemmini_matmul_slab implements matmul
+  requires K <= 2
 {
   input A, B in $dram_i8
   output C in $dram_i32
@@ -25,7 +21,7 @@ schedule gemmini_matmul implements matmul
   >> config_mvout(4*N)
   for m in 0..M step 2 {
     let rows = min(2, M - m)
-    >> loop_ws_config_bounds(1, 1, 2, 2 - rows, 0, 0)
+    >> loop_ws_config_bounds(1, 1, 1, 2 - rows, 0, 2 - K)
     >> loop_ws_config_addrs_ab(address(A, m*K), address(B))
     >> loop_ws_config_addrs_dc(0, address(C, 4*m*N))
     >> loop_ws_config_strides_ab(K, N)
