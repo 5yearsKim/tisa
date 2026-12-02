@@ -1,5 +1,23 @@
 import state from "state.tisa"
 
+instruction load(dst: u32, offset: u32, stride: u32, rows: u16, cols: u16) {
+  requires dst < 2 && 0 < rows && rows <= 2 && 0 < cols && cols <= 2
+        && cols <= stride && offset + select_eq(rows, 1, 0, stride) + cols <= 64
+  reads $host_i8[0 : 64]
+  writes $spad[dst]
+  ensures $spad'[dst] =
+    pad_tile($host_i8[grid(offset, rows, cols, stride)], scalar(2), scalar(2))
+}
+
+instruction store(src: u32, offset: u32, stride: u32, rows: u16, cols: u16) {
+  requires src < 2 && 0 < rows && rows <= 2 && 0 < cols && cols <= 2
+        && cols <= stride && offset + select_eq(rows, 1, 0, stride) + cols <= 64
+  reads $acc[src]
+  writes within $host_i32[0 : 64]
+  ensures $host_i32'[grid(4 * offset, rows, cols, 4 * stride)] =
+    crop_tile($acc[src], scalar(rows), scalar(cols))
+}
+
 instruction zero(c: u32) {
   requires c < 2
   reads none

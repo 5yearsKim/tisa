@@ -88,7 +88,6 @@ Value load(std::string storage, Value offset);
 Value compute(Op op, std::vector<Value> args);
 Value reduce_sum(Range range, Value term);
 Value load_view(View view, Value row, Value col, bool zero_pad = false);
-bool are_equal(const Value& lhs, const Value& rhs);
 
 // Dense row-major tensors. The body binds variables 0 and 1 to the output
 // coordinates, while reduction expressions introduce their own variables.

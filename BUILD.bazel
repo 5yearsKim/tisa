@@ -1,5 +1,6 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 sh_binary(
     name = "format",
@@ -17,6 +18,30 @@ cc_binary(
     name = "tisa",
     srcs = ["src/cli/arguments.h", "src/cli/simulate_main.cc"],
     deps = ["//src/isa:semantics", "//src/parser", "@cli11"],
+)
+
+cc_binary(
+    name = "tisa-check",
+    srcs = ["src/cli/arguments.h", "src/cli/check_main.cc"],
+    deps = ["//src/frontends/schedule", "@cli11"],
+)
+
+sh_test(
+    name = "schedule_test",
+    size = "small",
+    srcs = ["tests/schedule_test.sh"],
+    args = [
+        "$(location :tisa-check)",
+        "$(location examples/sample/dot2.tisa)",
+        "$(location examples/sample/matmul.tisa)",
+    ],
+    data = [
+        ":tisa-check",
+        "examples/sample/dot2.tisa",
+        "examples/sample/instructions.tisa",
+        "examples/sample/matmul.tisa",
+        "examples/sample/state.tisa",
+    ],
 )
 
 cc_test(
@@ -54,12 +79,6 @@ cc_test(
     deps = ["//src/isa:semantics", "//src/parser"],
 )
 
-cc_binary(
-    name = "tisa-compile",
-    srcs = ["src/cli/arguments.h", "src/cli/compile_main.cc"],
-    deps = ["//src/core", "//src/isa:semantics", "//src/parser", "//src/targets/gemmini", "@cli11"],
-)
-
 cc_test(
     name = "core_test",
     size = "small",
@@ -82,20 +101,6 @@ cc_test(
         "//src/frontends/tisa",
         "//src/isa:semantics",
         "//src/parser",
-        "//src/synthesis",
         "//src/targets/gemmini",
-        "//src/workloads:matmul_goal",
-    ],
-)
-
-cc_binary(
-    name = "tisa-synthesize",
-    srcs = ["src/cli/arguments.h", "src/cli/synthesize_main.cc"],
-    deps = [
-        "//src/frontends/tisa",
-        "//src/isa:semantics",
-        "//src/parser",
-        "//src/synthesis",
-        "@cli11",
     ],
 )

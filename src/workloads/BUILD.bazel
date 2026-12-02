@@ -1,9 +1,0 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
-
-cc_library(
-    name = "matmul_goal",
-    srcs = ["matmul_goal.cc"],
-    hdrs = ["matmul_goal.h"],
-    visibility = ["//visibility:public"],
-    deps = ["//src/core", "//src/synthesis"],
-)

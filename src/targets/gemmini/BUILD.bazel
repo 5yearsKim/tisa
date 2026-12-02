@@ -5,5 +5,5 @@ cc_library(
     srcs = ["gemmini.cc"],
     hdrs = ["gemmini.h"],
     visibility = ["//visibility:public"],
-    deps = ["//src/core", "//src/frontends/tisa", "//src/isa:semantics", "//src/synthesis"],
+    deps = ["//src/core", "//src/frontends/tisa", "//src/isa:semantics"],
 )

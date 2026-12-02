@@ -312,69 +312,6 @@ Value load_view(View view, Value row, Value col, bool zero_pad) {
       ViewRead{std::move(view), std::move(row), std::move(col), zero_pad}});
 }
 
-bool are_equal(const Value& lhs, const Value& rhs) {
-  if (lhs == rhs) {
-    return true;
-  }
-  if (!lhs || !rhs || lhs->node.index() != rhs->node.index()) {
-    return false;
-  }
-  if (const auto* integer = std::get_if<Integer>(&lhs->node)) {
-    return *integer == std::get<Integer>(rhs->node);
-  }
-  if (const auto* var = std::get_if<Variable>(&lhs->node)) {
-    return var->id == std::get<Variable>(rhs->node).id;
-  }
-  if (const auto* read = std::get_if<Read>(&lhs->node)) {
-    const auto& other = std::get<Read>(rhs->node);
-    return read->storage == other.storage &&
-           are_equal(read->offset, other.offset);
-  }
-  if (const auto* sum = std::get_if<Sum>(&lhs->node)) {
-    const auto& other = std::get<Sum>(rhs->node);
-    return sum->range.iterator == other.range.iterator &&
-           sum->range.limit == other.range.limit &&
-           are_equal(sum->range.begin, other.range.begin) &&
-           are_equal(sum->range.end, other.range.end) &&
-           are_equal(sum->term, other.term);
-  }
-  if (const auto* read = std::get_if<ViewRead>(&lhs->node)) {
-    const auto& other = std::get<ViewRead>(rhs->node);
-    if (read->zero_pad != other.zero_pad ||
-        read->view.storage != other.view.storage ||
-        !are_equal(read->row, other.row) || !are_equal(read->col, other.col) ||
-        read->view.layout.index() != other.view.layout.index()) {
-      return false;
-    }
-    if (const auto* rect = std::get_if<Rectangle>(&read->view.layout)) {
-      const auto& right = std::get<Rectangle>(other.view.layout);
-      return rect->height == right.height && rect->width == right.width &&
-             are_equal(rect->row_begin, right.row_begin) &&
-             are_equal(rect->row_end, right.row_end) &&
-             are_equal(rect->col_begin, right.col_begin) &&
-             are_equal(rect->col_end, right.col_end);
-    }
-    const auto& grid = std::get<Grid>(read->view.layout);
-    const auto& right = std::get<Grid>(other.view.layout);
-    return grid.element_bytes == right.element_bytes &&
-           are_equal(grid.rows, right.rows) &&
-           are_equal(grid.cols, right.cols) &&
-           are_equal(grid.byte_offset, right.byte_offset) &&
-           are_equal(grid.byte_stride, right.byte_stride);
-  }
-  const auto& apply = std::get<Apply>(lhs->node);
-  const auto& other = std::get<Apply>(rhs->node);
-  if (apply.op != other.op || apply.args.size() != other.args.size()) {
-    return false;
-  }
-  for (std::size_t i = 0; i < apply.args.size(); ++i) {
-    if (!are_equal(apply.args[i], other.args[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
 std::vector<std::int32_t> evaluate(const Workload& workload,
                                    const Storage& inputs) {
   for (std::size_t i = 0; i < workload.inputs.size(); ++i) {
