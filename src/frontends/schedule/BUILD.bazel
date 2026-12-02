@@ -15,23 +15,162 @@ genrule(
     tools = ["@antlr4_tool//file"],
 )
 
-cc_library(
-    name = "schedule",
-    srcs = [
-        "ScheduleLexer.cpp",
-        "ScheduleLexer.h",
-        "ScheduleParser.cpp",
-        "ScheduleParser.h",
-        "check.cc",
+genrule(
+    name = "generate_hardware_parser",
+    srcs = ["Hardware.g4"],
+    outs = [
+        "HardwareLexer.cpp",
+        "HardwareLexer.h",
+        "HardwareParser.cpp",
+        "HardwareParser.h",
     ],
-    hdrs = ["check.h"],
-    visibility = ["//visibility:public"],
+    cmd = "$(JAVA) -jar $(location @antlr4_tool//file) -Dlanguage=Cpp -no-listener " +
+          "-Xexact-output-dir -o $(RULEDIR) $(location Hardware.g4)",
+    toolchains = ["@bazel_tools//tools/jdk:current_java_runtime"],
+    tools = ["@antlr4_tool//file"],
+)
+
+cc_library(
+    name = "parse_support",
+    hdrs = ["parse_support.h"],
+    deps = ["//:integer", "@antlr4-cpp-runtime"],
+)
+
+cc_library(
+    name = "cost",
+    srcs = ["cost.cc"],
+    hdrs = ["cost.h"],
+    deps = ["//src/core"],
+)
+
+cc_library(
+    name = "hardware",
+    srcs = [
+        "HardwareLexer.cpp",
+        "HardwareLexer.h",
+        "HardwareParser.cpp",
+        "HardwareParser.h",
+        "hardware.cc",
+    ],
+    hdrs = ["hardware.h"],
+    deps = [":cost", ":parse_support", "//src/isa:ast", "@antlr4-cpp-runtime"],
+)
+
+cc_library(
+    name = "schedule_parser",
+    srcs = ["ScheduleLexer.cpp", "ScheduleParser.cpp"],
+    hdrs = ["ScheduleLexer.h", "ScheduleParser.h"],
+    deps = ["@antlr4-cpp-runtime"],
+)
+
+cc_library(
+    name = "source",
+    srcs = ["source.cc"],
+    hdrs = ["source.h"],
     deps = [
+        ":hardware",
+        ":parse_support",
+        ":schedule_parser",
+        "@antlr4-cpp-runtime",
+    ],
+)
+
+cc_library(
+    name = "evaluation",
+    srcs = ["evaluation.cc"],
+    hdrs = ["evaluation.h"],
+    deps = [
+        ":parse_support",
+        ":schedule_parser",
+        "//src/core",
+        "//src/frontends/tisa",
+        "//src/isa:semantics",
+        "//src/verification",
+    ],
+)
+
+cc_library(
+    name = "optimizer",
+    srcs = ["optimize.cc"],
+    hdrs = ["optimize.h"],
+    deps = [":cost", ":evaluation", ":hardware", ":source"],
+)
+
+cc_library(
+    name = "index",
+    srcs = ["index.cc"],
+    hdrs = ["index.h"],
+    deps = ["//:integer", "@nlohmann_json//:json"],
+)
+
+# Keep the proof inputs independent of hardware timing and selection policy.
+filegroup(
+    name = "proof_sources",
+    srcs = [
+        ":generate_parser",
+        "evaluation.cc",
+        "evaluation.h",
+        "parse_support.h",
+        "source.cc",
+        "source.h",
+    ],
+)
+
+filegroup(
+    name = "cost_sources",
+    srcs = [
+        ":generate_hardware_parser",
+        "cost.cc",
+        "cost.h",
+        "hardware.cc",
+        "hardware.h",
+        "parse_support.h",
+    ],
+)
+
+genrule(
+    name = "cache_versions",
+    srcs = [
+        ":cost_sources",
+        ":proof_sources",
         "//src/core",
         "//src/frontends/tisa",
         "//src/isa:semantics",
         "//src/parser",
         "//src/verification",
         "@antlr4-cpp-runtime",
+        "@z3//:z3_static",
+    ],
+    outs = ["cache_versions.h"],
+    cmd = """
+set -eu
+fingerprint() {
+    for file in "$$@"; do
+        if [ -f "$$file" ]; then sha256sum "$$file"; fi
+    done | sha256sum | cut -d ' ' -f 1
+}
+proof=$$(fingerprint $(locations :proof_sources) $(locations //src/core) \
+    $(locations //src/frontends/tisa) $(locations //src/isa:semantics) \
+    $(locations //src/parser) $(locations //src/verification) \
+    $(locations @z3//:z3_static) $(locations @antlr4-cpp-runtime))
+cost=$$(fingerprint $(locations :cost_sources) $(locations @antlr4-cpp-runtime))
+printf 'constexpr char kProofVersion[] = "%s";\nconstexpr char kCostVersion[] = "%s";\n' "$$proof" "$$cost" > "$@"
+""",
+)
+
+cc_library(
+    name = "schedule",
+    srcs = ["cache_versions.h", "check.cc", "select.cc"],
+    hdrs = ["check.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":cost",
+        ":evaluation",
+        ":hardware",
+        ":index",
+        ":optimizer",
+        ":source",
+        "//src/isa:semantics",
+        "//src/parser",
     ],
 )

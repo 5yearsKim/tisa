@@ -20,10 +20,7 @@ struct Goal {
   core::Value body;
 };
 
-struct VerificationStep {
-  core::Transition instruction;
-  std::vector<Integer> operands;
-};
+using VerificationStep = core::InstructionStep;
 
 struct Clobber {
   std::string storage;

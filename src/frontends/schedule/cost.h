@@ -1,0 +1,52 @@
+#ifndef TISA_FRONTENDS_SCHEDULE_COST_H_
+#define TISA_FRONTENDS_SCHEDULE_COST_H_
+
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "src/core/ir.h"
+
+namespace tisa::schedule {
+
+struct InstructionCost {
+  std::size_t count = 0;
+  Integer cycles = 0;
+};
+
+struct CostEstimate {
+  std::string hardware;
+  std::map<std::string, InstructionCost> instructions;
+  Integer cycles = 0;
+};
+
+struct Memory {
+  Integer capacity;
+  std::optional<Integer> read_latency, write_latency, bandwidth;
+  bool merge_contiguous = false;
+};
+
+struct HardwareProfile {
+  std::filesystem::path path;
+  std::string name;
+  std::map<std::string, Memory> memories;
+  std::map<std::string, std::string> mapping;
+  std::map<std::string, Integer> instruction_cycles;
+};
+
+struct ViewCopy {
+  const core::View& source;
+  const core::View& destination;
+};
+
+// Matches a direct view copy, including padded reads and cropped writes.
+std::optional<ViewCopy> find_view_copy(const core::Transition& instruction);
+
+CostEstimate estimate_cost(const HardwareProfile& profile,
+                           const std::vector<core::InstructionStep>& steps);
+
+}  // namespace tisa::schedule
+
+#endif  // TISA_FRONTENDS_SCHEDULE_COST_H_

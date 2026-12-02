@@ -1,0 +1,30 @@
+import hardware sample_v1 from "hardware.tisa"
+
+goal matmul_bounded<M, K, N>(A: i8[M,K], B: i8[K,N]) -> C: i32[M,N]
+  on sample_v1
+  requires M > 0 && M <= 2
+  requires K > 0 && K <= 2
+  requires N > 0 && N <= 2
+  constraint cycles <= 300
+  minimize cycles
+{
+  C[i,j] = wrap_i32(sum k in 0..K {
+    i32(A[i,k]) * i32(B[k,j])
+  })
+}
+
+schedule matmul_one_tile implements matmul_bounded {
+  input A, B in $host_i8
+  output C in $host_i32
+
+  let a = $spad[0]
+  let b = $spad[1]
+  let c = $acc[0]
+  may_overwrite a, b, c
+
+  >> zero(c)
+  >> load(a, base(A), K, M, K)
+  >> load(b, base(B), N, K, N)
+  >> mma(c, a, b)
+  >> store(c, base(C), N, M, N)
+}

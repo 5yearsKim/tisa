@@ -217,6 +217,7 @@ struct Instruction {
 struct Program {
   std::vector<Bank> banks;
   std::vector<Instruction> instructions;
+  std::optional<std::string> name;
 };
 
 }  // namespace tisa

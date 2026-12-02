@@ -51,10 +51,6 @@ const std::vector<std::int32_t>& lookup(const Storage& storage,
   return found->second;
 }
 
-struct Span {
-  std::size_t offset, rows, cols, stride;
-};
-
 using Writes = std::map<std::pair<std::string, std::size_t>, std::int32_t>;
 
 class Evaluator {
@@ -102,7 +98,7 @@ class Evaluator {
       if (region == regions.end()) {
         throw std::invalid_argument("undeclared Core update storage");
       }
-      const auto span = resolve(update.destination);
+      const auto span = resolve(update.destination, region->second.size);
       if (span.rows > 1 && span.stride < span.cols) {
         throw std::invalid_argument("overlapping Core update rows");
       }
@@ -152,8 +148,8 @@ class Evaluator {
     variables_.erase(binding);
   }
 
-  Span resolve(const View& view) {
-    const auto size = lookup(storage_, view.storage).size();
+ public:
+  Span resolve(const View& view, std::size_t size) {
     if (const auto* rect = std::get_if<Rectangle>(&view.layout)) {
       const Integer row = evaluate(rect->row_begin);
       const Integer row_end = evaluate(rect->row_end);
@@ -191,8 +187,10 @@ class Evaluator {
             (stride / width).convert_to<std::size_t>()};
   }
 
+ private:
   Integer evaluate_node(const ViewRead& read) {
-    const auto span = resolve(read.view);
+    const auto span =
+        resolve(read.view, lookup(storage_, read.view.storage).size());
     const auto row = evaluate(read.row);
     const auto col = evaluate(read.col);
     if (read.zero_pad && row >= 0 && col >= 0 &&
@@ -279,6 +277,11 @@ class Evaluator {
 };
 
 }  // namespace
+
+Span resolve_operand_view(const View& view, std::size_t bank_size,
+                          const std::vector<Integer>& operands) {
+  return Evaluator({}, operands).resolve(view, bank_size);
+}
 
 Value make_constant(Integer value) {
   return std::make_shared<Expr>(Expr{std::move(value)});

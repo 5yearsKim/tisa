@@ -1,21 +1,29 @@
 grammar Schedule;
 
-file: isaImport goal schedule EOF;
+file: (isaImport | hardwareImport | goalImport)* goal? schedule* EOF;
+goalImport: 'import' 'goal' name=ID 'from' PATH;
+hardwareImport: 'import' 'hardware' name=ID 'from' PATH;
 isaImport: 'import' 'isa' name=ID 'from' PATH;
 goal: 'goal' name=ID ('<' parameters+=ID (',' parameters+=ID)* '>')?
       '(' (inputs+=tensor (',' inputs+=tensor)*)? ')'
-      '->' output=tensor '{' result=ID '[' row=ID ',' col=ID ']' '=' expr '}';
+      '->' output=tensor ('on' target=ID)? (requirement | constraint | objective)*
+      bodyStart='{' result=ID '[' row=ID ',' col=ID ']' '=' expr '}';
+requirement: 'requires' condition ('&&' condition)*;
+condition: left=scalarExpr comparison right=scalarExpr;
+constraint: 'constraint' metric=ID comparison bound=scalarExpr;
+objective: 'minimize' metric=ID;
+comparison: '<' | '<=' | '==' | '!=' | '>=' | '>';
 tensor: name=ID ':' element=('i8' | 'i32') '[' rows=dimension ',' cols=dimension ']';
 dimension: UINT | ID;
 
-schedule: '@exact'? 'schedule' name=ID 'implements' specification=ID 'on' target=ID
-          '{' placement* item* '}';
+schedule: '@exact'? 'schedule' name=ID 'implements' specification=ID (('uses' | 'on') target=ID)?
+          requirement* bodyStart='{' placement* item* '}';
 placement: kind=('input' | 'output')
            (name=ID 'at' '$' bank=ID '[' slot=UINT ']'
            | names+=ID (',' names+=ID)* 'in' '$' bank=ID);
 tileRef: '$' bank=ID '[' slot=scalarExpr ']';
-item: statement | clobber;
-clobber: 'clobber' names+=ID (',' names+=ID)*;
+item: statement | mayOverwrite;
+mayOverwrite: 'may_overwrite' names+=ID (',' names+=ID)*;
 statement: local | invocation | loop;
 local: 'let' name=ID '=' (tileRef | scalarExpr);
 invocation: '>>' name=ID '(' (args+=scalarExpr (',' args+=scalarExpr)*)? ')';
