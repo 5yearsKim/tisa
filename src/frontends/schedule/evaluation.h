@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "src/core/command.h"
 #include "src/isa/semantics.h"
 #include "src/verification/verify.h"
 
@@ -47,10 +48,11 @@ GoalPolicy prepare_goal_policy(ScheduleParser::GoalContext* goal,
 void check_schedule_requirements(ScheduleParser::ScheduleContext* schedule,
                                  const Shapes& shapes);
 void check_isa_name(const Program& program, const std::string& expected);
-PreparedSchedule prepare_schedule(ScheduleParser::GoalContext* goal,
-                                  ScheduleParser::ScheduleContext* schedule,
-                                  const ValidatedProgram& isa,
-                                  const Shapes& shapes, bool trace = false);
+PreparedSchedule prepare_schedule(
+    ScheduleParser::GoalContext* goal,
+    ScheduleParser::ScheduleContext* schedule, const ValidatedProgram& isa,
+    const Shapes& shapes, bool trace = false,
+    std::vector<codegen::Command>* commands = nullptr);
 verification::VerificationResult prove_schedule(
     const ValidatedProgram& isa, const PreparedSchedule& prepared);
 void require_verified(const verification::VerificationResult& result,

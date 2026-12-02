@@ -1,0 +1,35 @@
+import isa gemmini from "instructions.tisa"
+
+goal matmul<M, K, N>(A: i8[M,K], B: i8[K,N]) -> C: i32[M,N] {
+  C[i,j] = wrap_i32(sum k in 0..K { i32(A[i,k]) * i32(B[k,j]) })
+}
+
+schedule gemmini_matmul implements matmul
+  requires 1 <= M && M <= 4 && K == 4 && N == 2
+{
+  input A, B in $dram_i8
+  output C in $dram_i32
+  may_overwrite $weight_stationary, $transpose_a, $transpose_b,
+    $load_stride, $load_narrow, $store_stride, $store_relu,
+    $loop_i, $loop_j, $loop_k, $loop_pad_i, $loop_pad_j, $loop_pad_k,
+    $loop_a, $loop_b, $loop_d, $loop_c,
+    $loop_a_stride, $loop_b_stride, $loop_d_stride, $loop_c_stride,
+    $spad, $acc, $weights, $weights_ready, $os_ready,
+    $preload_row, $preload_rows, $preload_cols,
+    $output_c, $output_rows, $output_cols, $accumulate
+
+  >> config_ex(1, 0, 0)
+  >> config_mvin(K, 0)
+  >> config_mvin(N, 1)
+  >> config_mvin(0, 2)
+  >> config_mvout(4*N)
+  for m in 0..M step 2 {
+    let rows = min(2, M - m)
+    >> loop_ws_config_bounds(1, 1, 2, 2 - rows, 0, 0)
+    >> loop_ws_config_addrs_ab(address(A, m*K), address(B))
+    >> loop_ws_config_addrs_dc(0, address(C, 4*m*N))
+    >> loop_ws_config_strides_ab(K, N)
+    >> loop_ws_config_strides_dc(0, N)
+    >> loop_ws(0, 0, 0)
+  }
+}

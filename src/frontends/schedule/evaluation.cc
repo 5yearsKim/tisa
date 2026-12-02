@@ -8,6 +8,7 @@
 
 #include "src/frontends/schedule/parse_support.h"
 #include "src/frontends/tisa/lower.h"
+#include "src/targets/gemmini/gemmini.h"
 
 namespace tisa::schedule {
 namespace {
@@ -235,11 +236,12 @@ verification::Goal lower_goal(ScheduleParser::GoalContext* goal,
         offset = check_slot(bank, parse_integer(place->slot), place->slot) *
                  bank.elements_per_slot();
       } else {
-        if (bank.type.tile || bank.is_register) {
-          fail(place->bank, "expected a flat array bank for 'in'");
+        if (bank.is_register) {
+          fail(place->bank, "expected a storage bank for 'in'");
         }
         auto& next = next_offset[bank.name];
-        if (rows != 0 && cols > (bank.size - next) / rows) {
+        const auto capacity = bank.size * bank.elements_per_slot();
+        if (rows != 0 && cols > (capacity - next) / rows) {
           fail(name_token,
                "tensor '" + name + "' does not fit in '$" + bank.name + "'");
         }
@@ -392,23 +394,32 @@ void check_comparison(const antlr4::Token* site, const std::string& lhs_text,
 class Expansion {
  public:
   Expansion(const ValidatedProgram& isa, const Shapes& shapes,
-            PreparedSchedule& prepared, const std::string& output_name)
+            PreparedSchedule& prepared, ScheduleParser::GoalContext* goal,
+            std::vector<codegen::Command>* commands)
       : isa_(isa),
         shapes_(shapes),
         prepared_(prepared),
-        output_name_(output_name) {}
+        goal_(goal),
+        output_name_(goal->output->name->getText()),
+        commands_(commands) {}
 
   void expand(ScheduleParser::ScheduleContext* schedule) {
     Locals locals;
     for (auto* item : schedule->item()) {
       if (auto* declaration = item->mayOverwrite()) {
-        for (const auto* name : declaration->names) {
-          const auto found = locals.find(name->getText());
+        for (auto* region : declaration->regions) {
+          if (region->bank) {
+            const auto& bank = find_bank(isa_.program(), region->bank);
+            prepared_.clobbers.push_back(
+                {bank.name, 0, bank.size * bank.elements_per_slot()});
+            continue;
+          }
+          const auto found = locals.find(region->name->getText());
           const auto* tile = found == locals.end()
                                  ? nullptr
                                  : std::get_if<Tile>(&found->second);
           if (!tile) {
-            fail(name, "may_overwrite requires a tile alias");
+            fail(region->name, "may_overwrite requires a tile alias");
           }
           const auto size = tile->bank->elements_per_slot();
           prepared_.clobbers.push_back(
@@ -421,6 +432,45 @@ class Expansion {
   }
 
  private:
+  std::pair<Integer, codegen::BufferAddress> resolve_address(
+      ScheduleParser::ArgumentContext* arg,
+      const ScalarEvaluation& scalars) const {
+    using codegen::Buffer;
+    if (isa_.program().name != "gemmini" || goal_->inputs.size() != 2) {
+      fail(arg->bufferName, "address() requires the Gemmini three-buffer ABI");
+    }
+    const auto name = arg->bufferName->getText();
+    const auto& bindings = prepared_.goal;
+    const verification::TensorBinding* binding;
+    Buffer buffer;
+    if (name == output_name_) {
+      binding = &bindings.output;
+      buffer = Buffer::kC;
+    } else {
+      const auto found = bindings.inputs.find(name);
+      if (found == bindings.inputs.end()) {
+        fail(arg->bufferName, "unknown tensor '" + name + "'");
+      }
+      binding = &found->second;
+      buffer =
+          name == goal_->inputs[0]->name->getText() ? Buffer::kA : Buffer::kB;
+    }
+    const auto base = codegen::gemmini_host_base(binding->storage);
+    if (!base || (buffer == Buffer::kC ? binding->storage != "dram_i32"
+                                       : binding->storage != "dram_i8")) {
+      fail(arg->bufferName, "tensor is outside its Gemmini ABI host bank");
+    }
+    const auto bytes = buffer == Buffer::kC ? 4 : 1;
+    const auto [rows, cols] = binding->type.shape;
+    const Integer offset = arg->offset ? scalars.evaluate(arg->offset) : 0;
+    if (offset < 0 || offset >= Integer(rows) * cols * bytes ||
+        offset % bytes != 0) {
+      fail(arg->getStart(), "buffer byte offset is out of range or misaligned");
+    }
+    return {Integer(*base) + Integer(binding->offset) * bytes + offset,
+            {buffer, offset.convert_to<std::uint64_t>()}};
+  }
+
   void bind(const antlr4::Token* token, Local value, Locals& locals) const {
     const auto name = token->getText();
     if (shapes_.count(name) || !locals.emplace(name, std::move(value)).second) {
@@ -471,16 +521,26 @@ class Expansion {
       return;
     }
     auto* call = statement->invocation();
+    const auto name = call->name->getText();
     std::vector<Integer> operands;
+    std::vector<codegen::Argument> arguments;
     for (auto* arg : call->args) {
-      operands.push_back(scalars.evaluate(arg));
+      if (arg->bufferName) {
+        auto [modeled, address] = resolve_address(arg, scalars);
+        operands.push_back(std::move(modeled));
+        if (commands_) arguments.emplace_back(address);
+      } else {
+        operands.push_back(scalars.evaluate(arg->scalarExpr()));
+        if (commands_) arguments.emplace_back(operands.back());
+      }
     }
     try {
-      prepared_.steps.push_back({lower_instruction(isa_, call->name->getText()),
-                                 std::move(operands)});
+      prepared_.steps.push_back(
+          {lower_instruction(isa_, name), std::move(operands)});
     } catch (const std::invalid_argument& error) {
       fail(call->name, error.what());
     }
+    if (commands_) commands_->push_back({name, std::move(arguments)});
     prepared_.sites.push_back(call->name);
     if (prepared_.trace) prepared_.trace->calls.push_back(call);
   }
@@ -488,7 +548,9 @@ class Expansion {
   const ValidatedProgram& isa_;
   const Shapes& shapes_;
   PreparedSchedule& prepared_;
+  ScheduleParser::GoalContext* goal_;
   std::string output_name_;
+  std::vector<codegen::Command>* commands_;
   std::size_t remaining_iterations_ = 100000;
 };
 
@@ -567,12 +629,12 @@ void check_isa_name(const Program& program, const std::string& expected) {
 PreparedSchedule prepare_schedule(ScheduleParser::GoalContext* goal,
                                   ScheduleParser::ScheduleContext* schedule,
                                   const ValidatedProgram& isa,
-                                  const Shapes& shapes, bool trace) {
+                                  const Shapes& shapes, bool trace,
+                                  std::vector<codegen::Command>* commands) {
   PreparedSchedule prepared;
   prepared.goal = lower_goal(goal, schedule, isa.program(), shapes);
   if (trace) prepared.trace.emplace();
-  Expansion(isa, shapes, prepared, goal->output->name->getText())
-      .expand(schedule);
+  Expansion(isa, shapes, prepared, goal, commands).expand(schedule);
   return prepared;
 }
 

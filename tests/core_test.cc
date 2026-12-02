@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "src/core/matmul.h"
+#include "src/frontends/schedule/check.h"
 #include "src/frontends/tisa/lower.h"
 #include "src/parser/parser.h"
 #include "src/targets/gemmini/gemmini.h"
@@ -95,7 +96,7 @@ void test_gemmini_stride_assembly(const tisa::ValidatedProgram& isa) {
         "the emitter did not encode the stride setup in order");
 }
 
-void test_gemmini(const tisa::ValidatedProgram& isa) {
+void test_gemmini(const tisa::ValidatedProgram& isa, const char* schedule) {
   const auto workload = tisa::core::make_signed_matmul(
       "matmul",
       {TensorType{Element::kI8, {2, 4}}, TensorType{Element::kI8, {4, 2}}},
@@ -128,6 +129,9 @@ void test_gemmini(const tisa::ValidatedProgram& isa) {
           assembly.find("mv t1, a2") != std::string::npos &&
           assembly.find("fence\n.Lmatmul_return:\n  ret") != std::string::npos,
       "generated kernel must bind caller addresses and fence before returning");
+  check(tisa::schedule::emit_gemmini_file(
+            schedule, {{"M", 2}, {"K", 4}, {"N", 2}}, std::nullopt) == assembly,
+        "schedule export differs from the reference Gemmini command sequence");
 
   const auto transposed = tisa::core::make_signed_matmul(
       "transposed",
@@ -162,12 +166,12 @@ void test_gemmini(const tisa::ValidatedProgram& isa) {
 
 int main(int argc, char** argv) {
   try {
-    check(argc == 3, "expected sample and Gemmini ISA paths");
+    check(argc == 4, "expected sample ISA, Gemmini ISA, and schedule paths");
     const auto sample = tisa::validate(tisa::load_program(argv[1]));
     test_sample(sample);
     const auto gemmini = tisa::validate(tisa::load_program(argv[2]));
     test_gemmini_stride_assembly(gemmini);
-    test_gemmini(gemmini);
+    test_gemmini(gemmini, argv[3]);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

@@ -2,6 +2,7 @@
 #define TISA_CODEGEN_GEMMINI_H_
 
 #include <optional>
+#include <string_view>
 
 #include "src/core/command.h"
 #include "src/core/ir.h"
@@ -12,6 +13,13 @@ namespace tisa::codegen {
 using BufferSizes = std::array<std::size_t, 3>;
 
 BufferSizes gemmini_buffer_sizes(const core::Workload& workload);
+
+// Byte base of a host bank in the modeled Gemmini ISA.
+std::optional<std::uint64_t> gemmini_host_base(std::string_view bank);
+
+// Checks the DMA ranges of a matmul schedule against its individual C buffers.
+void validate_gemmini_matmul_buffers(const std::vector<Command>& commands,
+                                     const BufferSizes& sizes);
 
 // The emitted function has RV64 C ABI:
 // void tisa_matmul(const int8_t* a, const int8_t* b, int32_t* c).

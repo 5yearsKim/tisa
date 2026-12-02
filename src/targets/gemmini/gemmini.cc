@@ -29,21 +29,32 @@ std::vector<Integer> bind(const Command& command, bool simulation) {
     if (const auto* constant = std::get_if<Integer>(&operand)) {
       result.push_back(*constant);
     } else {
-      result.push_back(simulation ? kAddresses.at(get_buffer_index(
-                                        std::get<Buffer>(operand)))
-                                  : 0);
+      const auto address = buffer_address(operand).value();
+      result.push_back(simulation ? Integer(kAddresses.at(
+                                        get_buffer_index(address.buffer))) +
+                                        address.byte_offset
+                                  : Integer(0));
     }
   }
   return result;
 }
 
 void emit_register_load(std::ostream& out, const char* reg, std::uint64_t value,
-                        const std::optional<Buffer>& buffer) {
-  if (buffer) {
-    out << "  mv " << reg << ", " << kRegisters.at(get_buffer_index(*buffer))
+                        const std::optional<BufferAddress>& address) {
+  if (!address) {
+    out << "  li " << reg << ", 0x" << std::hex << value << std::dec << '\n';
+    return;
+  }
+  const auto* base = kRegisters.at(get_buffer_index(address->buffer));
+  if (address->byte_offset == 0) {
+    out << "  mv " << reg << ", " << base << '\n';
+  } else if (address->byte_offset <= 2047) {
+    out << "  addi " << reg << ", " << base << ", " << address->byte_offset
         << '\n';
   } else {
-    out << "  li " << reg << ", 0x" << std::hex << value << std::dec << '\n';
+    out << "  li t3, 0x" << std::hex << address->byte_offset << std::dec
+        << '\n';
+    out << "  add " << reg << ", " << base << ", t3\n";
   }
 }
 
@@ -83,6 +94,12 @@ void copy_input(const std::vector<std::int32_t>& input, core::TensorType type,
 
 }  // namespace
 
+std::optional<std::uint64_t> gemmini_host_base(std::string_view bank) {
+  if (bank == "dram_i8") return kAddresses[0];
+  if (bank == "dram_i32") return kAddresses[2];
+  return std::nullopt;
+}
+
 BufferSizes gemmini_buffer_sizes(const core::Workload& workload) {
   const auto [a_rows, a_cols] = workload.input_types[0].shape;
   const auto [b_rows, b_cols] = workload.input_types[1].shape;
@@ -103,10 +120,10 @@ std::string emit_gemmini_assembly(const ValidatedProgram& isa,
   for (const auto& command : commands) {
     const auto operands = bind(command, false);
     const auto encoded = encode(isa, command.instruction, operands);
-    std::optional<Buffer> rs1;
-    std::optional<Buffer> rs2;
+    std::optional<BufferAddress> rs1;
+    std::optional<BufferAddress> rs2;
     for (std::size_t i = 0; i < command.operands.size(); ++i) {
-      const auto* buffer = std::get_if<Buffer>(&command.operands[i]);
+      const auto buffer = buffer_address(command.operands[i]);
       if (!buffer) {
         continue;
       }

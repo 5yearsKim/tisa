@@ -7,6 +7,39 @@ the shared [state.tisa](state.tisa) and three instruction families.
 - Execution configuration, preload, compute, and tiled matmul. [matmul.tisa](matmul.tisa)
 - Convolution setup and launch. [convolution.tisa](convolution.tisa)
 
+## Export a matmul schedule
+
+Use `tisa-check` to verify a concrete shape and emit a callable RV64 function.
+
+```sh
+bazel run //:tisa-check -- examples/gemmini/matmul_schedule.tisa \
+  --shape M=2,K=4,N=2 --emit-gemmini-asm > kernel.S
+```
+
+The [schedule](matmul_schedule.tisa) uses native Gemmini instructions. The
+exporter unrolls its TISA loops, and each `loop_ws` remains a single Gemmini
+launch. `address(A, byte_offset)` refers to a byte offset from the caller's
+buffer. The offset defaults to zero. The two i8 inputs follow goal declaration
+order and the single i32 output is the third argument. Dense placements use
+`in $dram_i8` and `in $dram_i32`. Write `may_overwrite $bank` to declare
+that the schedule can modify a whole configuration or scratchpad bank.
+
+Link `kernel.S` with the [C smoke test](../workloads/matmul_smoke.c) using
+your RISC-V toolchain. Run the ELF with a Gemmini-enabled Spike configuration
+with `DIM=2`, 16 scratchpad rows, and 8 accumulator rows.
+
+```sh
+riscv64-unknown-elf-gcc -O2 -static -march=rv64gc -mabi=lp64d \
+  kernel.S examples/workloads/matmul_smoke.c -o matmul.elf
+spike --extension=gemmini pk matmul.elf
+```
+
+The smoke test checks the 2×4 by 4×2 multiplication across two calls,
+including an output element just past the matrix. Use `M=4` to emit two tile
+launches with different input and output byte offsets.
+
+## ISA profile
+
 The profile models 2×2 signed-integer Gemmini tiles. Data movement and
 compute use zero-based local row addresses and explicit row and column counts.
 The two host regions model separate i8 and i32 memory ranges.
@@ -192,5 +225,5 @@ bazel test //:gemmini_test --test_output=errors
   convolution loop's scratchpad and accumulator data. Arbitration, physical
   scratchpad aliasing with primitive instructions, and other activations
   remain outside this profile.
-- Encodings and results are tested in tisa. Comparison against a matching
-  Gemmini-enabled Spike or RTL configuration is still pending.
+- The tisa tests cover encodings and modeled results. The exported matmul
+  schedule also runs on a matching Gemmini-enabled Spike configuration.

@@ -2,7 +2,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 
 cc_library(
     name = "gemmini",
-    srcs = ["gemmini.cc"],
+    srcs = ["buffers.cc", "gemmini.cc"],
     hdrs = ["gemmini.h"],
     visibility = ["//visibility:public"],
     deps = ["//src/core", "//src/frontends/tisa", "//src/isa:semantics"],

@@ -23,10 +23,12 @@ placement: kind=('input' | 'output')
            | names+=ID (',' names+=ID)* 'in' '$' bank=ID);
 tileRef: '$' bank=ID '[' slot=scalarExpr ']';
 item: statement | mayOverwrite;
-mayOverwrite: 'may_overwrite' names+=ID (',' names+=ID)*;
+mayOverwrite: 'may_overwrite' regions+=overwriteRegion (',' regions+=overwriteRegion)*;
+overwriteRegion: name=ID | '$' bank=ID;
 statement: local | invocation | loop;
 local: 'let' name=ID '=' (tileRef | scalarExpr);
-invocation: '>>' name=ID '(' (args+=scalarExpr (',' args+=scalarExpr)*)? ')';
+invocation: '>>' name=ID '(' (args+=argument (',' args+=argument)*)? ')';
+argument: scalarExpr | 'address' '(' bufferName=ID (',' offset=scalarExpr)? ')';
 loop: 'for' iterator=ID 'in' begin=scalarExpr '..' end=scalarExpr
       ('step' stride=scalarExpr)? '{' statement* '}';
 

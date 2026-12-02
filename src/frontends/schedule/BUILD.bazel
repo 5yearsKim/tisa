@@ -85,6 +85,7 @@ cc_library(
         "//src/core",
         "//src/frontends/tisa",
         "//src/isa:semantics",
+        "//src/targets/gemmini",
         "//src/verification",
     ],
 )
@@ -137,6 +138,7 @@ genrule(
         "//src/frontends/tisa",
         "//src/isa:semantics",
         "//src/parser",
+        "//src/targets/gemmini",
         "//src/verification",
         "@antlr4-cpp-runtime",
         "@z3//:z3_static",
@@ -151,7 +153,7 @@ fingerprint() {
 }
 proof=$$(fingerprint $(locations :proof_sources) $(locations //src/core) \
     $(locations //src/frontends/tisa) $(locations //src/isa:semantics) \
-    $(locations //src/parser) $(locations //src/verification) \
+    $(locations //src/parser) $(locations //src/verification) $(locations //src/targets/gemmini) \
     $(locations @z3//:z3_static) $(locations @antlr4-cpp-runtime))
 cost=$$(fingerprint $(locations :cost_sources) $(locations @antlr4-cpp-runtime))
 printf 'constexpr char kProofVersion[] = "%s";\nconstexpr char kCostVersion[] = "%s";\n' "$$proof" "$$cost" > "$@"
@@ -172,5 +174,6 @@ cc_library(
         ":source",
         "//src/isa:semantics",
         "//src/parser",
+        "//src/targets/gemmini",
     ],
 )
