@@ -7,10 +7,20 @@ instructions and imports the shared bank layout from
 [Gemmini example](examples/gemmini/README.md) models a weight-stationary command
 sequence and its data movement. The caller supplies the initial bank values.
 
-The sample wraps its state and instructions in `isa sample { ... }`. A named ISA import must match that declaration.
-An entry file declares state or uses `import state from "state.tisa"`.
-It can then load instruction families with
-`import instructions from "matmul.tisa"` before its own definitions.
+Import the state layout at file scope and attach it to a named ISA with
+`with state`. For example, a Gemmini ISA using just the matmul family reads
+
+```tisa
+import state from "state.tisa"
+
+isa gemmini with state {
+  import instructions from "matmul.tisa"
+}
+```
+
+`with state` requires exactly one top-level state import. A named ISA import
+must match the declared ISA name. The ISA body can import instruction families
+and define local instructions after those imports.
 Instruction family files contain definitions and can import other families.
 All paths are relative to the file containing the import. Imports load in
 declaration order before local definitions. Each file loads once, and

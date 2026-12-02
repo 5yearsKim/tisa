@@ -1,6 +1,10 @@
 grammar Tisa;
 
-program: ('isa' name=ID '{' isaBody '}' | isaBody) EOF;
+program
+    : (stateImport* 'isa' name=ID withState='with' 'state' '{' instructionBody '}'
+      | 'isa' name=ID '{' isaBody '}'
+      | isaBody) EOF
+    ;
 isaBody: (stateBlock | stateImport) instructionBody;
 stateFile: stateBlock EOF;
 instructionFile: instructionBody EOF;

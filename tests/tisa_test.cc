@@ -142,6 +142,17 @@ void reject(std::string_view source, std::string_view error) {
 }
 
 void test_validation() {
+  reject(R"(isa sample with state {
+    instruction noop() { requires 0 < 1 reads none writes none }
+  })",
+         "line 1:12: 'with state' requires exactly one top-level state import (found 0)");
+  reject(R"(import state from "first.tisa"
+import state from "second.tisa"
+isa sample with state {
+    instruction noop() { requires 0 < 1 reads none writes none }
+})",
+         "line 3:12: 'with state' requires exactly one top-level state import (found 2)");
+
   reject(R"(
     state { acc: Tile<i32, 1, 1>[2] }
     instruction bad(c: u32) {

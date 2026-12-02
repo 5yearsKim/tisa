@@ -1,6 +1,6 @@
-isa sample {
-  import state from "state.tisa"
+import state from "state.tisa"
 
+isa sample with state {
   instruction load(dst: u32, offset: u32, stride: u32, rows: u16, cols: u16) {
     requires dst < 2 && 0 < rows && rows <= 2 && 0 < cols && cols <= 2
           && cols <= stride && offset + select_eq(rows, 1, 0, stride) + cols <= 64

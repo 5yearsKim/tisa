@@ -1,5 +1,6 @@
-isa gemmini {
-  import state from "state.tisa"
+import state from "state.tisa"
+
+isa gemmini with state {
   import instructions from "data_movement.tisa"
   import instructions from "matmul.tisa"
   import instructions from "convolution.tisa"

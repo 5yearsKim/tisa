@@ -549,14 +549,24 @@ Program parse_program(std::string_view source,
                       ProgramSources* sources = nullptr) {
   ParseSession session(source);
   auto* declaration = session.parser().program();
-  auto* tree = declaration->isaBody();
+  auto* isa_body = declaration->isaBody();
+  auto* body = isa_body ? isa_body->instructionBody()
+                        : declaration->instructionBody();
   Program program;
   if (declaration->name) program.name = declaration->name->getText();
-  if (auto* state = tree->stateBlock()) {
-    program.banks = translate(state);
+  if (isa_body && isa_body->stateBlock()) {
+    program.banks = translate(isa_body->stateBlock());
   } else {
-    const auto imported =
-        resolve_import(tree->stateImport()->PATH(), path, "state");
+    if (declaration->withState && declaration->stateImport().size() != 1) {
+      session.parser().notifyErrorListeners(
+          declaration->withState,
+          "'with state' requires exactly one top-level state import (found " +
+              std::to_string(declaration->stateImport().size()) + ")",
+          nullptr);
+    }
+    auto* state_import =
+        isa_body ? isa_body->stateImport() : declaration->stateImport(0);
+    const auto imported = resolve_import(state_import->PATH(), path, "state");
     program.banks = parse_file(
         imported,
         [](std::string_view state_source) {
@@ -565,7 +575,6 @@ Program parse_program(std::string_view source,
         },
         sources);
   }
-  auto* body = tree->instructionBody();
   if (body->instructionImport().empty()) {
     append_definitions(body, program.instructions);
   } else {

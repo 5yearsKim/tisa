@@ -40,7 +40,7 @@ check_dot2_edit 'unknown TISA instruction' 's/>> zero/>> missing/'
 check_dot2_edit 'wrong number of operands' 's/mma(0, 0, 1)/mma(0, 0)/'
 check_dot2_edit 'operand 1 is out of range' 's/zero(0)/zero(-1)/'
 check_dot2_edit 'missing placement for input' '/input  B/d'
-sed 's/isa sample {/isa second {/' "$work/instructions.tisa" > "$work/second.tisa"
+sed 's/isa sample with state/isa second with state/' "$work/instructions.tisa" > "$work/second.tisa"
 sed '1a import isa second from "second.tisa"' "$work/dot2.tisa" > "$work/ambiguous.tisa"
 check_failure 'ambiguous schedule ISA' "$work/ambiguous.tisa"
 sed 's/implements dot2 {/implements dot2 uses second {/' "$work/ambiguous.tisa" > "$work/changed.tisa"
