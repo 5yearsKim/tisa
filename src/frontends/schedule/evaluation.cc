@@ -385,9 +385,11 @@ void check_comparison(const antlr4::Token* site, const std::string& lhs_text,
                      (op == "==" && lhs == rhs) || (op == "!=" && lhs != rhs) ||
                      (op == ">=" && lhs >= rhs) || (op == ">" && lhs > rhs);
   if (!holds) {
-    fail(site, context + " failed: " + lhs_text + " " + op + " " +
-                   rhs_expr->getText() + " (actual " + lhs.str() + ", bound " +
-                   rhs.str() + ")");
+    throw IneligibleSchedule(
+        std::to_string(site->getLine()) + ":" +
+        std::to_string(site->getCharPositionInLine() + 1) + ": " + context +
+        " failed: " + lhs_text + " " + op + " " + rhs_expr->getText() +
+        " (actual " + lhs.str() + ", bound " + rhs.str() + ")");
   }
 }
 

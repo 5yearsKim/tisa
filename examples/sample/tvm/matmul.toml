@@ -1,0 +1,3 @@
+hardware = "../hardware.tisa"
+emitter = "sample"
+schedules = ["matmul.tisa"]

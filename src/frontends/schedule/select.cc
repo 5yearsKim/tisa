@@ -2,7 +2,7 @@
 #include <utility>
 
 #include "src/frontends/schedule/cache_versions.h"
-#include "src/frontends/schedule/check.h"
+#include "src/frontends/schedule/emit.h"
 #include "src/frontends/schedule/evaluation.h"
 #include "src/frontends/schedule/index.h"
 #include "src/frontends/schedule/source.h"
@@ -102,7 +102,7 @@ BuildResult build_index(
     const std::vector<std::filesystem::path>& modules,
     const std::optional<std::string>& goal, const Shapes& shapes,
     const std::optional<std::filesystem::path>& override_path,
-    bool emit_gemmini) {
+    std::optional<KernelEmitter> emitter, bool strict_selection) {
   ScheduleIndex index(path);
   const auto paths = modules.empty() ? index.modules() : modules;
   if (paths.empty()) {
@@ -126,11 +126,29 @@ BuildResult build_index(
                             : std::nullopt;
   const auto* hardware = choose_hardware(registered, override);
   if (!hardware) {
+    for (const auto& [_, schedule] : package.schedules) {
+      if (schedule.goal != goal_id || !schedule.target) continue;
+      if (hardware &&
+          !std::filesystem::equivalent(hardware->path(), schedule.target->path())) {
+        throw std::invalid_argument(
+            "schedules use different hardware profiles; pass --hardware");
+      }
+      hardware = &*schedule.target;
+    }
+  }
+  if (!hardware) {
     throw std::invalid_argument(
         "--select requires a goal hardware target or --hardware");
   }
   auto* tree = specification.file->goal();
-  check_goal_requirements(tree, shapes);
+  try {
+    check_goal_requirements(tree, shapes);
+  } catch (const IneligibleSchedule& error) {
+    if (!strict_selection) throw;
+    result.candidates.push_back(goal_id + " skipped: " + error.what());
+    index.save();
+    return result;
+  }
   const auto policy = prepare_goal_policy(tree, shapes, true);
 
   const auto profile_target =
@@ -173,17 +191,22 @@ BuildResult build_index(
       // implementation when the goal has no objective.
       if (!result.selected ||
           (policy.objective && cost.cycles < result.cycles)) {
-        if (emit_gemmini) {
+        if (emitter) {
           auto& isa = found->second;
           if (!isa.validated) isa.validated = validate(isa.parsed);
-          result.assembly =
-              emit_verified_gemmini(tree, schedule.tree, *isa.validated, shapes);
+          result.kernel = emit_verified_kernel(*emitter, tree, schedule.tree,
+                                               *isa.validated, shapes);
         }
         result.selected = id;
         result.cycles = cost.cycles;
       }
       result.candidates.push_back(id + " = " + cost.cycles.str() + " cycles");
+    } catch (const IneligibleSchedule& error) {
+      result.candidates.push_back(id + " skipped: " + error.what());
     } catch (const std::invalid_argument& error) {
+      if (strict_selection) {
+        throw std::invalid_argument(id + ": " + error.what());
+      }
       result.candidates.push_back(id + " skipped: " + error.what());
     }
   }

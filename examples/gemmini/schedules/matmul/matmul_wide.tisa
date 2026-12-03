@@ -1,0 +1,38 @@
+import goal matmul from "../../../goals/matmul.tisa"
+import hardware hwisa_gemmini_dim2 from "../../hardware/hardware.tisa"
+
+schedule gemmini_matmul_wide implements matmul on hwisa_gemmini_dim2
+  requires M <= 4 && K <= 4 && N == 4
+{
+  input A, B in $dram_i8
+  output C in $dram_i32
+  may_overwrite $weight_stationary, $transpose_a, $transpose_b,
+    $load_stride, $load_narrow, $store_stride, $store_relu,
+    $spad, $acc, $weights, $weights_ready, $os_ready,
+    $preload_row, $preload_rows, $preload_cols,
+    $output_c, $output_rows, $output_cols, $accumulate
+
+  >> config_ex(1, 0, 0)
+  >> config_mvin(K, 0)
+  >> config_mvin(N, 1)
+  >> config_mvout(4*N)
+  let acc_base = 2147483648
+  let acc_add = 1073741824
+  let garbage = 4294967295
+  // Reuse the accumulator rows after storing each two-column tile.
+  for j in 0..N step 2 {
+    for k in 0..K step 2 {
+      let depth = min(2, K - k)
+      >> mvin2(address(B, k*N + j), 8, depth, 2, 0)
+      for m in 0..M step 2 {
+        let rows = min(2, M - m)
+        >> mvin(address(A, m*K + k), 0, rows, depth, 0)
+        >> matmul_preload(8, 2, depth, acc_base + acc_add*min(1, k) + m, 2, rows)
+        >> matmul_compute_preloaded(0, depth, rows, garbage, 2, 2)
+      }
+    }
+    for m in 0..M step 2 {
+      >> mvout(address(C, 4*(m*N + j)), m, min(2, M - m), 2, 1, 1)
+    }
+  }
+}

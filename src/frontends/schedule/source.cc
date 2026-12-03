@@ -125,6 +125,22 @@ IsaBinding resolve_schedule_isa(ScheduleSource& source,
            : "ambiguous schedule ISA: specify 'uses ISA'");
 }
 
+std::optional<HardwareSource> resolve_schedule_target(
+    ScheduleSource& source, const std::filesystem::path& module,
+    ScheduleParser::ScheduleContext* schedule) {
+  if (!schedule->target) return std::nullopt;
+  for (auto* import : source.file->hardwareImport()) {
+    if (import->name->getText() != schedule->target->getText()) continue;
+    auto hardware = load_hardware(import_path(module, import->PATH()->getSymbol()));
+    if (hardware.binding().name != import->name->getText()) {
+      fail(import->name, "hardware file declares '" + hardware.binding().name +
+                             "', expected '" + import->name->getText() + "'");
+    }
+    return hardware;
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 HardwareSource load_hardware(const std::filesystem::path& path) {
@@ -199,12 +215,17 @@ void SchedulePackage::register_module(const std::filesystem::path& path) {
       fail(schedule->specification,
            "unknown goal '" + schedule->specification->getText() + "'");
     }
-    const auto isa =
-        resolve_schedule_isa(source, path, schedule, goals.at(goal_id));
+    auto target = resolve_schedule_target(source, path, schedule);
+    const auto isa = target
+                         ? IsaBinding{target->binding().isa_name,
+                                      target->binding().isa_path}
+                         : resolve_schedule_isa(source, path, schedule,
+                                                goals.at(goal_id));
     const auto name = schedule->name->getText();
     if (!schedules
              .emplace(path.string() + "#" + name,
-                      RegisteredSchedule{goal_id, path, isa, &source, schedule})
+                      RegisteredSchedule{goal_id, path, isa, &source, schedule,
+                                         std::move(target)})
              .second) {
       fail(schedule->name, "duplicate schedule '" + name + "'");
     }

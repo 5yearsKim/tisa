@@ -3,6 +3,7 @@
 
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,11 @@
 namespace tisa::schedule {
 
 using Shapes = std::map<std::string, std::size_t>;
+
+class IneligibleSchedule : public std::invalid_argument {
+ public:
+  using std::invalid_argument::invalid_argument;
+};
 
 // For each execution of a loop, record the step indices at the start of each
 // iteration and one past the end of the last iteration.
@@ -58,11 +64,6 @@ verification::VerificationResult prove_schedule(
 void require_verified(const verification::VerificationResult& result,
                       const PreparedSchedule& prepared,
                       const antlr4::Token* schedule);
-
-// The caller must have proved this schedule at the same shape.
-std::string emit_verified_gemmini(
-    ScheduleParser::GoalContext* goal, ScheduleParser::ScheduleContext* schedule,
-    const ValidatedProgram& isa, const Shapes& shapes);
 
 }  // namespace tisa::schedule
 

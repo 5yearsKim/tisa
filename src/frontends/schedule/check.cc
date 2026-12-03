@@ -1,17 +1,28 @@
 #include "src/frontends/schedule/check.h"
 
 #include <array>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
-#include "src/frontends/schedule/evaluation.h"
+#include "src/frontends/schedule/emit.h"
 #include "src/frontends/schedule/optimize.h"
 #include "src/frontends/schedule/source.h"
 #include "src/parser/parser.h"
 #include "src/targets/gemmini/gemmini.h"
+#include "src/targets/sample/sample.h"
 
 namespace tisa::schedule {
 namespace {
+
+void check_emitter_isa(KernelEmitter emitter, const Program& isa) {
+  if (emitter == KernelEmitter::kGemmini && isa.name != "gemmini") {
+    throw std::invalid_argument("assembly export requires the Gemmini ISA");
+  }
+  if (emitter == KernelEmitter::kSample && isa.name != "sample") {
+    throw std::invalid_argument("sample export requires the sample ISA");
+  }
+}
 
 codegen::BufferSizes gemmini_buffer_sizes(ScheduleParser::GoalContext* goal,
                                          const verification::Goal& bound) {
@@ -53,10 +64,31 @@ codegen::BufferSizes gemmini_buffer_sizes(ScheduleParser::GoalContext* goal,
   return sizes;
 }
 
+KernelArtifact emit_kernel(
+    KernelEmitter emitter, ScheduleParser::GoalContext* goal,
+    const ValidatedProgram& isa, const PreparedSchedule& prepared,
+    const std::vector<codegen::Command>& commands,
+    const std::optional<codegen::BufferSizes>& buffer_sizes) {
+  if (emitter == KernelEmitter::kGemmini) {
+    codegen::validate_gemmini_matmul_buffers(commands, *buffer_sizes);
+    return {"assembly",
+            codegen::emit_gemmini_assembly(isa, commands, buffer_sizes)};
+  }
+  if (goal->inputs.size() != 2) {
+    throw std::invalid_argument("sample export requires two inputs");
+  }
+  const auto& inputs = prepared.goal.inputs;
+  return {"c++", codegen::emit_sample_cpp(
+                     inputs.at(goal->inputs[0]->name->getText()),
+                     inputs.at(goal->inputs[1]->name->getText()),
+                     prepared.goal.output, prepared.steps)};
+}
+
 OptimizationResult analyze_file(
     const std::filesystem::path& path, const Shapes& shapes,
     const std::optional<std::filesystem::path>& override_path, bool optimize,
-    std::string* assembly = nullptr) {
+    std::optional<KernelEmitter> emitter = std::nullopt,
+    KernelArtifact* artifact = nullptr) {
   SchedulePackage package({path});
   if (package.schedules.size() != 1) {
     throw std::invalid_argument(
@@ -69,6 +101,7 @@ OptimizationResult analyze_file(
                             ? std::optional(load_hardware(*override_path))
                             : std::nullopt;
   const auto* hardware = choose_hardware(registered, override);
+  if (!hardware && implementation.target) hardware = &*implementation.target;
   if (optimize && !hardware) {
     throw std::invalid_argument(
         "--suggest and --optimize require a goal hardware target or "
@@ -84,15 +117,14 @@ OptimizationResult analyze_file(
   auto parsed_isa = load_program(binding.path);
   check_isa_name(parsed_isa, binding.name);
   if (hardware) check_isa_name(parsed_isa, hardware->binding().isa_name);
-  if (assembly && parsed_isa.name != "gemmini") {
-    throw std::invalid_argument("assembly export requires the Gemmini ISA");
-  }
+  if (emitter) check_emitter_isa(*emitter, parsed_isa);
   const auto isa = validate(std::move(parsed_isa));
+  const bool gemmini = emitter == KernelEmitter::kGemmini;
   std::vector<codegen::Command> commands;
   auto prepared = prepare_schedule(goal, schedule, isa, shapes, optimize,
-                                   assembly ? &commands : nullptr);
+                                   gemmini ? &commands : nullptr);
   std::optional<codegen::BufferSizes> buffer_sizes;
-  if (assembly) buffer_sizes = gemmini_buffer_sizes(goal, prepared.goal);
+  if (gemmini) buffer_sizes = gemmini_buffer_sizes(goal, prepared.goal);
   require_verified(prove_schedule(isa, prepared), prepared, schedule->name);
 
   CheckResult checked{schedule->name->getText(), std::nullopt,
@@ -105,9 +137,9 @@ OptimizationResult analyze_file(
   if (!optimize) {
     if (checked.cost)
       policy.check(checked.cost->cycles, checked.cost->hardware);
-    if (assembly) {
-      codegen::validate_gemmini_matmul_buffers(commands, *buffer_sizes);
-      *assembly = codegen::emit_gemmini_assembly(isa, commands, buffer_sizes);
+    if (emitter) {
+      *artifact = emit_kernel(*emitter, goal, isa, prepared, commands,
+                              buffer_sizes);
     }
     return {checked, checked, {}, {}, {}};
   }
@@ -123,18 +155,19 @@ OptimizationResult analyze_file(
 
 }  // namespace
 
-std::string emit_verified_gemmini(
-    ScheduleParser::GoalContext* goal, ScheduleParser::ScheduleContext* schedule,
-    const ValidatedProgram& isa, const Shapes& shapes) {
-  if (isa.program().name != "gemmini") {
-    throw std::invalid_argument("assembly export requires the Gemmini ISA");
-  }
+KernelArtifact emit_verified_kernel(
+    KernelEmitter emitter, ScheduleParser::GoalContext* goal,
+    ScheduleParser::ScheduleContext* schedule, const ValidatedProgram& isa,
+    const Shapes& shapes) {
+  check_emitter_isa(emitter, isa.program());
+  const bool gemmini = emitter == KernelEmitter::kGemmini;
   std::vector<codegen::Command> commands;
   const auto prepared = prepare_schedule(goal, schedule, isa, shapes, false,
-                                         &commands);
-  const auto sizes = gemmini_buffer_sizes(goal, prepared.goal);
-  codegen::validate_gemmini_matmul_buffers(commands, sizes);
-  return codegen::emit_gemmini_assembly(isa, commands, sizes);
+                                         gemmini ? &commands : nullptr);
+  const auto sizes = gemmini
+                         ? std::optional(gemmini_buffer_sizes(goal, prepared.goal))
+                         : std::nullopt;
+  return emit_kernel(emitter, goal, isa, prepared, commands, sizes);
 }
 
 CheckResult check_file(const std::filesystem::path& path, const Shapes& shapes,
@@ -142,12 +175,19 @@ CheckResult check_file(const std::filesystem::path& path, const Shapes& shapes,
   return analyze_file(path, shapes, hardware, false).best;
 }
 
+KernelArtifact emit_kernel_file(
+    const std::filesystem::path& path, const Shapes& shapes,
+    const std::optional<std::filesystem::path>& hardware, KernelEmitter emitter) {
+  KernelArtifact artifact;
+  analyze_file(path, shapes, hardware, false, emitter, &artifact);
+  return artifact;
+}
+
 std::string emit_gemmini_file(
     const std::filesystem::path& path, const Shapes& shapes,
     const std::optional<std::filesystem::path>& hardware) {
-  std::string assembly;
-  analyze_file(path, shapes, hardware, false, &assembly);
-  return assembly;
+  return emit_kernel_file(path, shapes, hardware, KernelEmitter::kGemmini)
+      .source;
 }
 
 OptimizationResult optimize_file(

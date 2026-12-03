@@ -2,6 +2,8 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
+exports_files(["examples/goals/matmul.tisa"])
+
 sh_binary(
     name = "format",
     srcs = ["tools/format.sh"],
@@ -23,7 +25,7 @@ cc_binary(
 cc_binary(
     name = "tisa-check",
     srcs = ["src/cli/arguments.h", "src/cli/check_main.cc"],
-    deps = ["//src/frontends/schedule", "@cli11"],
+    deps = ["//src/frontends/schedule", "@cli11", "@nlohmann_json//:json"],
 )
 
 sh_test(

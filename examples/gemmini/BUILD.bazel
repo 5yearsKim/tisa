@@ -12,7 +12,10 @@ filegroup(
 
 filegroup(
     name = "matmul_schedules",
-    srcs = glob(["schedules/matmul/*.tisa"]) + ["hardware/hardware.tisa"],
+    srcs = glob(["schedules/matmul/*.tisa"]) + [
+        "//:examples/goals/matmul.tisa",
+        "hardware/hardware.tisa",
+    ],
 )
 
 filegroup(

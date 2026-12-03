@@ -1,0 +1,60 @@
+#include <stddef.h>
+#include <stdint.h>
+#include <tvm/ffi/c_api.h>
+
+extern "C" void ${kernel_symbol}(const int8_t* a, const int8_t* b, int32_t* c);
+${kernel_source}
+
+static const DLTensor* tensor_arg(const TVMFFIAny* arg) {
+  if (arg->type_index == kTVMFFITensor && arg->v_obj != nullptr) {
+    return TVMFFITensorGetDLTensorPtr(arg->v_obj);
+  }
+  if (arg->type_index == kTVMFFIDLTensorPtr) {
+    return static_cast<const DLTensor*>(arg->v_ptr);
+  }
+  return nullptr;
+}
+
+static uintptr_t buffer_address(const DLTensor* tensor, int rows, int cols, int bits) {
+  if (tensor == nullptr || tensor->data == nullptr || tensor->device.device_type != kDLCPU ||
+      tensor->ndim != 2 || tensor->dtype.code != kDLInt || tensor->dtype.bits != bits ||
+      tensor->dtype.lanes != 1 || tensor->shape == nullptr || tensor->shape[0] != rows ||
+      tensor->shape[1] != cols ||
+      (tensor->strides != nullptr &&
+       ((rows > 1 && tensor->strides[0] != cols) ||
+        (cols > 1 && tensor->strides[1] != 1)))) {
+    return 0;
+  }
+  const uintptr_t base = reinterpret_cast<uintptr_t>(tensor->data);
+  const uintptr_t size = static_cast<uintptr_t>(rows) * cols * (bits / 8);
+  if (tensor->byte_offset > UINTPTR_MAX - base) return 0;
+  const uintptr_t address = base + tensor->byte_offset;
+  if (address % (bits / 8) != 0 || size > UINTPTR_MAX - address) return 0;
+  return address;
+}
+
+static int overlaps(uintptr_t a, uintptr_t a_size, uintptr_t b, uintptr_t b_size) {
+  return a < b + b_size && b < a + a_size;
+}
+
+extern "C" TVM_FFI_DLL_EXPORT int __tvm_ffi_${symbol}(
+    void*, const TVMFFIAny* args, int32_t num_args, TVMFFIAny*) {
+  if (num_args != 3) {
+    TVMFFIErrorSetRaisedFromCStr("ValueError", "TISA matmul expects two inputs and one output");
+    return -1;
+  }
+  const uintptr_t a = buffer_address(tensor_arg(args), ${m}, ${k}, 8);
+  const uintptr_t b = buffer_address(tensor_arg(args + 1), ${k}, ${n}, 8);
+  const uintptr_t c = buffer_address(tensor_arg(args + 2), ${m}, ${n}, 32);
+  if (a == 0 || b == 0 || c == 0 ||
+      overlaps(a, ${m} * ${k}, b, ${k} * ${n}) ||
+      overlaps(a, ${m} * ${k}, c, 4 * ${m} * ${n}) ||
+      overlaps(b, ${k} * ${n}, c, 4 * ${m} * ${n})) {
+    TVMFFIErrorSetRaisedFromCStr("ValueError", "TISA matmul requires compact, aligned, disjoint CPU buffers");
+    return -1;
+  }
+  ${kernel_symbol}(reinterpret_cast<const int8_t*>(a),
+                   reinterpret_cast<const int8_t*>(b),
+                   reinterpret_cast<int32_t*>(c));
+  return 0;
+}

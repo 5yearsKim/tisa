@@ -1,6 +1,8 @@
-import goal matmul from "matmul_goal.tisa"
+import goal matmul from "../../../goals/matmul.tisa"
+import hardware hwisa_gemmini_dim2 from "../../hardware/hardware.tisa"
 
-schedule gemmini_matmul implements matmul
+schedule gemmini_matmul implements matmul on hwisa_gemmini_dim2
+  requires M <= 4 && K <= 4 && N == 2
 {
   input A, B in $dram_i8
   output C in $dram_i32

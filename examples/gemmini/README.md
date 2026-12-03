@@ -48,9 +48,10 @@ calls, using Chipyard's default simulated memory. See the
 
 ## Select and export a matmul schedule
 
-The [goal](schedules/matmul/matmul_goal.tisa) defines dense signed i8 × i8 → i32 matmul,
-with `1 <= M <= 4`, `1 <= K <= 4`, and `N == 2`. It minimizes estimated
-cycles on [hardware.tisa](hardware/hardware.tisa). The candidates include a looper
+The [shared goal](../goals/matmul.tisa) defines dense signed i8 × i8 → i32 matmul
+and minimizes estimated cycles. The four candidates below accept
+`1 <= M <= 4`, `1 <= K <= 4`, and `N == 2` on
+[hardware.tisa](hardware/hardware.tisa). They include a looper
 schedule that tiles M, a grouped looper schedule for short reductions, a
 grouped schedule that splits the reduction, and a primitive schedule that
 loads each weight tile once and reuses it across output rows.

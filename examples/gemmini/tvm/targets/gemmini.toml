@@ -1,0 +1,8 @@
+hardware = "../../hardware/hardware.tisa"
+emitter = "gemmini"
+schedules = [
+    "../../schedules/matmul/matmul_schedule.tisa",
+    "../../schedules/matmul/matmul_grouped.tisa",
+    "../../schedules/matmul/matmul_split_k.tisa",
+    "../../schedules/matmul/matmul_slab.tisa",
+]

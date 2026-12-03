@@ -7,6 +7,9 @@ instructions and imports the shared bank layout from
 [Gemmini example](examples/gemmini/README.md) models a weight-stationary command
 sequence and its data movement. The caller supplies the initial bank values.
 
+The [TVM Relax BYOC integration](integrations/tvm/README.md) offloads supported
+matmuls to TISA-generated Gemmini kernels.
+
 Import the state layout at file scope and attach it to a named ISA with
 `with state`. For example, a Gemmini ISA using just the matmul family reads
 

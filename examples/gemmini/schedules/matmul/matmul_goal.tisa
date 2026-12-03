@@ -1,9 +1,0 @@
-import hardware hwisa_gemmini_dim2 from "../../hardware/hardware.tisa"
-
-goal matmul<M, K, N>(A: i8[M,K], B: i8[K,N]) -> C: i32[M,N]
-  on hwisa_gemmini_dim2
-  requires 1 <= M && M <= 4 && 1 <= K && K <= 4 && N == 2
-  minimize cycles
-{
-  C[i,j] = wrap_i32(sum k in 0..K { i32(A[i,k]) * i32(B[k,j]) })
-}

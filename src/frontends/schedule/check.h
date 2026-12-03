@@ -22,6 +22,19 @@ CheckResult check_file(const std::filesystem::path& path,
                        const std::map<std::string, std::size_t>& shapes,
                        const std::optional<std::filesystem::path>& hardware);
 
+enum class KernelEmitter { kGemmini, kSample };
+
+struct KernelArtifact {
+  std::string format;
+  std::string source;
+};
+
+// Verifies a concrete schedule and emits a callable kernel.
+KernelArtifact emit_kernel_file(
+    const std::filesystem::path& path,
+    const std::map<std::string, std::size_t>& shapes,
+    const std::optional<std::filesystem::path>& hardware, KernelEmitter emitter);
+
 // Verifies and emits a concrete Gemmini matmul as a callable RV64 function.
 std::string emit_gemmini_file(
     const std::filesystem::path& path,
@@ -48,7 +61,7 @@ struct BuildResult {
   std::size_t proof_hits = 0, proofs_run = 0;
   std::size_t cost_hits = 0, costs_computed = 0;
   std::optional<std::string> selected;
-  std::string assembly;
+  std::optional<KernelArtifact> kernel;
   Integer cycles = 0;
   std::vector<std::string> candidates;
 };
@@ -60,7 +73,8 @@ BuildResult build_index(const std::filesystem::path& index,
                         const std::optional<std::string>& goal,
                         const std::map<std::string, std::size_t>& shapes,
                         const std::optional<std::filesystem::path>& hardware,
-                        bool emit_gemmini = false);
+                        std::optional<KernelEmitter> emitter = std::nullopt,
+                        bool strict_selection = false);
 
 // Returns the schedule name on verification success. Throws on errors,
 // counterexamples, and inconclusive checks.

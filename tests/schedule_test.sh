@@ -277,10 +277,13 @@ check_failure 'throughput must be positive' "$work/dot2.tisa" --hardware "$varia
 gemmini_src=$(dirname "$(dirname "$7")")
 mkdir "$work/gemmini"
 cp -RL "$gemmini_src"/{isa,hardware,schedules} "$work/gemmini"
+cp -RL "$gemmini_src/../goals" "$work"
 gemmini_matmul="$work/gemmini/schedules/matmul"
 gemmini_add="$work/gemmini/schedules/matmul_add"
 gemmini="$gemmini_matmul/matmul_schedule.tisa"
 "$checker" "$gemmini" --shape M=4,K=4,N=2 --emit-gemmini-asm > "$work/kernel.S"
+"$checker" "$gemmini" --shape M=4,K=4,N=2 --emit-kernel gemmini > "$work/target-kernel.S"
+cmp "$work/kernel.S" "$work/target-kernel.S"
 test "$(grep -c '  # matmul_compute_' "$work/kernel.S")" -eq 4
 grep -Fx '  addi t0, a0, 8' "$work/kernel.S"
 grep -Fx '  addi t0, a1, 4' "$work/kernel.S"

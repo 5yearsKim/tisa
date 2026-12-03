@@ -61,6 +61,7 @@ struct RegisteredSchedule {
   IsaBinding isa;
   ScheduleSource* source;
   ScheduleParser::ScheduleContext* tree;
+  std::optional<HardwareSource> target;
 };
 
 class SchedulePackage {

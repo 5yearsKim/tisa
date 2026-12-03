@@ -162,7 +162,7 @@ printf 'constexpr char kProofVersion[] = "%s";\nconstexpr char kCostVersion[] = 
 
 cc_library(
     name = "schedule",
-    srcs = ["cache_versions.h", "check.cc", "select.cc"],
+    srcs = ["cache_versions.h", "check.cc", "emit.h", "select.cc"],
     hdrs = ["check.h"],
     visibility = ["//visibility:public"],
     deps = [
@@ -175,5 +175,6 @@ cc_library(
         "//src/isa:semantics",
         "//src/parser",
         "//src/targets/gemmini",
+        "//src/targets/sample",
     ],
 )

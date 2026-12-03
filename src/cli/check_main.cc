@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "CLI/CLI.hpp"
+#include "nlohmann/json.hpp"
 #include "src/cli/arguments.h"
 #include "src/frontends/schedule/check.h"
 
@@ -40,6 +41,7 @@ std::map<std::string, std::size_t> parse_shapes(std::string_view text) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  using tisa::schedule::KernelEmitter;
   CLI::App app{"Verify a TISA schedule against its goal", "tisa-check"};
   std::vector<std::filesystem::path> modules;
   std::string shape_text;
@@ -55,9 +57,16 @@ int main(int argc, char** argv) {
   auto* optimize = app.add_flag(
       "--optimize", "Write the best verified TISA schedule to stdout");
   optimize->excludes(suggest);
-  auto* emit = app.add_flag("--emit-gemmini-asm",
-                            "Write a verified Gemmini matmul as RV64 assembly");
-  emit->excludes(suggest)->excludes(optimize);
+  auto* legacy_emit = app.add_flag(
+      "--emit-gemmini-asm", "Write a verified Gemmini matmul as RV64 assembly");
+  legacy_emit->excludes(suggest)->excludes(optimize);
+  KernelEmitter emitter_value;
+  auto* emit = app.add_option("--emit-kernel", emitter_value,
+                              "Emit a verified kernel for gemmini or sample");
+  emit->transform(CLI::CheckedTransformer(
+      std::map<std::string, KernelEmitter>{{"gemmini", KernelEmitter::kGemmini},
+                                           {"sample", KernelEmitter::kSample}}));
+  emit->excludes(legacy_emit)->excludes(suggest)->excludes(optimize);
   std::filesystem::path index;
   auto* index_option =
       app.add_option("--index", index, "Build or reuse a schedule index");
@@ -65,8 +74,14 @@ int main(int argc, char** argv) {
   auto* select = app.add_option("--select", goal,
                                 "Select a schedule by goal or MODULE#NAME");
   select->needs(index_option);
+  auto* selection_json = app.add_flag(
+      "--selection-json", "Return selected or unsupported as JSON");
+  selection_json->needs(select);
   index_option->excludes(suggest)->excludes(optimize);
   CLI11_PARSE(app, argc, argv);
+  std::optional<KernelEmitter> emitter;
+  if (legacy_emit->count()) emitter = KernelEmitter::kGemmini;
+  if (emit->count()) emitter = emitter_value;
 
   // Bazel runs the binary from its runfiles tree.
   if (const char* cwd = std::getenv("BUILD_WORKING_DIRECTORY"); cwd) {
@@ -87,15 +102,17 @@ int main(int argc, char** argv) {
                             ? parse_shapes(shape_text)
                             : std::map<std::string, std::size_t>{};
     if (index_option->count()) {
-      if (emit->count() && !select->count()) {
+      if (emitter && !select->count()) {
         throw std::invalid_argument(
-            "--index with --emit-gemmini-asm requires --select");
+            legacy_emit->count()
+                ? "--index with --emit-gemmini-asm requires --select"
+                : "--index with --emit-kernel requires --select");
       }
       const auto result = tisa::schedule::build_index(
           index, modules, select->count() ? std::optional(goal) : std::nullopt,
           shapes,
           hardware_option->count() ? std::optional(profile) : std::nullopt,
-          emit->count());
+          emitter, selection_json->count());
       if (!select->count()) {
         std::cout << "Indexed " << result.schedule_count << " schedules\n";
         return 0;
@@ -106,14 +123,32 @@ int main(int argc, char** argv) {
                 << ", reused: " << result.proof_hits
                 << ". Costs computed: " << result.costs_computed
                 << ", reused: " << result.cost_hits << "\n";
+      if (selection_json->count()) {
+        nlohmann::json output;
+        if (result.selected) {
+          output = {{"status", "selected"},
+                    {"schedule", *result.selected},
+                    {"cycles", result.cycles.str()}};
+          if (legacy_emit->count()) {
+            output["assembly"] = result.kernel->source;
+          } else if (result.kernel) {
+            output["kernel"] = {{"format", result.kernel->format},
+                                {"source", result.kernel->source}};
+          }
+        } else {
+          output = {{"status", "unsupported"}};
+        }
+        std::cout << output.dump() << '\n';
+        return 0;
+      }
       if (!result.selected) {
         std::cerr << "No eligible verified schedule for " << goal << '\n';
         return 1;
       }
-      auto& report = emit->count() ? std::cerr : std::cout;
+      auto& report = emitter ? std::cerr : std::cout;
       report << "Selected " << *result.selected << " (" << result.cycles
              << " cycles)\n";
-      if (emit->count()) std::cout << result.assembly;
+      if (result.kernel) std::cout << result.kernel->source;
       return 0;
     }
     if (modules.size() != 1) {
@@ -121,10 +156,12 @@ int main(int argc, char** argv) {
           "expected one TISA file (use --index for modules)");
     }
     const auto& path = modules.front();
-    if (emit->count()) {
-      std::cout << tisa::schedule::emit_gemmini_file(
+    if (emitter) {
+      const auto artifact = tisa::schedule::emit_kernel_file(
           path, shapes,
-          hardware_option->count() ? std::optional(profile) : std::nullopt);
+          hardware_option->count() ? std::optional(profile) : std::nullopt,
+          *emitter);
+      std::cout << artifact.source;
       return 0;
     }
     if (suggest->count() || optimize->count()) {
