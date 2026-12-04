@@ -1,6 +1,6 @@
 # TVM Relax BYOC for TISA
 
-This uv project maps Relax matmuls to a shared TISA goal. The BYOC partitioner
+This uv project maps supported Relax operations to TISA goals. The BYOC partitioner
 asks `tisa-check` to select an exportable schedule from the target package.
 TVM compiles operations for which the package has no eligible schedule.
 Code generation embeds the selected kernel in a TVM external module.
@@ -54,6 +54,39 @@ The [sample package](../../examples/sample/tvm/matmul.toml) emits portable C++
 that executes the sample ISA schedule in software. Build its graph with
 `tvm_target = "llvm"` and link it with a host C++ compiler. Both packages
 use the same Relax graph and TVM host wrapper.
+
+## Offload 2-D convolution
+
+The [conv2d goal](../../examples/goals/conv2d.tisa) accepts static signed
+`int8` NHWC input, signed `int8` HWIO weights, and a signed `int32` NHWC result.
+It specifies a sliding dot product with wrapping accumulation, implicit zero
+padding, and independent channel groups. Kernel height and width, both
+strides, all four padding values, both dilations, and the number of groups
+are parameters. The contract uses two-dimensional views of the compact
+buffers. In HWIO, the input channel axis contains the channels per group.
+
+Build an ordinary Relax `nn.conv2d` with `data_layout="NHWC"`,
+`kernel_layout="HWIO"`, and `out_dtype="int32"`. Pass the resulting module to
+`partition_for_tisa` and `run_codegen` as above.
+
+- Use `examples/sample/tvm/conv2d.toml` with an LLVM host target to run the
+  generated sample kernels. Its schedule supports padding, dilation and
+  groups when the image and weights together fit in 64 bytes and the
+  output fits in 64 elements.
+- The Gemmini packages use a [schedule](../../examples/gemmini/schedules/conv2d/conv2d.tisa)
+  built from Gemmini tile instructions. It requires zero padding and two
+  output channels per group. The 2×2 Gemmini model has room for 32 input
+  and weight bytes combined and 16 output elements.
+- TVM compiles calls outside the supported types, layouts, shapes or
+  schedule guards through its normal pipeline. Vendors can import the
+  published goal into a new schedule and list the schedule in their
+  target manifest.
+
+Run the convolution integration tests from the repository root.
+
+```sh
+uv run --locked --project integrations/tvm pytest integrations/tvm/tests/test_conv2d.py
+```
 
 ## Run on Chipyard
 

@@ -1,20 +1,22 @@
-"""Translate Relax matmul and partition it when TISA has a kernel."""
+"""Partition Relax operators that have a verified TISA kernel."""
 
 from tvm import relax, tirx
 from tvm.relax.backend.patterns import make_matmul_pattern
+from tvm.relax.dpl import is_op, wildcard
 
-from . import target
-
-
-MATMUL_GOAL = target.REPO / "examples" / "goals" / "matmul.tisa"
+from . import conv2d_host, target
 
 
-def _shape(info, dtype):
+GOALS = target.REPO / "examples" / "goals"
+MATMUL_GOAL = GOALS / "matmul.tisa"
+
+
+def _shape(info, dtype, rank=2):
     if not isinstance(info, relax.TensorType) or info.dtype is None:
         return None
     if str(info.dtype.dtype) != dtype:
         return None
-    if not isinstance(info.shape, relax.ShapeExpr) or len(info.shape.values) != 2:
+    if not isinstance(info.shape, relax.ShapeExpr) or len(info.shape.values) != rank:
         return None
     dims = []
     for dim in info.shape.values:
@@ -35,13 +37,117 @@ def matmul_dimensions(lhs, rhs, output):
     return None
 
 
+def conv2d_shapes(image, weights, output):
+    return (_shape(image, "int8", 4), _shape(weights, "int8", 4),
+            _shape(output, "int32", 4))
+
+
+def _conv2d_parameters(call):
+    attrs = call.attrs
+    if (str(attrs.data_layout), str(attrs.kernel_layout), str(attrs.out_layout)) != (
+        "NHWC", "HWIO", "NHWC",
+    ):
+        return None
+    image, weights, output = conv2d_shapes(*(arg.ty for arg in call.args), call.ty)
+    if any(shape is None or min(shape) <= 0 for shape in (image, weights, output)):
+        return None
+    batch, height, width, channels = image
+    kh, kw, ic, outputs = weights
+    out_batch, oh, ow, out_channels = output
+    groups = int(attrs.groups)
+    if (groups <= 0 or channels != groups * ic or outputs % groups
+            or out_batch != batch or out_channels != outputs):
+        return None
+    sh, sw = map(int, attrs.strides)
+    pt, pl, pb, pr = map(int, attrs.padding)
+    dh, dw = map(int, attrs.dilation)
+    if min(sh, sw, dh, dw) <= 0 or min(pt, pl, pb, pr) < 0:
+        return None
+    if (oh, ow) != ((height + pt + pb - (kh - 1) * dh - 1) // sh + 1,
+                    (width + pl + pr - (kw - 1) * dw - 1) // sw + 1):
+        return None
+    return dict(zip(
+        ("B", "H", "W", "KH", "KW", "IC", "OC", "G", "OH", "OW",
+         "SH", "SW", "PT", "PL", "PB", "PR", "DH", "DW"),
+        (batch, height, width, kh, kw, ic, outputs // groups, groups, oh, ow,
+         sh, sw, pt, pl, pb, pr, dh, dw),
+    ))
+
+
+def _attach_kernels(mod, kernels, key_for, abi):
+    for name, function in mod.functions.items():
+        if not isinstance(function, relax.Function) or function.attrs.get("Codegen") != "tisa":
+            continue
+        if function.attrs.get("tisa.kernel") is not None:
+            continue
+        kernel = kernels[key_for(function)]
+        mod.update_func(name, function.with_attr("tisa.kernel", {
+            "schedule": kernel.schedule,
+            "cycles": str(kernel.cycles),
+            "source": kernel.source,
+            "format": kernel.format,
+            "abi": abi,
+        }))
+    return mod
+
+
+def _tensor_key(dimensions_for):
+    return lambda function: dimensions_for(
+        *(param.ty for param in function.params), function.ret_ty,
+    )
+
+
+def _partition_conv2d(mod, package, checker):
+    kernels = {}
+
+    def supported(context):
+        call = context.annotated_expr["root"]
+        image, weights = call.args
+        params = _conv2d_parameters(call)
+        if params is None or image.same_as(weights) or not conv2d_host.supports(
+            image.ty, weights.ty, call.ty,
+        ):
+            return False
+        key = tuple(params.values())
+        if key not in kernels:
+            kernels[key] = target.select_kernel(
+                GOALS / "conv2d.tisa", "conv2d", params, package, checker,
+            )
+        return kernels[key] is not None
+
+    def key_for(function):
+        calls = []
+
+        def visit(expr):
+            if isinstance(expr, relax.Call) and getattr(expr.op, "name", None) == "relax.nn.conv2d":
+                calls.append(expr)
+
+        relax.analysis.post_order_visit(function.body, visit)
+        root, = calls
+        return tuple(_conv2d_parameters(root).values())
+
+    pattern = is_op("relax.nn.conv2d")(wildcard(), wildcard())
+    partitioned = relax.transform.FuseOpsByPattern(
+        [("tisa.conv2d", pattern, {"root": pattern}, supported)],
+        bind_constants=False,
+        annotate_codegen=True,
+    )(mod)
+    return _attach_kernels(partitioned, kernels, key_for, "conv2d_host")
+
+
 def partition_for_tisa(mod, *, package=target.DEFAULT_TARGET, checker=None):
-    """Translate matmuls to the shared goal and select kernels for one target."""
+    """Select verified kernels for one target."""
+    if any(
+        isinstance(function, relax.Function) and function.attrs.get("Codegen") == "tisa"
+        for function in mod.functions.values()
+    ):
+        raise ValueError("Select a TISA target on the original Relax module")
     if not isinstance(package, target.TargetPackage):
         package = target.TargetPackage.load(package)
     adapter = target.ADAPTERS.get(package.abi)
     if adapter is None:
         raise ValueError(f"Unsupported TVM kernel ABI {package.abi!r}")
+    mod = _partition_conv2d(mod, package, checker)
     kernels = {}
 
     def supported(context):
@@ -64,19 +170,4 @@ def partition_for_tisa(mod, *, package=target.DEFAULT_TARGET, checker=None):
         bind_constants=False,
         annotate_codegen=True,
     )(mod)
-    for name, function in partitioned.functions.items():
-        if not isinstance(function, relax.Function) or function.attrs.get("Codegen") != "tisa":
-            continue
-        if function.attrs.get("tisa.kernel") is not None:
-            raise ValueError("Select a TISA target on the original Relax module")
-        lhs, rhs = function.params
-        dimensions = matmul_dimensions(lhs.ty, rhs.ty, function.ret_ty)
-        kernel = kernels[dimensions]
-        partitioned.update_func(name, function.with_attr("tisa.kernel", {
-            "schedule": kernel.schedule,
-            "cycles": str(kernel.cycles),
-            "source": kernel.source,
-            "format": kernel.format,
-            "abi": package.abi,
-        }))
-    return partitioned
+    return _attach_kernels(partitioned, kernels, _tensor_key(matmul_dimensions), package.abi)

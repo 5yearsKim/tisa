@@ -7,14 +7,23 @@ isaImport: 'import' 'isa' name=ID 'from' PATH;
 goal: 'goal' name=ID ('<' parameters+=ID (',' parameters+=ID)* '>')?
       '(' (inputs+=tensor (',' inputs+=tensor)*)? ')'
       '->' output=tensor ('on' target=ID)? (requirement | constraint | objective)*
-      bodyStart='{' result=ID '[' row=ID ',' col=ID ']' '=' expr '}';
+      bodyStart='{' (result=ID '[' row=ID ',' col=ID ']' '=' expr
+                   | result=ID '=' convolution) '}';
 requirement: 'requires' condition ('&&' condition)*;
 condition: left=scalarExpr comparison right=scalarExpr;
 constraint: 'constraint' metric=ID comparison bound=scalarExpr;
 objective: 'minimize' metric=ID;
 comparison: '<' | '<=' | '==' | '!=' | '>=' | '>';
-tensor: name=ID ':' element=('i8' | 'i32') '[' rows=dimension ',' cols=dimension ']';
+tensor: name=ID ':' element=('i8' | 'i32') '[' rows=scalarExpr ',' cols=scalarExpr ']';
 dimension: UINT | ID;
+convolution: operation=ID '(' image=ID ',' filter=ID ','
+    batch=dimension ',' height=dimension ',' width=dimension ','
+    kernelHeight=dimension ',' kernelWidth=dimension ','
+    inGroup=dimension ',' outGroup=dimension ',' groups=dimension ','
+    outHeight=dimension ',' outWidth=dimension ','
+    strideHeight=dimension ',' strideWidth=dimension ','
+    padTop=dimension ',' padLeft=dimension ',' padBottom=dimension ',' padRight=dimension ','
+    dilationHeight=dimension ',' dilationWidth=dimension ')';
 
 schedule: '@exact'? 'schedule' name=ID 'implements' specification=ID (('uses' | 'on') target=ID)?
           requirement* bodyStart='{' placement* item* '}';

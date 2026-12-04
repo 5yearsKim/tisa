@@ -48,7 +48,8 @@ std::string emit_sample_cpp(
     const verification::TensorBinding& lhs,
     const verification::TensorBinding& rhs,
     const verification::TensorBinding& output,
-    const std::vector<verification::VerificationStep>& steps) {
+    const std::vector<verification::VerificationStep>& steps,
+    std::string_view symbol) {
   const auto lhs_size = checked_size(lhs, "host_i8", core::Element::kI8);
   const auto rhs_size = checked_size(rhs, "host_i8", core::Element::kI8);
   const auto output_size = checked_size(output, "host_i32", core::Element::kI32);
@@ -59,7 +60,7 @@ std::string emit_sample_cpp(
   source << R"cpp(#include <stdint.h>
 #include <string.h>
 
-extern "C" void tisa_matmul(const int8_t* a, const int8_t* b, int32_t* c) {
+extern "C" void )cpp" << symbol << R"cpp((const int8_t* a, const int8_t* b, int32_t* c) {
   int8_t host_i8[64]{};
   uint32_t host_i32[64]{};
   int8_t spad[2][2][2]{};

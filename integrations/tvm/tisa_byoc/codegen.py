@@ -5,11 +5,15 @@ import logging
 from tvm import relax
 from tvm_ffi import get_global_func, register_global_func
 
-from .partition import matmul_dimensions
+from . import conv2d_host
+from .partition import conv2d_shapes, matmul_dimensions
 from .target import ADAPTERS, DEFAULT_ABI
 
 
 _LOG = logging.getLogger(__name__)
+_OPERATOR_ABIS = {
+    "conv2d_host": (conv2d_host, conv2d_shapes),
+}
 
 
 @register_global_func("relax.ext.tisa")
@@ -21,10 +25,13 @@ def _compile(functions, _options, _constant_names):
         kernel = function.attrs.get("tisa.kernel")
         if kernel is None:
             raise ValueError(f"Missing TISA kernel for {symbol}. Use partition_for_tisa first.")
-        lhs, rhs = function.params
-        dimensions = matmul_dimensions(lhs.ty, rhs.ty, function.ret_ty)
         _LOG.info("%s uses %s (%s estimated cycles)", symbol, kernel["schedule"], kernel["cycles"])
-        adapter = ADAPTERS[str(kernel.get("abi", DEFAULT_ABI))]
+        abi = str(kernel.get("abi", DEFAULT_ABI))
+        if abi in _OPERATOR_ABIS:
+            adapter, dimensions_for = _OPERATOR_ABIS[abi]
+        else:
+            adapter, dimensions_for = ADAPTERS[abi], matmul_dimensions
+        dimensions = dimensions_for(*(param.ty for param in function.params), function.ret_ty)
         kernel_source = kernel["source"] if "source" in kernel else kernel["assembly"]
         source = adapter.module_source(
             symbol, dimensions, str(kernel_source), str(kernel.get("format", "assembly"))

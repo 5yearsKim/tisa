@@ -23,12 +23,13 @@ std::optional<std::uint64_t> gemmini_host_base(std::string_view bank);
 void validate_gemmini_matmul_buffers(const std::vector<Command>& commands,
                                      const BufferSizes& sizes);
 
-// The emitted RV64 C ABI is tisa_matmul(a, b, c) or
+// By default, the emitted RV64 C ABI is tisa_matmul(a, b, c) or
 // tisa_matmul_add(a, b, c, d) when an i32 addend is present.
 // With buffer sizes, invalid pointer ranges return before issuing commands.
 std::string emit_gemmini_assembly(
     const ValidatedProgram& isa, const std::vector<Command>& commands,
-    std::optional<BufferSizes> buffer_sizes = std::nullopt);
+    std::optional<BufferSizes> buffer_sizes = std::nullopt,
+    std::string_view symbol = {});
 
 // Map the caller's dense buffers into the profile's modeled host memory.
 std::vector<std::int32_t> simulate_gemmini(const ValidatedProgram& isa,

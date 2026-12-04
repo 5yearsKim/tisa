@@ -72,7 +72,9 @@ KernelArtifact emit_kernel(
   if (emitter == KernelEmitter::kGemmini) {
     codegen::validate_gemmini_matmul_buffers(commands, *buffer_sizes);
     return {"assembly",
-            codegen::emit_gemmini_assembly(isa, commands, buffer_sizes)};
+            codegen::emit_gemmini_assembly(
+                isa, commands, buffer_sizes,
+                goal->convolution() ? "tisa_conv2d" : "")};
   }
   if (goal->inputs.size() != 2) {
     throw std::invalid_argument("sample export requires two inputs");
@@ -81,7 +83,8 @@ KernelArtifact emit_kernel(
   return {"c++", codegen::emit_sample_cpp(
                      inputs.at(goal->inputs[0]->name->getText()),
                      inputs.at(goal->inputs[1]->name->getText()),
-                     prepared.goal.output, prepared.steps)};
+                     prepared.goal.output, prepared.steps,
+                     goal->convolution() ? "tisa_conv2d" : "tisa_matmul")};
 }
 
 OptimizationResult analyze_file(
