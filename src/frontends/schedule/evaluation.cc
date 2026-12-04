@@ -731,13 +731,10 @@ GoalPolicy prepare_goal_policy(ScheduleParser::GoalContext* goal,
   if (objectives.size() > 1) {
     fail(objectives[1]->getStart(), "a goal may declare only one objective");
   }
-  const auto check_metric = [&](const antlr4::Token* metric) {
+  const auto check_metric = [](const antlr4::Token* metric) {
     if (metric->getText() != "cycles") {
       fail(metric, "unknown schedule metric '" + metric->getText() + "'");
     }
-    if (!has_hardware)
-      fail(metric,
-           "evaluating cycles requires a goal hardware target or --hardware");
   };
   GoalPolicy policy;
   if (!objectives.empty()) {
@@ -746,6 +743,9 @@ GoalPolicy prepare_goal_policy(ScheduleParser::GoalContext* goal,
   }
   for (auto* constraint : goal->constraint()) {
     check_metric(constraint->metric);
+    if (!has_hardware)
+      fail(constraint->metric,
+           "evaluating cycles requires a goal hardware target or --hardware");
     policy.bounds.emplace_back(constraint, inputs.evaluate(constraint->bound));
   }
   return policy;

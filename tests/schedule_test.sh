@@ -123,7 +123,7 @@ check_failure 'requires failed: M <= 2' "$bounded" --shape M=3,K=2,N=2 --hardwar
 sed -e '/minimize cycles/d' -e '/on sample_v1/d' -e '1cimport isa sample from "instructions.tisa"' "$bounded" > "$work/changed.tisa"
 check_failure 'cycles requires a goal hardware target or --hardware' "$work/changed.tisa" --shape "$shape"
 sed -e '/constraint cycles/d' -e '/on sample_v1/d' -e '1cimport isa sample from "instructions.tisa"' "$bounded" > "$work/changed.tisa"
-check_failure 'cycles requires a goal hardware target or --hardware' "$work/changed.tisa" --shape "$shape"
+"$checker" "$work/changed.tisa" --shape "$shape" | grep -Fx "Verified matmul_one_tile for $shape"
 sed -e '/minimize cycles/d' -e '/constraint cycles/d' "$bounded" > "$work/changed.tisa"
 "$checker" "$work/changed.tisa" --shape "$shape" | grep -Fx "Verified matmul_one_tile for $shape"
 sed 's/cycles <= 300/cycles <= 230/' "$bounded" > "$work/changed.tisa"

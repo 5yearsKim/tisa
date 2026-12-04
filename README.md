@@ -7,6 +7,9 @@ instructions and imports the shared bank layout from
 [Gemmini example](examples/gemmini/README.md) models a weight-stationary command
 sequence and its data movement. The caller supplies the initial bank values.
 
+The [Python DSL](python/README.md) uses uv and emits TISA modules for the
+existing validator, simulator, and schedule checker.
+
 The [TVM Relax BYOC integration](integrations/tvm/README.md) offloads supported
 matmuls to TISA-generated Gemmini kernels.
 
@@ -178,8 +181,9 @@ or `>`. Use `&&` or multiple clauses to require every condition.
 `constraint` compares a schedule metric against an integer expression
 that may depend on the shape. Every constraint must hold. Currently the
 available metric is `cycles`, evaluated using the goal's hardware target or the CLI override.
-`minimize cycles` declares the objective and reports the verified schedule's
-score. Checking one schedule gives a score for that candidate.
+`minimize cycles` declares the objective. With a hardware profile, checking
+one schedule reports the score for that candidate. Without a hardware profile,
+the checker verifies correctness and defers the objective.
 
 ```sh
 bazel run //:tisa-check -- examples/sample/matmul_bounded.tisa \

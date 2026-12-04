@@ -1,0 +1,29 @@
+"""The signature and contract of a Python goal."""
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from ..state_layout import StateFieldType
+
+if TYPE_CHECKING:
+    from ..isa import ISA
+
+
+@dataclass(frozen=True)
+class Tensor:
+    name: str
+    layout: StateFieldType
+
+
+@dataclass(frozen=True)
+class GoalDefinition:
+    isa: "ISA"
+    name: str
+    dimensions: tuple[str, ...]
+    inputs: tuple[Tensor, ...]
+    output: Tensor
+    requirements: tuple[str, ...]
+    objective: str | None
+    row: str
+    column: str
+    expression: str
