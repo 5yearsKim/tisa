@@ -20,12 +20,12 @@ using Json = nlohmann::json;
 
 constexpr int kIndexVersion = 1;
 
-Integer read_cycles(const Json& value) {
+Integer read_metric(const Json& value) {
   const auto digits =
       value.is_string() ? value.get<std::string>() : value.dump();
   if (digits.empty() ||
       digits.find_first_not_of("0123456789") != std::string::npos) {
-    throw std::invalid_argument("invalid cycle count in schedule index");
+    throw std::invalid_argument("invalid cost metric in schedule index");
   }
   return Integer(digits);
 }
@@ -194,8 +194,16 @@ std::optional<CachedCost> ScheduleIndex::Evaluation::find_cost(
        index_.data_->evaluations(schedule_).at(position_).at("costs")) {
     if (cost.at("version") == key.version &&
         cost.at("profile") == key.profile) {
-      return CachedCost{cost.at("hardware").get<std::string>(),
-                        read_cycles(cost.at("metrics").at("cycles"))};
+      const auto& metrics = cost.at("metrics");
+      CachedCost cached{cost.at("hardware").get<std::string>(),
+                        read_metric(metrics.at("cycles")), std::nullopt};
+      if (metrics.contains("host_bytes")) {
+        cached.memory =
+            MemoryCost{read_metric(metrics.at("host_bytes")),
+                       read_metric(metrics.at("peak_scratchpad_bytes")),
+                       read_metric(metrics.at("peak_accumulator_bytes"))};
+      }
+      return cached;
     }
   }
   return std::nullopt;
@@ -203,14 +211,24 @@ std::optional<CachedCost> ScheduleIndex::Evaluation::find_cost(
 
 void ScheduleIndex::Evaluation::record_cost(const CostKey& key,
                                             const CachedCost& cost) {
-  const Json cycles = cost.cycles <= std::numeric_limits<std::uint64_t>::max()
-                          ? Json(cost.cycles.convert_to<std::uint64_t>())
-                          : Json(cost.cycles.str());
+  const auto metric = [](const Integer& value) {
+    return value <= std::numeric_limits<std::uint64_t>::max()
+               ? Json(value.convert_to<std::uint64_t>())
+               : Json(value.str());
+  };
+  Json metrics = {{"cycles", metric(cost.cycles)}};
+  if (cost.memory) {
+    metrics["host_bytes"] = metric(cost.memory->host_bytes);
+    metrics["peak_scratchpad_bytes"] =
+        metric(cost.memory->peak_scratchpad_bytes);
+    metrics["peak_accumulator_bytes"] =
+        metric(cost.memory->peak_accumulator_bytes);
+  }
   index_.data_->evaluations(schedule_).at(position_).at("costs").push_back(
       {{"version", key.version},
        {"profile", key.profile},
        {"hardware", cost.hardware},
-       {"metrics", {{"cycles", cycles}}}});
+       {"metrics", std::move(metrics)}});
 }
 
 void ScheduleIndex::save() const {

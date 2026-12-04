@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/frontends/schedule/cost.h"
 #include "src/integer.h"
 
 namespace tisa::schedule {
@@ -41,6 +42,7 @@ struct CostKey {
 struct CachedCost {
   std::string hardware;
   Integer cycles;
+  std::optional<MemoryCost> memory;
 };
 
 // The index is both a build artifact and a local cache. Hold the lock while

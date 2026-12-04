@@ -16,11 +16,24 @@ struct InstructionCost {
   Integer cycles = 0;
 };
 
+struct MemoryCost {
+  Integer host_bytes = 0;
+  Integer peak_scratchpad_bytes = 0;
+  Integer peak_accumulator_bytes = 0;
+};
+
+struct CommandTiming {
+  std::string instruction;
+  Integer issue, start, finish;
+};
+
 struct CostEstimate {
   std::string hardware;
   std::map<std::string, InstructionCost> instructions;
   Integer cycles = 0;
   Integer kernel_overhead = 0;
+  std::optional<MemoryCost> memory;
+  std::vector<CommandTiming> timeline;
 };
 
 struct Memory {
@@ -35,6 +48,10 @@ struct GemminiMatmulTiming {
   Integer loop_bias = 0;
 };
 
+struct GemminiResources {
+  Integer issue_interval, macs_per_cycle;
+};
+
 struct HardwareProfile {
   std::filesystem::path path;
   std::string name;
@@ -42,7 +59,16 @@ struct HardwareProfile {
   std::map<std::string, std::string> mapping;
   std::map<std::string, Integer> instruction_cycles;
   std::optional<GemminiMatmulTiming> gemmini_matmul;
+  std::optional<GemminiResources> gemmini_resources;
 };
+
+Integer memory_access_cycles(const Memory& memory, const Integer& rows,
+                             const Integer& row_bytes,
+                             const Integer& stride_bytes, bool write);
+
+CostEstimate estimate_gemmini_resources(
+    const HardwareProfile& profile,
+    const std::vector<core::InstructionStep>& steps);
 
 struct ViewCopy {
   const core::View& source;
