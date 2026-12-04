@@ -12,10 +12,10 @@ _TEMPLATE = Template(files(__package__).joinpath("matmul_host_wrapper.cc.in").re
 _BUFFER_HELPERS = files(__package__).joinpath("buffer_helpers.cc.in").read_text()
 
 
-def supports(lhs, rhs, output):
+def supports(*types):
     return all(
         info.vdevice is None or info.vdevice.target.kind.name in ("llvm", "c")
-        for info in (lhs, rhs, output)
+        for info in types
     )
 
 

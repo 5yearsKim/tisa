@@ -33,6 +33,7 @@ void test_sample(const tisa::ValidatedProgram& isa) {
                     {"acc", {42, 42, 42, 42, max, max, max, max}},
                     {"buf", {10, 20, 30, 40, 50, 60}},
                     {"host_i8", std::vector<std::int32_t>(64)},
+                    {"softmax_scratch", std::vector<std::int32_t>(4)},
                     {"host_i32", std::vector<std::int32_t>(64)}};
   auto reference = state;
   const auto run = [&](const tisa::core::Transition& transition,

@@ -99,6 +99,13 @@ Single-schedule checking accepts an inline goal or an imported goal. The goal us
 half-open sum ranges and exact integer arithmetic.
 `i32` and `wrap_i32` convert to signed 32-bit values with wraparound.
 
+The [row-wise Q7 softmax goal](examples/goals/softmax_q7.tisa) specifies
+accuracy with `ensure weights within 1 of 127 * softmax(logits / D)`.
+For each row, the checker proves that each output is in `0..127` and at most
+one count from its ideal scaled probability. `D` is the number of integer
+logit units per real unit. Run `bazel test //:softmax_contract_test` for
+examples of accepted schedules and a rejected schedule with a counterexample.
+
 ### Verify a tiled schedule
 
 The [tiled matmul example](examples/sample/matmul.tisa) imports its hardware once.

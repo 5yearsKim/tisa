@@ -52,6 +52,7 @@ indexAtom
     | name=ID
     | '$' registerName=ID ('[' registerIndex=indexExpr ']')?
     | '(' indexExpr ')'
+    | 'floor_div' '(' indexExpr ',' indexExpr ')'
     | 'select_eq' '(' indexExpr ',' indexExpr ',' indexExpr ',' indexExpr ')'
     ;
 expression: primary ('+' primary)*;

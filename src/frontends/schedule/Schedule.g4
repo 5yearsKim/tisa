@@ -8,7 +8,9 @@ goal: 'goal' name=ID ('<' parameters+=ID (',' parameters+=ID)* '>')?
       '(' (inputs+=tensor (',' inputs+=tensor)*)? ')'
       '->' output=tensor ('on' target=ID)? (requirement | constraint | objective)*
       bodyStart='{' (result=ID '[' row=ID ',' col=ID ']' '=' expr
-                   | result=ID '=' convolution) '}';
+                   | result=ID '=' convolution
+                   | 'ensure' result=ID 'within' tolerance=UINT 'of' scale=UINT '*'
+                     operation=ID '(' logits=ID ('/' units=dimension)? ')') '}';
 requirement: 'requires' condition ('&&' condition)*;
 condition: left=scalarExpr comparison right=scalarExpr;
 constraint: 'constraint' metric=ID comparison bound=scalarExpr;

@@ -136,6 +136,45 @@ def test_attention_offload_follows_target_package():
         assert run_codegen(mod)["main"].script().count("R.call_dps_packed") == len(expected)
 
 
+def test_attention_offloads_verified_softmax_prefixes(tmp_path):
+    graph = make_attention(approximate_softmax=True)
+    matmul_only = partition_for_tisa(
+        graph, package=SAMPLE_TARGET, allow_approximate_softmax=True,
+    )
+    assert matmul_only["main"].script().count("R.nn.softmax") == 4
+
+    mod = partition_for_tisa(
+        graph, package=SAMPLE_TARGET.with_name("attention.toml"),
+        allow_approximate_softmax=True,
+    )
+    kernels = [
+        function.attrs["tisa.kernel"]
+        for function in mod.functions.values()
+        if function.attrs.get("tisa.kernel") is not None
+    ]
+    assert sorted(str(kernel["abi"]) for kernel in kernels) == [
+        "matmul_host", "matmul_host", *["softmax_host"] * 4,
+    ]
+    library = str(tmp_path / "attention.so")
+    relax.build(run_codegen(mod), target="llvm").export_library(library)
+    vm = relax.VirtualMachine(tvm.runtime.load_module(library), tvm.cpu())
+
+    # One-hot columns in V expose each of the four weights independently.
+    q = np.tile(np.array([1, 0, 0, 0], dtype=np.int8), (4, 1))
+    k = np.zeros((4, 4), dtype=np.int8)
+    k[:, 0] = [0, -1, -3, -18]
+    q, k = tvm.runtime.tensor(q), tvm.runtime.tensor(k)
+    v = np.eye(4, dtype=np.int8)
+    weights = np.concatenate([
+        vm["main"](q, k, tvm.runtime.tensor(v[:, start:start + 2].copy())).numpy()
+        for start in (0, 2)
+    ], axis=1)
+    for row in range(4):
+        prefix = np.exp(np.array([0, -1, -3, -18])[:row + 1] / 2)
+        assert np.all(np.abs(weights[row, :row + 1] - 127 * prefix / prefix.sum()) <= 1)
+        np.testing.assert_array_equal(weights[row, row + 1:], 0)
+
+
 def test_invalid_eligible_schedule_reports_an_error(tmp_path):
     package = target.TargetPackage.load(target.DEFAULT_TARGET)
     source = package.schedules[0]

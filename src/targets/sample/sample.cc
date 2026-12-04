@@ -110,4 +110,61 @@ extern "C" void )cpp" << symbol << R"cpp((const int8_t* a, const int8_t* b, int3
   return source.str();
 }
 
+std::string emit_sample_softmax_cpp(
+    const verification::TensorBinding& logits,
+    const verification::TensorBinding& weights,
+    const std::vector<verification::VerificationStep>& steps) {
+  const auto input_size = checked_size(logits, "host_i32", core::Element::kI32);
+  const auto output_size = checked_size(weights, "host_i8", core::Element::kI8);
+  std::ostringstream source;
+  source << R"cpp(#include <stdint.h>
+#include <string.h>
+
+extern "C" void tisa_softmax_q7(const int32_t* logits, int8_t* weights) {
+  int32_t host_i32[64]{};
+  int8_t host_i8[64]{};
+  int32_t scratch[4]{};
+  auto softmax_exp = [&](unsigned src, unsigned count) {
+    int64_t peak = host_i32[src];
+    for (unsigned i = 1; i < count; ++i) {
+      if (peak < host_i32[src + i]) peak = host_i32[src + i];
+    }
+
+    // Fixed-point exponentials from the sample ISA instruction.
+    constexpr int32_t exp_half[] = {
+        65536, 39750, 24109, 14623, 8869, 5380, 3263, 1979, 1200,
+        728, 442, 268, 162, 99, 60, 36, 22,
+    };
+    constexpr int64_t table_size = sizeof(exp_half) / sizeof(*exp_half);
+    for (unsigned i = 0; i < count; ++i) {
+      const int64_t gap = peak - host_i32[src + i];
+      scratch[i] = gap < table_size ? exp_half[gap] : 0;
+    }
+  };
+  auto softmax_norm = [&](unsigned dst, unsigned count) {
+    int32_t total = 0;
+    for (unsigned i = 0; i < count; ++i) total += scratch[i];
+    for (unsigned i = 0; i < count; ++i) {
+      host_i8[dst + i] =
+          static_cast<int8_t>((254 * scratch[i] + total) / (2 * total));
+    }
+  };
+)cpp";
+  source << "  memcpy(host_i32 + " << logits.offset << ", logits, "
+         << input_size << " * sizeof(*logits));\n";
+  for (const auto& step : steps) {
+    const auto& name = step.instruction.name;
+    const auto& args = step.operands;
+    if ((name != "softmax_exp" && name != "softmax_norm") || args.size() != 2 ||
+        args[0] < 0 || args[1] < 1 || args[1] > 4 || args[0] + args[1] > 64) {
+      throw std::invalid_argument("cannot export sample softmax instruction '" +
+                                  name + "'");
+    }
+    source << "  " << name << '(' << args[0] << ", " << args[1] << ");\n";
+  }
+  source << "  memcpy(weights, host_i8 + " << weights.offset << ", "
+         << output_size << ");\n}\n";
+  return source.str();
+}
+
 }  // namespace tisa::codegen

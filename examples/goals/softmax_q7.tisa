@@ -1,0 +1,7 @@
+// Each row is independent. D integer logit units represent 1.0.
+// For a single row use R=1. Pass the visible row prefix for causal attention.
+goal softmax_q7<R,N,D>(logits: i32[R,N]) -> weights: i8[R,N]
+  requires 1 <= R && 1 <= N && 1 <= D
+{
+  ensure weights within 1 of 127 * softmax(logits / D)
+}

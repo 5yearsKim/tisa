@@ -5,13 +5,14 @@ import logging
 from tvm import relax
 from tvm_ffi import get_global_func, register_global_func
 
-from . import conv2d_host
-from .partition import conv2d_shapes, matmul_dimensions
+from . import conv2d_host, softmax_host
+from .partition import conv2d_shapes, matmul_dimensions, softmax_dimensions
 from .target import ADAPTERS, DEFAULT_ABI
 
 
 _LOG = logging.getLogger(__name__)
 _OPERATOR_ABIS = {
+    "softmax_host": (softmax_host, softmax_dimensions),
     "conv2d_host": (conv2d_host, conv2d_shapes),
 }
 
