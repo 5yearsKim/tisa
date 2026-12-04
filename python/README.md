@@ -31,14 +31,15 @@ The simulator takes initial values at execution time. To reuse a native state
 file, pass `state=path` to `tisa.ISA`.
 
 The sample combines [its state layout](examples/state.py) with
-[slice copy and tile multiply-accumulate](examples/sample.py). The tests generate
-temporary ISA modules for comparison with the native simulator.
+[slice copy and tile multiply-accumulate](examples/sample.py).
 
 ```bash
-bazel build //:tisa
 cd python
 uv run python -m unittest discover -s tests -v
 ```
+
+The optional native simulator comparison tests run when the repository has a
+`bazel-bin/tisa` executable.
 
 ## Instruction definitions
 
@@ -75,14 +76,49 @@ state the output equation. Attach an ordered schedule with
 source so loop bounds can remain symbolic. [Goal](examples/goal.py) ·
 [Schedule](examples/schedule.py)
 
-Run the checker on a shape that exercises partial tiles.
+Use `tisa.check_schedule` to prove that a schedule meets its goal for every
+valid input and initial bank state at the supplied shape. The checker uses
+`z3-solver` directly, returns `True` on proof, raises `ValueError` for invalid
+operations or a counterexample, and raises `RuntimeError` if Z3 is inconclusive.
+Each solver query has a five-second timeout. `tisa.check` also runs this proof.
 
-```bash
-bazel build //:tisa-check
-cd python
-uv run python -c 'from examples.schedule import matmul_tiled; import tisa; print(tisa.check(matmul_tiled, shape={"M": 3, "K": 3, "N": 3}, checker="../bazel-bin/tisa-check").stdout)'
+```python
+import tisa
+from examples.schedule import matmul_tiled
+
+tisa.check_schedule(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 ```
 
-`tisa.check` uses temporary native modules and verifies correctness using the
-ISA semantics. Cycle estimation in the native checker requires a hardware
-profile bound to the same emitted ISA.
+Use `tisa.test_schedule` to run one concrete case with supplied signed integer
+matrices. Other bank elements start at one.
+
+```python
+tisa.test_schedule(
+    matmul_tiled,
+    shape={"M": 1, "K": 2, "N": 1},
+    inputs={"A": [[2, 3]], "B": [[4], [5]]},
+)
+```
+
+## Estimating hardware cycles
+
+Declare memories and MAC arrays in a `@tisa.hardware` class. Bind state bank
+names to memories and matrix instruction names to arrays with a Python
+dictionary. [Chip declaration](examples/hardware.py) · [Mapping](examples/run.py)
+
+```python
+target = sample.map_hardware(chip, mapping=mapping)
+result = target.build(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
+print(result.cycles, result.by_instruction)
+```
+
+The Python estimator expands the schedule for the given shape and derives
+memory traffic and MAC counts from instruction equations. It sums instruction
+cycles serially, merges contiguous rows into one memory transaction, and charges
+separate transactions for strided rows. The array's MAC rate includes local
+operand delivery and accumulator updates. Use `tisa.check` for goal verification.
+
+```bash
+cd python
+uv run python -m examples.run
+```

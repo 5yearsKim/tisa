@@ -8,6 +8,7 @@ from ..dimensions import Dimension, format_dimension
 from ..state_layout import StateFieldType
 from ..syntax import validate_identifier
 from .definition import GoalDefinition, Tensor
+from .expression import Binary, Cast, Constant, Element, Sum
 
 
 def compile_goal(isa, name, function):
@@ -142,22 +143,22 @@ class GoalBody:
         raise self.source.error(node, "expected a tensor element indexed by row and column")
 
     def expression(self, node):
-        return self.scalar(node, self.expression_operand)
-
-    def expression_operand(self, node):
+        if isinstance(node, ast.BinOp) and type(node.op) in BINARY_OPERATORS:
+            return Binary(self.expression(node.left), BINARY_OPERATORS[type(node.op)],
+                          self.expression(node.right))
         if isinstance(node, ast.Name) and node.id in self.locals:
             return self.locals[node.id]
         if isinstance(node, ast.Constant) and type(node.value) is int:
-            return str(node.value)
+            return Constant(node.value)
         if isinstance(node, ast.Subscript):
             name, indices = self.tensor_element(node)
             if name == self.output.name:
                 raise self.source.error(node, "the goal expression may only read input tensors")
-            return f"{name}[{','.join(indices)}]"
+            return Element(name, *indices)
         if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
             command = self.source.tisa_command(node.func, self.local_names)
             if command in ("i32", "wrap_i32"):
-                return f"{command}({self.expression(node.args[0])})"
+                return Cast(command, self.expression(node.args[0]))
             if self.source.is_builtin(node.func, "sum", self.local_names):
                 return self.reduction(node.args[0])
         raise self.source.error(node, "unsupported goal expression")
@@ -172,7 +173,7 @@ class GoalBody:
         index = self.bind_index(generator.target)
         value = self.expression(node.elt)
         self.indices.remove(index)
-        return f"sum {index} in 0..{upper} {{ {value} }}"
+        return Sum(index, upper, value)
 
     def compile(self):
         statements = self.source.node.body

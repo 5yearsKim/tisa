@@ -1,16 +1,21 @@
-import subprocess
 import unittest
 from dataclasses import replace
-from pathlib import Path
 
 import tisa
 from examples.goal import M, K, N, matmul
 from examples.sample import sample
 from examples.schedule import matmul_tiled
 from tisa.emit import format_goal
-from tisa.schedules.definition import Invocation, Loop
+from tisa.schedules.definition import Invocation, Loop, Overwrite
 
-CHECKER = Path(__file__).resolve().parents[2] / "bazel-bin/tisa-check"
+
+def remove_zero(statements):
+    return tuple(
+        replace(statement, body=remove_zero(statement.body))
+        if isinstance(statement, Loop) else statement
+        for statement in statements
+        if not isinstance(statement, Invocation) or statement.name != "zero"
+    )
 
 
 class GoalScheduleTest(unittest.TestCase):
@@ -36,21 +41,123 @@ class GoalScheduleTest(unittest.TestCase):
             def misspelled(A, B, *, C):
                 sample.zmma(0, 0, 1)
 
-    @unittest.skipUnless(CHECKER.is_file(), "build //:tisa-check to verify schedules")
-    def test_partial_tiles_and_old_accumulator(self):
+    def test_concrete_schedule_on_partial_tiles(self):
         shape = {"M": 3, "K": 3, "N": 3}
-        verified = tisa.check(matmul_tiled, shape=shape, checker=CHECKER)
-        self.assertIn("Verified matmul_tiled for M=3,K=3,N=3", verified.stdout)
-
-        def remove_zero(statements):
-            return tuple(
-                replace(statement, body=remove_zero(statement.body))
-                if isinstance(statement, Loop) else statement
-                for statement in statements
-                if not isinstance(statement, Invocation) or statement.name != "zero"
-            )
-
+        inputs = {"A": [[1, -2, 3], [4, 0, 6], [-7, 8, 9]],
+                  "B": [[2, -3, 0], [1, 2, 4], [0, -2, 2]]}
+        self.assertTrue(tisa.test_schedule(matmul_tiled, inputs=inputs, shape=shape))
         broken = replace(matmul_tiled, body=remove_zero(matmul_tiled.body))
-        with self.assertRaises(subprocess.CalledProcessError) as failure:
-            tisa.check(broken, shape=shape, checker=CHECKER)
-        self.assertIn("counterexample", failure.exception.stderr)
+        with self.assertRaisesRegex(ValueError, r"C\[0,0\]: expected 0, got 1"):
+            tisa.test_schedule(broken, inputs=inputs, shape=shape)
+
+    def test_concrete_schedule_inputs_and_unwritten_output(self):
+        shape = {"M": 1, "K": 1, "N": 1}
+        for inputs, message in (
+            ({"A": [[1]]}, "exactly these tensors"),
+            ({"A": [1], "B": [[1]]}, "shape 1 x 1"),
+            ({"A": [[128]], "B": [[1]]}, "outside i8"),
+        ):
+            with self.subTest(inputs=inputs), self.assertRaisesRegex(ValueError, message):
+                tisa.test_schedule(matmul_tiled, inputs=inputs, shape=shape)
+        with self.assertRaisesRegex(ValueError, "expected 1, got unwritten"):
+            tisa.test_schedule(replace(matmul_tiled, body=()), shape=shape,
+                                inputs={"A": [[1]], "B": [[1]]})
+
+    def test_simultaneous_writes_to_shared_tensor_bank(self):
+        @tisa.state
+        class Layout:
+            buf: tisa.i32[8]
+
+        isa = tisa.ISA("transpose", state=Layout)
+
+        @isa.instruction
+        def copy(src: tisa.u32, dst: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(src + 4 <= 8, dst + 4 <= 8)
+            tisa.reads(s.buf[src:src + 4])
+            tisa.writes(s.buf[dst:dst + 4])
+            s.buf.next[dst:dst + 4] = s.buf[src:src + 4]
+
+        @isa.instruction
+        def swap(a: tisa.u32, b: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(a < 8, b < 8)
+            tisa.reads(s.buf[a], s.buf[b])
+            tisa.writes(s.buf[a], s.buf[b])
+            s.buf.next[a] = s.buf[b]
+            s.buf.next[b] = s.buf[a]
+
+        @isa.goal
+        def transpose(A: tisa.i32[2, 2], *, C: tisa.i32[2, 2]):
+            for i in range(2):
+                for j in range(2):
+                    tisa.ensure(C[i, j] == A[j, i])
+
+        @isa.schedule(implements=transpose)
+        def transpose_copy(A, *, C):
+            s = tisa.get_state()
+            tisa.place(A, in_bank=s.buf)
+            tisa.place(C, in_bank=s.buf)
+            isa.copy(tisa.base(A), tisa.base(C))
+            isa.swap(tisa.base(C) + 1, tisa.base(C) + 2)
+
+        self.assertTrue(tisa.test_schedule(transpose_copy, inputs={"A": [[1, 2], [3, 4]]}))
+
+        self.assertTrue(tisa.check_schedule(transpose_copy))
+
+    def test_symbolic_partial_tiles_and_old_accumulator(self):
+        self.assertTrue(tisa.check_schedule(matmul_tiled, shape={"M": 3, "K": 3, "N": 3}))
+        shape = {"M": 2, "K": 2, "N": 2}
+        self.assertTrue(tisa.check(matmul_tiled, shape=shape))
+        broken = replace(matmul_tiled, body=remove_zero(matmul_tiled.body))
+        with self.assertRaisesRegex(ValueError, r"counterexample at C\[.*acc\["):
+            tisa.check_schedule(broken, shape=shape)
+
+    def test_symbolic_preserves_state_outside_overwrite_regions(self):
+        body = tuple(stmt for stmt in matmul_tiled.body if not isinstance(stmt, Overwrite))
+        with self.assertRaisesRegex(ValueError, r"counterexample at \$"):
+            tisa.check_schedule(replace(matmul_tiled, body=body), shape={"M": 1, "K": 1, "N": 1})
+
+    def test_symbolic_write_overflow_and_out_of_bounds(self):
+        @tisa.state
+        class Layout:
+            buf: tisa.i32[2]
+
+        isa = tisa.ISA("doubler", state=Layout)
+
+        @isa.instruction
+        def double(dst: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(dst <= 2)
+            tisa.reads(s.buf[0])
+            tisa.writes(s.buf[dst])
+            s.buf.next[dst] = s.buf[0] + s.buf[0]
+
+        @isa.instruction
+        def double_wrapped(dst: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(dst <= 2)
+            tisa.reads(s.buf[0])
+            tisa.writes(s.buf[dst])
+            s.buf.next[dst] = tisa.wrap_i32(s.buf[0] + s.buf[0])
+
+        @isa.goal
+        def doubled(A: tisa.i32[1, 1], *, C: tisa.i32[1, 1]):
+            for i in range(1):
+                for j in range(1):
+                    tisa.ensure(C[i, j] == tisa.wrap_i32(A[i, j] + A[i, j]))
+
+        @isa.schedule(implements=doubled)
+        def wrapped(A, *, C):
+            s = tisa.get_state()
+            tisa.place(A, in_bank=s.buf)
+            tisa.place(C, in_bank=s.buf)
+            isa.double_wrapped(tisa.base(C))
+
+        self.assertTrue(tisa.check_schedule(wrapped))
+        for invocation, message in (
+            (Invocation("double", ("1",)), "double.*value outside i32.*counterexample"),
+            (Invocation("double_wrapped", ("2",)), "double_wrapped.*index exceeds bank"),
+        ):
+            with self.subTest(invocation=invocation), self.assertRaisesRegex(ValueError, message):
+                tisa.check_schedule(replace(wrapped, body=(invocation,)))

@@ -87,6 +87,11 @@ def matmul_int(a, b):
     return Tile(f"matmul_int({left}, {right})")
 
 
+def signed_i32(value):
+    """Wrap an integer to the signed 32-bit range."""
+    return ((value + (1 << 31)) % (1 << 32)) - (1 << 31)
+
+
 def wrap_i32(value):
     return Tile(f"wrap_i32({format_tile_expression(value)})")
 

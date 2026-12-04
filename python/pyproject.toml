@@ -3,7 +3,9 @@ name = "tisa-dsl"
 version = "0.1.0"
 description = "Python frontend for TISA instruction definitions"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "z3-solver>=5.4.2.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.11,<0.13"]

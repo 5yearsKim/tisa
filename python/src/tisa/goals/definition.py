@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .expression import Expression
 from ..state_layout import StateFieldType
 
 if TYPE_CHECKING:
@@ -26,4 +27,8 @@ class GoalDefinition:
     objective: str | None
     row: str
     column: str
-    expression: str
+    formula: Expression
+
+    @property
+    def expression(self):
+        return str(self.formula)
