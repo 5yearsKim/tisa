@@ -2,6 +2,7 @@ state {
   spad: Tile<i8, 2, 2>[2]
   acc:  Tile<i32, 2, 2>[2]
   buf:  i8[6]
+  softmax_scratch: i32[4]
   host_i8:  i8[64]
   host_i32: i32[64]
 }

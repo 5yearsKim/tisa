@@ -17,6 +17,11 @@ std::string emit_sample_cpp(
     const std::vector<verification::VerificationStep>& steps,
     std::string_view symbol = "tisa_matmul");
 
+std::string emit_sample_softmax_cpp(
+    const verification::TensorBinding& logits,
+    const verification::TensorBinding& weights,
+    const std::vector<verification::VerificationStep>& steps);
+
 }  // namespace tisa::codegen
 
 #endif  // TISA_TARGETS_SAMPLE_SAMPLE_H_

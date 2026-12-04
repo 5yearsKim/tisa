@@ -39,4 +39,55 @@ isa sample with state {
     writes $buf[dst : dst + len]
     ensures $buf'[dst : dst + len] = $buf[src : src + len]
   }
+  instruction softmax_exp(src: u32, count: u16) {
+    def numerator(gap) {
+      let w16 = select_eq(gap, 16, 22, 0)
+      let w15 = select_eq(gap, 15, 36, w16)
+      let w14 = select_eq(gap, 14, 60, w15)
+      let w13 = select_eq(gap, 13, 99, w14)
+      let w12 = select_eq(gap, 12, 162, w13)
+      let w11 = select_eq(gap, 11, 268, w12)
+      let w10 = select_eq(gap, 10, 442, w11)
+      let w9 = select_eq(gap, 9, 728, w10)
+      let w8 = select_eq(gap, 8, 1200, w9)
+      let w7 = select_eq(gap, 7, 1979, w8)
+      let w6 = select_eq(gap, 6, 3263, w7)
+      let w5 = select_eq(gap, 5, 5380, w6)
+      let w4 = select_eq(gap, 4, 8869, w5)
+      let w3 = select_eq(gap, 3, 14623, w4)
+      let w2 = select_eq(gap, 2, 24109, w3)
+      let w1 = select_eq(gap, 1, 39750, w2)
+      scalar(select_eq(gap, 0, 65536, w1))
+    }
+    requires 1 <= count && count <= 4 && src + count <= 64
+    reads $host_i32[0 : 64]
+    writes $softmax_scratch[0 : count]
+    for j in 0 : count limit 4 {
+      let a = $host_i32[src]
+      let b = $host_i32[src + select_eq(count, 1, 0, 1)]
+      let c = $host_i32[src + select_eq(count, 1, 0, select_eq(count, 2, 0, 2))]
+      let d = $host_i32[src + select_eq(count, 4, 3, 0)]
+      let ab = select_eq((a - b) / 4294967296, 0, a, b)
+      let cd = select_eq((c - d) / 4294967296, 0, c, d)
+      let peak = select_eq((ab - cd) / 4294967296, 0, ab, cd)
+      ensures $softmax_scratch'[j : j + 1] = numerator(peak - $host_i32[src + j])
+    }
+  }
+
+  instruction softmax_norm(dst: u32, count: u16) {
+    let a = $softmax_scratch[0]
+    let b = select_eq(count, 1, 0, $softmax_scratch[1])
+    let c = select_eq(count / 3, 0, 0, $softmax_scratch[2])
+    let d = select_eq(count, 4, $softmax_scratch[3], 0)
+    let total = a + b + c + d
+    requires 1 <= count && count <= 4 && dst + count <= 64
+          && 0 <= a && 0 <= b && 0 <= c && 0 <= d && 0 < total
+    reads $softmax_scratch[0 : 4]
+    writes $host_i8[dst : dst + count]
+    for j in 0 : count limit 4 {
+      let weight = $softmax_scratch[j]
+      ensures $host_i8'[dst + j : dst + j + 1] =
+        scalar(floor_div(254 * weight + total, 2 * total))
+    }
+  }
 }

@@ -397,13 +397,6 @@ class InstructionValidator {
     if (operation->args.size() != 2) {
       fail("invalid index expression");
     }
-    if (operation->kind == Kind::kDivide ||
-        operation->kind == Kind::kRemainder) {
-      const auto* divisor = std::get_if<Integer>(&operation->args[1].node);
-      if (!divisor || *divisor <= 0) {
-        fail("index division and remainder require a positive literal divisor");
-      }
-    }
     const auto lhs = translate_index(operation->args[0]);
     const auto rhs = translate_index(operation->args[1]);
     switch (operation->kind) {
@@ -420,8 +413,10 @@ class InstructionValidator {
         return left * right;
       }
       case Kind::kDivide:
+        prove(rhs > 0, "division requires a positive divisor");
         return lhs / rhs;
       case Kind::kRemainder:
+        prove(rhs > 0, "remainder requires a positive divisor");
         return z3::mod(lhs, rhs);
       case Kind::kSelectEqual:
         break;

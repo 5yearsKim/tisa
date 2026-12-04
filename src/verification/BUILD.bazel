@@ -1,9 +1,16 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 cc_library(
     name = "verification",
-    srcs = ["verify.cc"],
-    hdrs = ["verify.h"],
+    srcs = ["softmax.cc", "verify.cc"],
+    hdrs = ["softmax.h", "verify.h"],
     visibility = ["//visibility:public"],
     deps = ["//src/core", "@z3//:z3_static"],
+)
+
+cc_test(
+    name = "softmax_bounds_test",
+    size = "small",
+    srcs = ["softmax_bounds_test.cc"],
+    deps = [":verification", "@z3//:z3_static"],
 )

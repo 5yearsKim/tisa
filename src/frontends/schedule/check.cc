@@ -76,6 +76,11 @@ KernelArtifact emit_kernel(
                 isa, commands, buffer_sizes,
                 goal->convolution() ? "tisa_conv2d" : "")};
   }
+  if (prepared.goal.softmax) {
+    return {"c++", codegen::emit_sample_softmax_cpp(
+                       prepared.goal.inputs.begin()->second,
+                       prepared.goal.output, prepared.steps)};
+  }
   if (goal->inputs.size() != 2) {
     throw std::invalid_argument("sample export requires two inputs");
   }

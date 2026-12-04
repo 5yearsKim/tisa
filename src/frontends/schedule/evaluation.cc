@@ -360,6 +360,30 @@ verification::Goal lower_goal(ScheduleParser::GoalContext* goal,
   if (!output) {
     fail(schedule->name, "missing placement for output '" + output_name + "'");
   }
+  if (goal->logits) {
+    if (goal->operation->getText() != "softmax") {
+      fail(goal->operation, "expected softmax in accuracy contract");
+    }
+    const auto name = goal->logits->getText();
+    if (inputs.size() != 1 || !inputs.count(name) ||
+        inputs.at(name).shape != output_type.shape ||
+        output_type.element != core::Element::kI8 || !output_type.shape[1]) {
+      fail(goal->logits,
+           "softmax requires one input and a same-shape i8 output with "
+           "nonempty rows");
+    }
+    const auto units = goal->units ? resolve_dimension(goal->units, shapes) : 1;
+    const auto scale = parse_size(goal->scale);
+    const auto tolerance = parse_size(goal->tolerance);
+    if (!units || !scale || scale > 127 || tolerance > scale) {
+      fail(goal->scale,
+           "softmax requires positive units, scale in 1..127 and tolerance in "
+           "0..scale");
+    }
+    verification::SoftmaxContract contract{units, static_cast<int>(scale),
+                                           static_cast<int>(tolerance)};
+    return {std::move(bindings), std::move(*output), nullptr, contract};
+  }
   auto body = goal->convolution()
                   ? lower_convolution(*goal->convolution(), inputs, output_type, shapes)
                   : GoalLowering(inputs, shapes, output_type, goal->row, goal->col)

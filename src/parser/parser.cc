@@ -144,7 +144,9 @@ IndexExpr translate(TisaParser::IndexAtomContext* atom) {
   if (args.size() == 1) {
     return translate(args.front());
   }
-  IndexArithmetic operation{IndexArithmetic::Kind::kSelectEqual, {}};
+  const auto kind = args.size() == 2 ? IndexArithmetic::Kind::kDivide
+                                     : IndexArithmetic::Kind::kSelectEqual;
+  IndexArithmetic operation{kind, {}};
   for (auto* arg : args) {
     operation.args.push_back(translate(arg));
   }

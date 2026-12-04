@@ -2,7 +2,7 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
-exports_files(["examples/goals/matmul.tisa"])
+exports_files(["examples/goals/matmul.tisa", "examples/goals/softmax_q7.tisa"])
 
 sh_binary(
     name = "format",
@@ -29,8 +29,17 @@ cc_binary(
 )
 
 sh_test(
+    name = "softmax_contract_test",
+    size = "small",
+    srcs = ["tests/softmax_contract_test.sh"],
+    args = ["$(location :tisa-check)", "$(location examples/goals/softmax_q7.tisa)"],
+    data = [":tisa-check", "examples/goals/softmax_q7.tisa"],
+)
+
+sh_test(
     name = "schedule_test",
     size = "small",
+    timeout = "moderate",
     srcs = ["tests/schedule_test.sh"],
     args = [
         "$(location :tisa-check)",

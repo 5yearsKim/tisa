@@ -150,3 +150,22 @@ To offload both attention matmuls, add
 command. This package adds a schedule for the four-column score matmul on
 the same Gemmini hardware. The export logs identify the schedules selected
 for each package.
+
+The shared [softmax goal](../../examples/goals/softmax_q7.tisa) accepts any
+positive row count `R` and row length `N`. For integer logit `x`, its real
+value is `x/D`. Each weight must be in `0..127` and within one count of
+`127 * softmax(x/D)` on its row. The checker verifies a schedule at its
+selected shape and scale using rational bounds on the real exponential.
+A proof timeout or insufficient precision yields an inconclusive result.
+Run the opt-in attention demo on the host with both matmuls and all four causal
+softmax prefixes offloaded to the sample target's portable C++ kernels.
+
+```sh
+uv run --locked --project integrations/tvm python -m examples.gemmini.tvm.attention --approximate-softmax
+```
+
+TVM slices out the visible prefix and pads masked positions with zeros. The
+[sample schedule](../../examples/sample/tvm/softmax.tisa) supports individual
+rows of length 1 through 4 at `D=2`. Target packages without an applicable
+schedule use TVM softmax. For RV64 library export and execution of this variant,
+pass `--approximate-softmax` to both the export and run commands.

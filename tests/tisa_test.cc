@@ -27,6 +27,7 @@ State make_example_state() {
           {"acc", {2147483640, -4, 7, -20, 1, 2, 3, 4}},
           {"buf", {10, 20, 30, 40, 50, 60}},
           {"host_i8", std::vector<std::int32_t>(64)},
+          {"softmax_scratch", std::vector<std::int32_t>(4)},
           {"host_i32", std::vector<std::int32_t>(64)}};
 }
 

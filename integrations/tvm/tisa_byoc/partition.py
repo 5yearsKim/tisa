@@ -4,7 +4,7 @@ from tvm import relax, tirx
 from tvm.relax.backend.patterns import make_matmul_pattern
 from tvm.relax.dpl import is_op, wildcard
 
-from . import conv2d_host, target
+from . import conv2d_host, softmax_host, target
 
 
 GOALS = target.REPO / "examples" / "goals"
@@ -34,6 +34,13 @@ def matmul_dimensions(lhs, rhs, output):
     bk, n = b
     if k == bk and c == (m, n) and min(m, k, n) > 0:
         return m, k, n
+    return None
+
+
+def softmax_dimensions(logits, output):
+    dimensions = _shape(logits, "int32")
+    if dimensions and min(dimensions) > 0 and dimensions == _shape(output, "int8"):
+        return dimensions
     return None
 
 
@@ -135,8 +142,40 @@ def _partition_conv2d(mod, package, checker):
     return _attach_kernels(partitioned, kernels, key_for, "conv2d_host")
 
 
-def partition_for_tisa(mod, *, package=target.DEFAULT_TARGET, checker=None):
-    """Select verified kernels for one target."""
+def _partition_softmax(mod, package, checker):
+    kernels = {}
+
+    def supported(context):
+        expressions = context.annotated_expr
+        types = (expressions["logits"].ty, expressions["root"].ty)
+        dimensions = softmax_dimensions(*types)
+        if (
+            dimensions is None
+            or not softmax_host.supports(*types)
+            or not softmax_host.matches(expressions)
+        ):
+            return False
+        if dimensions not in kernels:
+            rows, cols = dimensions
+            kernels[dimensions] = target.select_kernel(
+                GOALS / "softmax_q7.tisa", "softmax_q7",
+                {"R": rows, "N": cols, "D": 2}, package, checker,
+            )
+        return kernels[dimensions] is not None
+
+    pattern, annotations = softmax_host.pattern()
+    partitioned = relax.transform.FuseOpsByPattern(
+        [("tisa.softmax_q7", pattern, annotations, supported)],
+        bind_constants=True,
+        annotate_codegen=True,
+    )(mod)
+    return _attach_kernels(partitioned, kernels, _tensor_key(softmax_dimensions), "softmax_host")
+
+
+def partition_for_tisa(
+    mod, *, package=target.DEFAULT_TARGET, checker=None, allow_approximate_softmax=False
+):
+    """Select verified kernels. Q7 softmax offload permits one count of error."""
     if any(
         isinstance(function, relax.Function) and function.attrs.get("Codegen") == "tisa"
         for function in mod.functions.values()
@@ -148,6 +187,8 @@ def partition_for_tisa(mod, *, package=target.DEFAULT_TARGET, checker=None):
     if adapter is None:
         raise ValueError(f"Unsupported TVM kernel ABI {package.abi!r}")
     mod = _partition_conv2d(mod, package, checker)
+    if allow_approximate_softmax:
+        mod = _partition_softmax(mod, package, checker)
     kernels = {}
 
     def supported(context):

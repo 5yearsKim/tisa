@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "src/verification/softmax.h"
 #include "z3++.h"
 
 namespace tisa::verification {
@@ -32,6 +33,15 @@ z3::expr fits(const z3::expr& value, core::Element element) {
   const std::int32_t max = element == core::Element::kI8
                                ? 127
                                : std::numeric_limits<std::int32_t>::max();
+  const auto simplified = value.simplify();
+  if (simplified.is_app() && simplified.decl().decl_kind() == Z3_OP_IDIV) {
+    const auto numerator = simplified.arg(0);
+    const auto denominator = simplified.arg(1);
+    const auto upper = value.ctx().int_val(static_cast<int64_t>(max) + 1);
+    return denominator > 0 &&
+           value.ctx().int_val(min) * denominator <= numerator &&
+           numerator < upper * denominator;
+  }
   return value >= min && value <= max;
 }
 
@@ -49,7 +59,9 @@ std::size_t count_bound_elements(const TensorBinding& binding,
 
 class Proof {
  public:
-  Proof() : solver_(context) { solver_.set("timeout", 2000u); }
+  explicit Proof(unsigned timeout_ms) : solver_(context) {
+    solver_.set("timeout", timeout_ms);
+  }
 
   State make_initial_state(const Layout& layout) {
     State result;
@@ -360,10 +372,11 @@ class Symbolic {
         return z3::ite(lhs == rhs, one, zero);
       case Op::kSelectEqual: {
         const auto equal = (lhs == rhs).simplify();
-        if (!equal.is_true() && !equal.is_false()) {
-          throw Unprovable{};
+        if (equal.is_true() || equal.is_false()) {
+          return evaluate(apply.args.at(equal.is_true() ? 2 : 3));
         }
-        return evaluate(apply.args.at(equal.is_true() ? 2 : 3));
+        return z3::ite(equal, evaluate(apply.args.at(2)),
+                       evaluate(apply.args.at(3)));
       }
       case Op::kSignExtendI8:
       case Op::kWrapI32:
@@ -402,6 +415,55 @@ State build_expected_state(Proof& proof, const State& initial,
   return expected;
 }
 
+std::optional<VerificationResult> check_softmax_output(
+    Proof& proof, const Layout& layout, const Goal& goal, const State& initial,
+    const State& actual, State& expected, std::size_t output_end) {
+  const auto& spec = *goal.softmax;
+  if (goal.inputs.size() != 1 || goal.body || spec.units_per_logit == 0 ||
+      spec.output_scale < 1 || spec.output_scale > 127 || spec.tolerance < 0 ||
+      spec.tolerance > spec.output_scale ||
+      goal.output.type.element != core::Element::kI8) {
+    throw std::invalid_argument("invalid softmax contract");
+  }
+  const auto& [name, input] = *goal.inputs.begin();
+  if (input.type.shape != goal.output.type.shape || input.type.shape[1] == 0) {
+    throw std::invalid_argument("invalid softmax tensor shape");
+  }
+  count_bound_elements(input, layout);
+  const auto cols = goal.output.type.shape[1];
+  const auto& scores = initial.at(input.storage);
+  const auto& weights = actual.at(goal.output.storage);
+  for (std::size_t offset = goal.output.offset; offset < output_end;
+       offset += cols) {
+    const auto x =
+        scores.begin() + input.offset + (offset - goal.output.offset);
+    const auto w = weights.begin() + offset;
+    const auto checks = bound_softmax_row(*goal.softmax, input.type.element,
+                                          {x, x + cols}, {w, w + cols});
+    for (std::size_t j = 0; j < cols; ++j) {
+      if (proof.can_prove(checks[j].sufficient)) continue;
+      std::optional<z3::model> witness;
+      proof.can_prove(checks[j].necessary, &witness);
+      if (!witness) {
+        return VerificationResult{VerificationStatus::kInconclusive,
+                                  "could not certify softmax accuracy"};
+      }
+      std::ostringstream msg;
+      msg << "softmax accuracy counterexample at $" << goal.output.storage
+          << " (element offset " << offset + j << "): got "
+          << witness->eval(w[j], true) << " for " << name << " row [";
+      for (std::size_t k = 0; k < cols; ++k) {
+        if (k) msg << ", ";
+        msg << witness->eval(x[k], true);
+      }
+      msg << ']';
+      return VerificationResult{VerificationStatus::kRejected, msg.str()};
+    }
+    std::copy(w, w + cols, expected.at(goal.output.storage).begin() + offset);
+  }
+  return std::nullopt;
+}
+
 bool are_equivalent(Proof& proof, const State& actual, const State& expected,
                     std::optional<z3::model>* counterexample = nullptr) {
   z3::expr_vector properties(proof.context);
@@ -436,11 +498,11 @@ VerificationResult verify_sequence(const Layout& layout, const Goal& goal,
                                    const std::vector<VerificationStep>& steps,
                                    const std::vector<Clobber>& clobbers) {
   using Status = VerificationStatus;
-  Proof proof;
+  Proof proof(goal.softmax ? 15000u : 2000u);
   const auto initial = proof.make_initial_state(layout);
   State expected;
   try {
-    expected = build_expected_state(proof, initial, layout, goal);
+    expected = goal.softmax ? initial : build_expected_state(proof, initial, layout, goal);
   } catch (const Unprovable&) {
     return {Status::kInconclusive,
             "could not prove the goal is defined for every input"};
@@ -475,6 +537,12 @@ VerificationResult verify_sequence(const Layout& layout, const Goal& goal,
   }
   const auto output_end =
       goal.output.offset + count_bound_elements(goal.output, layout);
+  if (goal.softmax) {
+    if (auto failure = check_softmax_output(proof, layout, goal, initial,
+                                            actual, expected, output_end)) {
+      return *failure;
+    }
+  }
   for (const auto& [bank, offset, size] : clobbers) {
     const auto region = layout.find(bank);
     if (region == layout.end() || offset > region->second.size ||
