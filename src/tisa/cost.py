@@ -1,21 +1,16 @@
 """Estimate serial schedule latency from Python instruction equations."""
 
-import ast
 from collections import Counter
 from dataclasses import dataclass
 from math import prod
 
 from .access import ELEMENT_BYTES, InstructionOperands
+from .evaluation import bank_selection, call_arguments
 from .expressions import TileChoice
 from .hardware import MacArray, Memory
+from .nodes import BankAccess, Binary, TileLiteral
 from .schedules.definition import ScheduleDefinition
-from .schedules.evaluation import (
-    bank_selection,
-    call_arguments,
-    expand_schedule,
-    place_tensors,
-    parse_expression,
-)
+from .schedules.evaluation import expand_schedule, place_tensors
 from .simulation import check_element
 from .state_layout import get_state_fields
 
@@ -79,9 +74,9 @@ class Target:
             alternatives = ((expression.when_true, expression.when_false)
                             if isinstance(expression, TileChoice) else (expression,))
             for value in alternatives:
-                operation = _matmul_expression(parse_expression(value))
+                operation = _matmul_expression(value)
                 if operation is not None:
-                    products.append((parse_expression(target), operation[0]))
+                    products.append((target, operation[0]))
         if not products:
             raise ValueError(f"{definition.name!r} has no supported matrix operation to bind")
         expected = (
@@ -125,7 +120,7 @@ class Target:
         total = 0
         writes = {}
         for target, expression in definition.equations:
-            dst = self._access(parse_expression(target), args)
+            dst = self._access(target, args)
             value = args.equation_value(expression)
             scalar_value = args.scalar_assignment(value, dst)
             if scalar_value is not None:
@@ -168,8 +163,8 @@ class Target:
                 rows = operands.integer(call_arguments(rows, "scalar", 1)[0])
                 columns = operands.integer(call_arguments(columns, "scalar", 1)[0])
                 break
-        if not isinstance(value, ast.Subscript):
-            raise ValueError(f"no timing rule for {ast.unparse(value)!r}")
+        if not isinstance(value, BankAccess):
+            raise ValueError(f"no timing rule for {str(value)!r}")
         src = self._access(value, operands)
         if resize is None:
             rows, columns = src.rows, src.columns
@@ -226,10 +221,10 @@ def _require(condition, message):
 
 
 def _literal_shape(node):
-    if not isinstance(node, ast.List) or not node.elts or not isinstance(node.elts[0], ast.List):
+    if not isinstance(node, TileLiteral):
         return None
     # The instruction DSL already validates that tile literals are rectangular.
-    return len(node.elts), len(node.elts[0].elts)
+    return len(node.rows), len(node.rows[0])
 
 
 def _matmul_expression(value):
@@ -239,7 +234,7 @@ def _matmul_expression(value):
     args = call_arguments(value, "matmul_int", 2)
     if args is not None:
         return args, None
-    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+    if isinstance(value, Binary) and value.op == "+":
         for product, acc in ((value.left, value.right), (value.right, value.left)):
             args = call_arguments(product, "matmul_int", 2)
             if args is not None:

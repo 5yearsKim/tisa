@@ -1,6 +1,5 @@
 """Define, simulate, verify, and cost tensor accelerator ISAs in Python."""
 
-from .body import base, cycles, ensure, may_overwrite, minimize, place
 from .dimensions import dims
 from .expressions import (
     Index,
@@ -18,9 +17,11 @@ from .expressions import (
     tile_literal,
     wrap_i32,
 )
+from .goals.commands import cycles, ensure, minimize
 from .hardware import MacArray, Memory, hardware
 from .instructions import Width, get_state, reads, requires, u16, u32, u64, writes, writes_within
 from .isa import ISA
+from .schedules.commands import base, may_overwrite, place
 from .state_layout import StateFieldType, i8, i32, state
 from .verification import check, check_schedule, test_schedule
 

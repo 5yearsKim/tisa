@@ -1,13 +1,12 @@
 """Concrete bank selections and instruction operands."""
 
-import ast
 from dataclasses import dataclass
 from math import prod
 
+from .evaluation import bank_selection, call_arguments, comparison, scalar
 from .expressions import TileChoice
-from .schedules.evaluation import (
-    TileSlot, bank_selection, call_arguments, comparison, parse_expression, scalar,
-)
+from .nodes import Name, Slice
+from .schedules.evaluation import TileSlot
 
 
 ELEMENT_BYTES = {"i8": 1, "i32": 4}
@@ -47,17 +46,17 @@ def resolve_access(fields, node, integer, slots):
             or rows <= 0 or columns <= 0 or stride < columns * element_bytes
         ):
             raise ValueError(f"invalid grid in bank {bank!r}")
-    elif isinstance(selector, ast.Slice) and len(shape) == 1:
-        start, stop = map(integer, (selector.lower, selector.upper))
+    elif isinstance(selector, Slice) and len(shape) == 1:
+        start, stop = map(integer, (selector.start, selector.stop))
         if not 0 <= start <= stop <= shape[0]:
             raise ValueError(f"slice exceeds bank {bank!r}")
         offset, rows, columns = start * element_bytes, 1, stop - start
         stride = columns * element_bytes
-    elif not isinstance(selector, ast.Slice) and grid is None:
+    elif not isinstance(selector, Slice) and grid is None:
         index = integer(selector)
-        if isinstance(selector, ast.Name) and selector.id in slots:
-            if slots[selector.id].bank != bank or len(shape) < 2:
-                raise ValueError(f"tile operand {selector.id!r} must select bank {bank!r}")
+        if isinstance(selector, Name) and selector.name in slots:
+            if slots[selector.name].bank != bank or len(shape) < 2:
+                raise ValueError(f"tile operand {selector.name!r} must select bank {bank!r}")
         count = shape[0] if len(shape) in (1, 3) else 1
         if not 0 <= index < count:
             raise ValueError(f"index exceeds bank {bank!r}")
@@ -103,12 +102,12 @@ class InstructionOperands:
             if not isinstance(condition, bool):
                 raise RuntimeError("verification inconclusive: tile selection requires a configured predicate")
             expression = expression.when_true if condition else expression.when_false
-        return parse_expression(expression)
+        return expression
 
     def integer(self, node):
         value = self.scalar(node)
         if type(value) is not int:
-            raise RuntimeError(f"symbolic address or extent is unsupported: {ast.unparse(node)}")
+            raise RuntimeError(f"symbolic address or extent is unsupported: {node}")
         return value
 
     def access(self, node):
@@ -117,7 +116,7 @@ class InstructionOperands:
     def footprint(self, locations):
         return {
             address for location in locations
-            for address in self.access(parse_expression(location)).addresses()
+            for address in self.access(location).addresses()
         }
 
     def scalar_assignment(self, expression, destination):
@@ -138,7 +137,7 @@ class InstructionOperands:
     def _read(self, node):
         bank, selector = bank_selection(node)
         access = self.access(node)
-        if (len(self.fields[bank].shape or ()) > 1 or isinstance(selector, ast.Slice)
+        if (len(self.fields[bank].shape or ()) > 1 or isinstance(selector, Slice)
                 or call_arguments(selector, "grid", 4) is not None):
             raise ValueError("read_scalar requires an indexed scalar bank element")
         self.scalar_reads.add(access)

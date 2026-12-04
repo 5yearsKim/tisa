@@ -4,10 +4,10 @@ import ast
 import inspect
 from dataclasses import dataclass
 
-from ..body import BINARY_OPERATORS, FunctionSource
 from ..dimensions import format_dimension
 from ..expressions import Location
 from ..goals.definition import Tensor
+from ..source import BINARY_OPERATORS, FunctionSource
 from ..state_layout import get_state_fields
 from ..syntax import validate_identifier
 from .definition import Invocation, Local, Loop, Overwrite, Placement, ScheduleDefinition

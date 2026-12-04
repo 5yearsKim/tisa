@@ -1,87 +1,11 @@
-"""Expand captured Python schedules for concrete goal dimensions."""
+"""Place tensors and expand captured schedules for concrete goal dimensions."""
 
-import ast
-import operator
-import re
 from dataclasses import dataclass
-from functools import lru_cache
 from math import prod
 
 from ..dimensions import format_dimension
+from ..evaluation import bank_selection, comparison, parse_expression, scalar
 from .definition import Invocation, Local, Loop, Overwrite
-
-
-_ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}
-_COMPARISONS = {
-    ast.Lt: operator.lt, ast.LtE: operator.le, ast.Eq: operator.eq,
-    ast.NotEq: operator.ne, ast.Gt: operator.gt, ast.GtE: operator.ge,
-}
-_BANK = re.compile(r"\$([a-zA-Z_][a-zA-Z_0-9]*)'?")
-
-
-@lru_cache(maxsize=1024)
-def parse_expression(text):
-    # The captured expressions use dollar-prefixed bank names and a prime
-    # for writes. The equation already distinguishes the write from the read.
-    return ast.parse(_BANK.sub(r"__banks.\1", text), mode="eval").body
-
-
-def bank_selection(node):
-    if (
-        isinstance(node, ast.Subscript)
-        and isinstance(node.value, ast.Attribute)
-        and isinstance(node.value.value, ast.Name)
-        and node.value.value.id == "__banks"
-    ):
-        return node.value.attr, node.slice
-    raise ValueError("expected a state bank selection")
-
-
-def call_arguments(node, name, count):
-    if (
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        and node.func.id == name and len(node.args) == count and not node.keywords
-    ):
-        return node.args
-    return None
-
-
-def scalar(node, values, bases=None, *, read=None):
-    def evaluate(child):
-        return scalar(child, values, bases, read=read)
-
-    if isinstance(node, ast.Constant) and type(node.value) is int:
-        return node.value
-    if isinstance(node, ast.Name):
-        value = values.get(node.id)
-        if type(value) is not int:
-            raise ValueError(f"expected an integer for {node.id!r}")
-        return value
-    if isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
-        return _ARITHMETIC[type(node.op)](evaluate(node.left), evaluate(node.right))
-    if isinstance(node, ast.Subscript) and read is not None:
-        return read(node)
-    args = call_arguments(node, "min", 2)
-    if args is not None:
-        return min(evaluate(arg) for arg in args)
-    args = call_arguments(node, "base", 1)
-    if args is not None and bases is not None and isinstance(args[0], ast.Name):
-        return bases[args[0].id]
-    args = call_arguments(node, "select_eq", 4)
-    if args is not None:
-        left, right, equal, unequal = args
-        condition = evaluate(left) == evaluate(right)
-        if not isinstance(condition, bool):
-            raise RuntimeError("symbolic select_eq condition is unsupported")
-        return evaluate(equal if condition else unequal)
-    raise ValueError(f"unsupported scalar expression {ast.unparse(node)!r}")
-
-
-def comparison(text, evaluate):
-    node = parse_expression(text)
-    return _COMPARISONS[type(node.ops[0])](
-        evaluate(node.left), evaluate(node.comparators[0])
-    )
 
 
 @dataclass(frozen=True)
@@ -104,7 +28,7 @@ def place_tensors(schedule, shape, fields):
     if any(type(size) is not int or size <= 0 for size in shape.values()):
         raise ValueError("shape dimensions must be positive integers")
     for predicate in schedule.goal.requirements:
-        if not comparison(predicate, lambda node: scalar(node, shape)):
+        if not comparison(parse_expression(predicate), lambda node: scalar(node, shape)):
             raise ValueError(f"goal {schedule.goal.name!r} requires {predicate}")
 
     tensors = {tensor.name: tensor for tensor in (*schedule.goal.inputs, schedule.goal.output)}

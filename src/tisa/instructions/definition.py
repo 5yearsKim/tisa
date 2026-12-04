@@ -5,6 +5,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from ..expressions import TileChoice
+from ..nodes import BankAccess, Comparison, Expression
 
 if TYPE_CHECKING:
     from ..isa import ISA
@@ -26,8 +27,8 @@ class InstructionDefinition:
     isa: "ISA"
     name: str
     operands: dict[str, Width]
-    predicates: list[str] = field(default_factory=list)
-    reads: list[str] | None = None
-    writes: list[str] | None = None
-    equations: list[tuple[str, str | TileChoice]] = field(default_factory=list)
+    predicates: list[Comparison] = field(default_factory=list)
+    reads: list[BankAccess] | None = None
+    writes: list[BankAccess] | None = None
+    equations: list[tuple[BankAccess, Expression | TileChoice]] = field(default_factory=list)
     writes_within: bool = False

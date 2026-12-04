@@ -3,10 +3,11 @@
 import ast
 import inspect
 
-from ..body import BINARY_OPERATORS, COMPARISONS, FunctionSource, cycles
 from ..dimensions import Dimension, format_dimension
+from ..source import BINARY_OPERATORS, COMPARISONS, FunctionSource
 from ..state_layout import StateFieldType
 from ..syntax import validate_identifier
+from .commands import cycles
 from .definition import GoalDefinition, Tensor
 from .expression import Binary, Cast, Constant, Element, Sum
 

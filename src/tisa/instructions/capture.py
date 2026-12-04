@@ -4,6 +4,7 @@ import inspect
 from contextvars import ContextVar
 
 from ..expressions import Index
+from ..nodes import Name
 from ..syntax import validate_identifier
 from .definition import InstructionDefinition, Width
 
@@ -36,7 +37,7 @@ def compile_instruction(isa, name, function) -> InstructionDefinition:
         operand = validate_identifier(parameter.name)
         operands[operand] = parameter.annotation
 
-    arguments = [Index(operand) for operand in operands]
+    arguments = [Index(Name(operand)) for operand in operands]
     definition = InstructionDefinition(isa, name, operands)
     token = _active.set(definition)
     try:

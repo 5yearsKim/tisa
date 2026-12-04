@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import tisa
 from examples.sample.instructions import sample
@@ -61,6 +62,82 @@ class DefinitionTest(unittest.TestCase):
             @tisa.state
             class Layout:
                 buf: int
+
+    def test_capture_and_execution_use_structured_expressions(self):
+        @tisa.state
+        class Layout:
+            buf: tisa.i32[4]
+            reg: tisa.i32[1]
+
+        isa = tisa.ISA("structured", state=Layout)
+        # Instruction capture and execution must work with the text parser disabled.
+        with patch("ast.parse", side_effect=AssertionError("unexpected expression parsing")):
+            @isa.instruction
+            def update(dst: tisa.u32, value: tisa.u32):
+                s = tisa.get_state()
+                offset = tisa.read_scalar(s.reg[0])
+                tisa.requires(dst < 4, value < 100, offset < 4)
+                tisa.reads(s.reg[0], s.buf[offset])
+                tisa.writes(s.reg[0], s.buf[dst])
+                s.reg.next[0] = tisa.scalar(dst)
+                s.buf.next[dst] = tisa.select_tile(
+                    value == 0, tisa.tile_literal([-7]),
+                    tisa.wrap_i32(s.buf[offset] + tisa.tile_literal([3])),
+                )
+
+            simulation = Simulation(get_state_fields(Layout))
+            simulation.banks["buf"] = [10, 20, 30, 40]
+            simulation.banks["reg"] = [1]
+            definition = isa._instructions["update"]
+            simulation.execute(definition, [2, 1])
+            self.assertEqual(simulation.banks["buf"], [10, 20, 23, 40])
+            self.assertEqual(simulation.banks["reg"], [2])
+            simulation.execute(definition, [0, 0])
+            self.assertEqual(simulation.banks["buf"], [-7, 20, 23, 40])
+
+    def test_text_expression_constructors(self):
+        @tisa.state
+        class Layout:
+            buf: tisa.i32[2]
+
+        isa = tisa.ISA("text_expressions", state=Layout)
+
+        @isa.instruction
+        def decrement(a: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(tisa.Predicate(text="a < 2"))
+            tisa.reads(tisa.Location(text="$buf[a]"))
+            tisa.writes(s.buf[a])
+            s.buf.next[a] = tisa.Tile(text="wrap_i32($buf[a] + [[-2]])")
+
+        simulation = Simulation(get_state_fields(Layout))
+        simulation.execute(isa._instructions["decrement"], [1])
+        self.assertEqual(simulation.banks["buf"], [1, -1])
+        self.assertEqual((tisa.Index(text="a") + 1).text, "(a + 1)")
+
+    def test_nested_tile_arithmetic_and_literal_snapshot(self):
+        @tisa.state
+        class Layout:
+            tile: tisa.i32[2, 2]
+
+        isa = tisa.ISA("nested", state=Layout)
+        rows = [[1, -2], [3, 4]]
+        literal = tisa.tile_literal(*rows)
+        rows[0][0] = 99
+
+        @isa.instruction
+        def compute(a: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(a == 0)
+            tisa.reads(s.tile[0])
+            tisa.writes(s.tile[0])
+            s.tile.next[0] = tisa.wrap_i32(tisa.matmul_int(
+                s.tile[0] + literal, tisa.tile_literal([1, 0], [0, 1])
+            ) + (literal + literal))
+
+        simulation = Simulation(get_state_fields(Layout))
+        simulation.execute(isa._instructions["compute"], [0])
+        self.assertEqual(simulation.banks["tile"], [4, -5, 10, 13])
 
     def test_symbolic_python_branch_is_rejected(self):
         isa = tisa.ISA("test", state=sample.state)
