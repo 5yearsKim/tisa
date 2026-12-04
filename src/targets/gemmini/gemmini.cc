@@ -112,11 +112,13 @@ BufferSizes gemmini_buffer_sizes(const core::Workload& workload) {
 
 std::string emit_gemmini_assembly(const ValidatedProgram& isa,
                                   const std::vector<Command>& commands,
-                                  std::optional<BufferSizes> buffer_sizes) {
+                                  std::optional<BufferSizes> buffer_sizes,
+                                  std::string_view symbol) {
   std::ostringstream out;
-  const auto* symbol = buffer_sizes && buffer_sizes->back() != 0
-                           ? "tisa_matmul_add"
-                           : "tisa_matmul";
+  if (symbol.empty()) {
+    symbol = buffer_sizes && buffer_sizes->back() != 0 ? "tisa_matmul_add"
+                                                       : "tisa_matmul";
+  }
   out << ".text\n.p2align 2\n.globl " << symbol << "\n.type " << symbol
       << ", @function\n" << symbol << ":\n";
   if (buffer_sizes) {

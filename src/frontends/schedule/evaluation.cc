@@ -46,15 +46,111 @@ std::size_t resolve_dimension(ScheduleParser::DimensionContext* dimension,
   return found->second;
 }
 
+std::size_t resolve_tensor_dimension(ScheduleParser::ScalarExprContext* expr,
+                                     const Shapes& shapes);
+
 core::TensorType tensor_type(ScheduleParser::TensorContext& tensor,
                              const Shapes& shapes) {
   return {tensor.element->getText() == "i8" ? core::Element::kI8
                                             : core::Element::kI32,
-          {resolve_dimension(tensor.rows, shapes),
-           resolve_dimension(tensor.cols, shapes)}};
+          {resolve_tensor_dimension(tensor.rows, shapes),
+           resolve_tensor_dimension(tensor.cols, shapes)}};
 }
 
 using TensorTypes = std::map<std::string, core::TensorType>;
+
+Value lower_convolution(ScheduleParser::ConvolutionContext& conv,
+                        const TensorTypes& inputs,
+                        const core::TensorType& output, const Shapes& shapes) {
+  if (conv.operation->getText() != "conv2d") {
+    fail(conv.operation, "expected conv2d");
+  }
+  const auto dimension = [&](auto* field) {
+    return resolve_dimension(field, shapes);
+  };
+  const auto batch = dimension(conv.batch);
+  const auto height = dimension(conv.height);
+  const auto width = dimension(conv.width);
+  const auto kh = dimension(conv.kernelHeight);
+  const auto kw = dimension(conv.kernelWidth);
+  const auto ic = dimension(conv.inGroup);
+  const auto oc = dimension(conv.outGroup);
+  const auto groups = dimension(conv.groups);
+  const auto oh = dimension(conv.outHeight);
+  const auto ow = dimension(conv.outWidth);
+  const auto sh = dimension(conv.strideHeight);
+  const auto sw = dimension(conv.strideWidth);
+  const auto pt = dimension(conv.padTop);
+  const auto pl = dimension(conv.padLeft);
+  const auto pb = dimension(conv.padBottom);
+  const auto pr = dimension(conv.padRight);
+  const auto dh = dimension(conv.dilationHeight);
+  const auto dw = dimension(conv.dilationWidth);
+  if (std::min({batch, height, width, kh, kw, ic, oc, groups, oh, ow,
+                sh, sw, dh, dw}) == 0) {
+    fail(conv.getStart(), "conv2d dimensions, strides and dilations must be positive");
+  }
+  const auto output_extent = [](Integer padded, Integer kernel,
+                                 std::size_t stride) -> Integer {
+    return padded < kernel ? Integer(0) : (padded - kernel) / stride + 1;
+  };
+  if (oh != output_extent(Integer(height) + pt + pb, Integer(kh - 1) * dh + 1, sh) ||
+      ow != output_extent(Integer(width) + pl + pr, Integer(kw - 1) * dw + 1, sw)) {
+    fail(conv.getStart(), "conv2d output dimensions do not match its window");
+  }
+  const auto image = inputs.find(conv.image->getText());
+  const auto filter = inputs.find(conv.filter->getText());
+  const auto matches = [](const core::TensorType& type, core::Element element,
+                          const Integer& rows, const Integer& cols) {
+    return type.element == element && type.shape[0] == rows && type.shape[1] == cols;
+  };
+  if (inputs.size() != 2 || image == inputs.end() || filter == inputs.end() ||
+      image == filter ||
+      !matches(image->second, core::Element::kI8, Integer(batch) * height * width,
+               Integer(ic) * groups) ||
+      !matches(filter->second, core::Element::kI8, Integer(kh) * kw * ic,
+               Integer(oc) * groups) ||
+      !matches(output, core::Element::kI32, Integer(batch) * oh * ow,
+               Integer(oc) * groups)) {
+    fail(conv.getStart(), "conv2d requires flattened i8 NHWC and HWIO inputs and an i32 NHWC output");
+  }
+
+  // The verifier binds pixel and channel to the two flattened output axes.
+  const auto c = [](Integer value) { return make_constant(std::move(value)); };
+  const auto add = [](Value a, Value b) { return compute(Op::kAdd, {a, b}); };
+  const auto mul = [](Value a, Value b) { return compute(Op::kMultiply, {a, b}); };
+  const auto pixel = make_variable(0);
+  const auto channel = make_variable(1);
+  const auto ky = make_variable(2);
+  const auto kx = make_variable(3);
+  const auto ci = make_variable(4);
+  const auto output_row = compute(Op::kDivide, {pixel, c(ow)});
+  const auto n = compute(Op::kDivide, {output_row, c(oh)});
+  const auto y = compute(Op::kRemainder, {output_row, c(oh)});
+  const auto x = compute(Op::kRemainder, {pixel, c(ow)});
+  const auto iy = add(add(mul(y, c(sh)), mul(ky, c(dh))), c(-Integer(pt)));
+  const auto ix = add(add(mul(x, c(sw)), mul(kx, c(dw))), c(-Integer(pl)));
+  const auto group = compute(Op::kDivide, {channel, c(oc)});
+  const auto input_pixel = add(mul(add(mul(n, c(height)), iy), c(width)), ix);
+  const auto input_channel = add(mul(group, c(ic)), ci);
+  const auto image_offset = add(mul(input_pixel, c(image->second.shape[1])),
+                                input_channel);
+  const auto filter_row = add(mul(add(mul(ky, c(kw)), kx), c(ic)), ci);
+  const auto filter_offset = add(mul(filter_row, c(filter->second.shape[1])),
+                                 channel);
+  auto tap = mul(core::load(image->first, image_offset),
+                 core::load(filter->first, filter_offset));
+  for (auto test : {compute(Op::kLessEqual, {c(0), iy}),
+                    compute(Op::kLess, {iy, c(height)}),
+                    compute(Op::kLessEqual, {c(0), ix}),
+                    compute(Op::kLess, {ix, c(width)})}) {
+    tap = compute(Op::kSelectEqual, {test, c(1), tap, c(0)});
+  }
+  auto channels = core::reduce_sum({4, c(0), c(ic), ic}, std::move(tap));
+  auto columns = core::reduce_sum({3, c(0), c(kw), kw}, std::move(channels));
+  auto sum = core::reduce_sum({2, c(0), c(kh), kh}, std::move(columns));
+  return compute(Op::kWrapI32, {sum});
+}
 
 class GoalLowering {
  public:
@@ -264,8 +360,10 @@ verification::Goal lower_goal(ScheduleParser::GoalContext* goal,
   if (!output) {
     fail(schedule->name, "missing placement for output '" + output_name + "'");
   }
-  auto body = GoalLowering(inputs, shapes, output_type, goal->row, goal->col)
-                  .lower(goal->expr());
+  auto body = goal->convolution()
+                  ? lower_convolution(*goal->convolution(), inputs, output_type, shapes)
+                  : GoalLowering(inputs, shapes, output_type, goal->row, goal->col)
+                        .lower(goal->expr());
   return {std::move(bindings), std::move(*output), std::move(body)};
 }
 
@@ -374,6 +472,15 @@ class ScalarEvaluation {
   const verification::Goal* goal_;
   std::string_view output_name_;
 };
+
+std::size_t resolve_tensor_dimension(ScheduleParser::ScalarExprContext* expr,
+                                     const Shapes& shapes) {
+  const auto value = ScalarEvaluation(shapes, {}).evaluate(expr);
+  if (value < 0 || value > std::numeric_limits<std::size_t>::max()) {
+    fail(expr->getStart(), "tensor dimension is out of range");
+  }
+  return value.convert_to<std::size_t>();
+}
 
 void check_comparison(const antlr4::Token* site, const std::string& lhs_text,
                       const Integer& lhs,

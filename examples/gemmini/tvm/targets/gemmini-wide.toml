@@ -6,4 +6,5 @@ schedules = [
     "../../schedules/matmul/matmul_split_k.tisa",
     "../../schedules/matmul/matmul_slab.tisa",
     "../../schedules/matmul/matmul_wide.tisa",
+    "../../schedules/conv2d/conv2d.tisa",
 ]

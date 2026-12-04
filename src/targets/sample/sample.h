@@ -2,6 +2,7 @@
 #define TISA_TARGETS_SAMPLE_SAMPLE_H_
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "src/verification/verify.h"
@@ -13,7 +14,8 @@ std::string emit_sample_cpp(
     const verification::TensorBinding& lhs,
     const verification::TensorBinding& rhs,
     const verification::TensorBinding& output,
-    const std::vector<verification::VerificationStep>& steps);
+    const std::vector<verification::VerificationStep>& steps,
+    std::string_view symbol = "tisa_matmul");
 
 }  // namespace tisa::codegen
 
