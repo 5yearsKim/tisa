@@ -1,5 +1,9 @@
 # Gemmini matmul scheduling report
 
+The predictions and accuracy figures in this report used the earlier
+benchmark-fitted model. The current [Gemmini profile](../hardware/hardware.tisa)
+derives estimates from modeled hardware resources.
+
 The original `M=2,K=4,N=2` kernel hit an accumulator assertion in the
 matching DIM=2 Chipyard RTL. The default schedule now stages tiles with
 primitive commands, reuses each B tile across output rows, and produces
@@ -8,10 +12,11 @@ rows, and grouped split-K schedules. The index verifies each eligible
 candidate and can export the one with the lowest predicted cycle count.
 
 The [Chipyard configuration](../hardware/HwisaGemminiDim2Config.scala) matches the
-integer array and memory sizes in [hardware.tisa](../hardware/hardware.tisa). The
-[RTL patch](../hardware/chipyard-dim2.patch) corrects the short-row execution path and
-the B loader's final-row padding, and adds an interlock for accumulator
-updates. Fused multi-tile reductions can still reach an accumulator hazard
+integer array and memory sizes in [hardware.tisa](../hardware/hardware.tisa).
+All measurements below used Gemmini revision `b82d49cc` with local fixes for
+short rows, final-row padding when loading B, and accumulator write timing.
+The benchmark patch is available in this repository's history at commit `978351f`.
+Fused multi-tile reductions can still reach an accumulator hazard
 on this revision. The exporter rejects them and checks that each launch
 supplies all five setup commands for its own loop slot.
 

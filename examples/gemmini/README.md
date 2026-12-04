@@ -6,7 +6,7 @@ kernels, and benchmark complete attention and ResNet blocks on Chipyard.
 | Directory | What it contains |
 | --- | --- |
 | [isa/](isa/) | [ISA entry point](isa/instructions.tisa), shared state, and instruction definitions. |
-| [hardware/](hardware/) | Hardware profile, matching Chipyard configuration, and RTL patch. |
+| [hardware/](hardware/) | Hardware profile and matching Chipyard configuration. |
 | [schedules/matmul/](schedules/matmul/) | Matmul goal and candidate schedules. |
 | [schedules/matmul_add/](schedules/matmul_add/) | Fused matmul-add goal, candidate schedules, and the product-only baseline. |
 | [layers/](layers/) | Attention and ResNet graphs, scalar reference, and callable C kernels. |
@@ -20,15 +20,14 @@ from the former flat layout, rebuild it with the new module paths.
 
 The checked-in [Chipyard configuration](hardware/HwisaGemminiDim2Config.scala) matches
 the profile's 2×2 signed array, 16 scratchpad rows and 8 accumulator rows.
-The bundled [RTL patch](hardware/chipyard-dim2.patch) targets the Gemmini revision
-`b82d49cc` in the adjacent Chipyard checkout. Apply it once before building.
+The [reported benchmarks](docs/scheduling-report.md) used a locally patched
+Gemmini revision `b82d49cc`. With stock RTL, the 2×2 configuration can hit an
+accumulator assertion during matmul.
 
 ```sh
 chipyard=$(realpath ../chipyard)
 cp examples/gemmini/hardware/HwisaGemminiDim2Config.scala \
   "$chipyard/generators/chipyard/src/main/scala/config/"
-git -C "$chipyard/generators/gemmini" apply \
-  "$(realpath examples/gemmini/hardware/chipyard-dim2.patch)"
 (cd "$chipyard" && source env.sh && make -C sims/verilator CONFIG=HwisaGemminiDim2Config)
 ```
 
@@ -42,8 +41,8 @@ python3 -m examples.gemmini.benchmarks.matmul
 The benchmark verifies and exports all eligible candidates, compares eight
 calls to a scalar reference, and checks both sides of the output buffer.
 The CSV includes Rocket's `rdcycle` count from before the call to after the
-final fence and return. The cost model targets the median of the seven warm
-calls, using Chipyard's default simulated memory. See the
+final fence and return. The benchmark reports the median of the seven warm
+calls. See the
 [scheduling report](docs/scheduling-report.md) for measured results.
 
 ## Select and export a matmul schedule
@@ -62,6 +61,23 @@ bazel-bin/tisa-check --index /tmp/gemmini-schedules.json --select matmul \
   --shape M=4,K=2,N=2 --emit-gemmini-asm \
   examples/gemmini/schedules/matmul/matmul_{schedule,grouped,slab,split_k}.tisa > kernel.S
 ```
+
+Selection uses the hardware profile and the schedule's concrete operands.
+TISA models command issue, DMA requests, local memory accesses, and padded
+tile MACs. It expands `loop_ws` into load, execute, and store operations.
+The load, execute, and store queues can overlap. Row dependencies make a
+consumer wait for its producer and protect a value from early overwrite.
+
+The built-in profile assumes an ideal DRAM responder on the 128-bit DMA
+interface. Set DRAM latency and bandwidth in the profile to describe your
+memory system. The estimate omits host overhead, queue backpressure, and
+shared-bus and memory-bank contention. Chipyard is optional for matmul
+schedule selection.
+
+The report includes logical host traffic and peak live local memory at
+row granularity. Add `--cost-breakdown` to the selection command or to a
+single-schedule check to show each command's predicted issue, start, and
+finish cycles. A loop launch spans the internal work it triggers.
 
 Selection exhaustively scores the eligible, verified candidates in the
 package. It uses the lowest predicted cycle count and a stable tie break.

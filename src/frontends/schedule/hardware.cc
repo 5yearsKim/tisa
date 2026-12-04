@@ -200,14 +200,33 @@ HardwareProfile read_profile(HardwareParser::FileContext* file,
     throw std::invalid_argument(
         "hardware profile must model the schedule's imported ISA");
   }
-  HardwareProfile profile{path, binding.name, {}, {}, {}, std::nullopt};
+  HardwareProfile profile{path, binding.name, {}, {}, {}, {}, {}};
+  const auto rates = read_throughputs(file);
   for (auto* timing : file->timing()) {
-    if (timing->model->getText() != "gemmini_dim2_matmul" ||
-        isa.name != "gemmini" || profile.gemmini_matmul) {
+    const auto model = timing->model->getText();
+    if (isa.name != "gemmini" || profile.gemmini_matmul ||
+        profile.gemmini_resources) {
       throw std::invalid_argument("unsupported or duplicate timing model " +
                                   timing->model->getText());
     }
-    profile.gemmini_matmul = read_gemmini_timing(timing);
+    if (model == "gemmini_dim2_matmul") {
+      profile.gemmini_matmul = read_gemmini_timing(timing);
+    } else if (model == "gemmini_dim2_resources") {
+      const auto fields = timing->property();
+      if (fields.size() != 1 ||
+          fields[0]->name->getText() != "issue_interval" || !fields[0]->unit ||
+          !is_cycle_unit(fields[0]->unit->getText()) ||
+          fields[0]->denominator || parse_integer(fields[0]->amount) == 0 ||
+          !rates.count(ComputeUnit::kMac)) {
+        throw std::invalid_argument(
+            model +
+            " requires a positive issue_interval in cycles and a mac unit");
+      }
+      profile.gemmini_resources = GemminiResources{
+          parse_integer(fields[0]->amount), rates.at(ComputeUnit::kMac)};
+    } else {
+      throw std::invalid_argument("unsupported timing model " + model);
+    }
   }
   for (auto* memory : file->memory()) {
     const auto name = memory->name->getText();
@@ -246,6 +265,19 @@ HardwareProfile read_profile(HardwareParser::FileContext* file,
                                   " B");
     }
   }
+  if (profile.gemmini_resources) {
+    if (!file->cost().empty()) {
+      throw std::invalid_argument(
+          "Gemmini resource profiles derive instruction costs from hardware");
+    }
+    for (const auto* bank : {"dram_i8", "dram_i32", "spad", "acc"}) {
+      if (!profile.memories.at(profile.mapping.at(bank)).bandwidth) {
+        throw std::invalid_argument(
+            std::string("Gemmini requires timed memory for $") + bank);
+      }
+    }
+    return profile;
+  }
   for (auto* cost : file->cost()) {
     const auto name = cost->instruction->getText();
     const auto it =
@@ -271,7 +303,6 @@ HardwareProfile read_profile(HardwareParser::FileContext* file,
       throw std::invalid_argument("duplicate cost for " + name);
     }
   }
-  const auto rates = read_throughputs(file);
   for (const auto& instruction : isa.instructions) {
     if (profile.instruction_cycles.count(instruction.name)) continue;
     if (const auto work = infer_compute_work(instruction, isa)) {

@@ -5,22 +5,28 @@
 #include <stdexcept>
 
 namespace tisa::schedule {
-namespace {
-
-Integer transfer_cycles(const Memory& memory, core::Span span,
-                        core::Element element, bool write) {
-  if (!memory.bandwidth || span.rows == 0 || span.cols == 0) {
-    return 0;
-  }
-  Integer requests = span.rows;
-  Integer bytes = Integer(span.cols) * (element == core::Element::kI8 ? 1 : 4);
-  if (memory.merge_contiguous && span.stride == span.cols) {
+Integer memory_access_cycles(const Memory& memory, const Integer& rows,
+                             const Integer& row_bytes,
+                             const Integer& stride_bytes, bool write) {
+  if (!memory.bandwidth || rows == 0 || row_bytes == 0) return 0;
+  Integer requests = rows;
+  Integer bytes = row_bytes;
+  if (memory.merge_contiguous && stride_bytes == row_bytes) {
     bytes *= requests;
     requests = 1;
   }
   const auto& latency = write ? *memory.write_latency : *memory.read_latency;
   return requests *
          (latency + (bytes + *memory.bandwidth - 1) / *memory.bandwidth);
+}
+
+namespace {
+
+Integer transfer_cycles(const Memory& memory, core::Span span,
+                        core::Element element, bool write) {
+  const Integer width = element == core::Element::kI8 ? 1 : 4;
+  return memory_access_cycles(memory, span.rows, width * span.cols,
+                              width * span.stride, write);
 }
 
 bool is_variable(const core::Value& value, std::size_t id) {
@@ -156,6 +162,8 @@ std::optional<ViewCopy> find_view_copy(const core::Transition& instruction) {
 CostEstimate estimate_cost(const HardwareProfile& profile,
                            const std::vector<core::InstructionStep>& steps) {
   try {
+    if (profile.gemmini_resources)
+      return estimate_gemmini_resources(profile, steps);
     CostEstimate result;
     result.hardware = profile.name;
     std::optional<GemminiMatmulCost> gemmini;

@@ -38,7 +38,7 @@ cc_library(
 
 cc_library(
     name = "cost",
-    srcs = ["cost.cc"],
+    srcs = ["cost.cc", "gemmini_cost.cc"],
     hdrs = ["cost.h"],
     deps = ["//src/core"],
 )
@@ -101,7 +101,7 @@ cc_library(
     name = "index",
     srcs = ["index.cc"],
     hdrs = ["index.h"],
-    deps = ["//:integer", "@nlohmann_json//:json"],
+    deps = [":cost", "//:integer", "@nlohmann_json//:json"],
 )
 
 # Keep the proof inputs independent of hardware timing and selection policy.
@@ -123,6 +123,7 @@ filegroup(
         ":generate_hardware_parser",
         "cost.cc",
         "cost.h",
+        "gemmini_cost.cc",
         "hardware.cc",
         "hardware.h",
         "parse_support.h",

@@ -1,0 +1,12 @@
+# uv environment and Python caches
+/.venv/
+__pycache__/
+.pytest_cache/
+
+# Package builds and simulator outputs
+/build/
+/dist/
+*.elf
+*.o
+*.fst
+*.vcd

@@ -177,16 +177,19 @@ CheckResult check_file(const std::filesystem::path& path, const Shapes& shapes,
 
 KernelArtifact emit_kernel_file(
     const std::filesystem::path& path, const Shapes& shapes,
-    const std::optional<std::filesystem::path>& hardware, KernelEmitter emitter) {
+    const std::optional<std::filesystem::path>& hardware, KernelEmitter emitter,
+    std::optional<CostEstimate>* cost) {
   KernelArtifact artifact;
-  analyze_file(path, shapes, hardware, false, emitter, &artifact);
+  auto result = analyze_file(path, shapes, hardware, false, emitter, &artifact);
+  if (cost) *cost = std::move(result.best.cost);
   return artifact;
 }
 
 std::string emit_gemmini_file(
     const std::filesystem::path& path, const Shapes& shapes,
-    const std::optional<std::filesystem::path>& hardware) {
-  return emit_kernel_file(path, shapes, hardware, KernelEmitter::kGemmini)
+    const std::optional<std::filesystem::path>& hardware,
+    std::optional<CostEstimate>* cost) {
+  return emit_kernel_file(path, shapes, hardware, KernelEmitter::kGemmini, cost)
       .source;
 }
 

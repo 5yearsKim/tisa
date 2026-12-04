@@ -33,13 +33,15 @@ struct KernelArtifact {
 KernelArtifact emit_kernel_file(
     const std::filesystem::path& path,
     const std::map<std::string, std::size_t>& shapes,
-    const std::optional<std::filesystem::path>& hardware, KernelEmitter emitter);
+    const std::optional<std::filesystem::path>& hardware, KernelEmitter emitter,
+    std::optional<CostEstimate>* cost = nullptr);
 
 // Verifies and emits a concrete Gemmini matmul as a callable RV64 function.
 std::string emit_gemmini_file(
     const std::filesystem::path& path,
     const std::map<std::string, std::size_t>& shapes,
-    const std::optional<std::filesystem::path>& hardware);
+    const std::optional<std::filesystem::path>& hardware,
+    std::optional<CostEstimate>* cost = nullptr);
 
 struct OptimizationResult {
   CheckResult initial;
@@ -64,6 +66,7 @@ struct BuildResult {
   std::optional<KernelArtifact> kernel;
   Integer cycles = 0;
   std::vector<std::string> candidates;
+  std::optional<CostEstimate> selected_cost;
 };
 
 // An explicit module list replaces the registrations. Selection can reuse
@@ -74,6 +77,7 @@ BuildResult build_index(const std::filesystem::path& index,
                         const std::map<std::string, std::size_t>& shapes,
                         const std::optional<std::filesystem::path>& hardware,
                         std::optional<KernelEmitter> emitter = std::nullopt,
+                        bool cost_breakdown = false,
                         bool strict_selection = false);
 
 // Returns the schedule name on verification success. Throws on errors,

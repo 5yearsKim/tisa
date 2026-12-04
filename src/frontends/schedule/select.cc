@@ -80,7 +80,7 @@ CachedCost evaluate_candidate(ScheduleIndex::Evaluation cached,
         hardware.resolve_profile(schedule.isa.path, isa.validated->program());
   }
   const auto estimate = estimate_cost(*isa.profile, prepared.steps);
-  CachedCost cost{estimate.hardware, estimate.cycles};
+  CachedCost cost{estimate.hardware, estimate.cycles, estimate.memory};
   cached.record_cost(cost_key, cost);
   return cost;
 }
@@ -102,7 +102,8 @@ BuildResult build_index(
     const std::vector<std::filesystem::path>& modules,
     const std::optional<std::string>& goal, const Shapes& shapes,
     const std::optional<std::filesystem::path>& override_path,
-    std::optional<KernelEmitter> emitter, bool strict_selection) {
+    std::optional<KernelEmitter> emitter, bool cost_breakdown,
+    bool strict_selection) {
   ScheduleIndex index(path);
   const auto paths = modules.empty() ? index.modules() : modules;
   if (paths.empty()) {
@@ -201,6 +202,13 @@ BuildResult build_index(
         result.cycles = cost.cycles;
       }
       result.candidates.push_back(id + " = " + cost.cycles.str() + " cycles");
+      if (cost.memory) {
+        result.candidates.push_back(
+            "  host traffic " + cost.memory->host_bytes.str() +
+            " B, peak scratchpad " + cost.memory->peak_scratchpad_bytes.str() +
+            " B, peak accumulator " +
+            cost.memory->peak_accumulator_bytes.str() + " B");
+      }
     } catch (const IneligibleSchedule& error) {
       result.candidates.push_back(id + " skipped: " + error.what());
     } catch (const std::invalid_argument& error) {
@@ -209,6 +217,18 @@ BuildResult build_index(
       }
       result.candidates.push_back(id + " skipped: " + error.what());
     }
+  }
+  if (cost_breakdown && result.selected) {
+    const auto& schedule = package.schedules.at(*result.selected);
+    auto& isa = loaded.at(schedule.isa.path);
+    if (!isa.validated) isa.validated = validate(isa.parsed);
+    if (!isa.profile) {
+      isa.profile = hardware->resolve_profile(schedule.isa.path,
+                                              isa.validated->program());
+    }
+    const auto prepared =
+        prepare_schedule(tree, schedule.tree, *isa.validated, shapes);
+    result.selected_cost = estimate_cost(*isa.profile, prepared.steps);
   }
   index.save();
   return result;

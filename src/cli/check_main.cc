@@ -38,6 +38,28 @@ std::map<std::string, std::size_t> parse_shapes(std::string_view text) {
   }
 }
 
+void print_memory(std::ostream& out, const tisa::schedule::CostEstimate& cost) {
+  if (!cost.memory) return;
+  out << "Host traffic: " << cost.memory->host_bytes << " B\n"
+      << "Peak scratchpad: " << cost.memory->peak_scratchpad_bytes << " B\n"
+      << "Peak accumulator: " << cost.memory->peak_accumulator_bytes << " B\n";
+}
+
+void print_timeline(std::ostream& out,
+                    const std::optional<tisa::schedule::CostEstimate>& cost) {
+  if (!cost || !cost->memory) {
+    throw std::invalid_argument(
+        "--cost-breakdown requires a Gemmini resource profile");
+  }
+  out << "Command timing (cycles)\n"
+      << "Command\tInstruction\tIssue\tStart\tFinish\n";
+  std::size_t index = 0;
+  for (const auto& command : cost->timeline) {
+    out << ++index << '\t' << command.instruction << '\t' << command.issue
+        << '\t' << command.start << '\t' << command.finish << '\n';
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -67,6 +89,9 @@ int main(int argc, char** argv) {
       std::map<std::string, KernelEmitter>{{"gemmini", KernelEmitter::kGemmini},
                                            {"sample", KernelEmitter::kSample}}));
   emit->excludes(legacy_emit)->excludes(suggest)->excludes(optimize);
+  auto* breakdown = app.add_flag(
+      "--cost-breakdown", "Show the predicted timing of each Gemmini command");
+  breakdown->excludes(suggest)->excludes(optimize);
   std::filesystem::path index;
   auto* index_option =
       app.add_option("--index", index, "Build or reuse a schedule index");
@@ -76,7 +101,7 @@ int main(int argc, char** argv) {
   select->needs(index_option);
   auto* selection_json = app.add_flag(
       "--selection-json", "Return selected or unsupported as JSON");
-  selection_json->needs(select);
+  selection_json->needs(select)->excludes(breakdown);
   index_option->excludes(suggest)->excludes(optimize);
   CLI11_PARSE(app, argc, argv);
   std::optional<KernelEmitter> emitter;
@@ -108,11 +133,15 @@ int main(int argc, char** argv) {
                 ? "--index with --emit-gemmini-asm requires --select"
                 : "--index with --emit-kernel requires --select");
       }
+      if (breakdown->count() && !select->count()) {
+        throw std::invalid_argument(
+            "--index with --cost-breakdown requires --select");
+      }
       const auto result = tisa::schedule::build_index(
           index, modules, select->count() ? std::optional(goal) : std::nullopt,
           shapes,
           hardware_option->count() ? std::optional(profile) : std::nullopt,
-          emitter, selection_json->count());
+          emitter, breakdown->count(), selection_json->count());
       if (!select->count()) {
         std::cout << "Indexed " << result.schedule_count << " schedules\n";
         return 0;
@@ -148,6 +177,7 @@ int main(int argc, char** argv) {
       auto& report = emitter ? std::cerr : std::cout;
       report << "Selected " << *result.selected << " (" << result.cycles
              << " cycles)\n";
+      if (breakdown->count()) print_timeline(report, result.selected_cost);
       if (result.kernel) std::cout << result.kernel->source;
       return 0;
     }
@@ -157,10 +187,18 @@ int main(int argc, char** argv) {
     }
     const auto& path = modules.front();
     if (emitter) {
+      std::optional<tisa::schedule::CostEstimate> cost;
       const auto artifact = tisa::schedule::emit_kernel_file(
           path, shapes,
           hardware_option->count() ? std::optional(profile) : std::nullopt,
-          *emitter);
+          *emitter,
+          breakdown->count() ? &cost : nullptr);
+      if (breakdown->count()) {
+        print_timeline(std::cerr, cost);
+        std::cerr << "Estimated cycles on " << cost->hardware << ": "
+                  << cost->cycles << '\n';
+        print_memory(std::cerr, *cost);
+      }
       std::cout << artifact.source;
       return 0;
     }
@@ -203,12 +241,16 @@ int main(int argc, char** argv) {
         std::cout << "  Kernel overhead: " << cost.kernel_overhead
                   << " cycles\n";
       }
+      print_memory(std::cout, cost);
+      if (cost.memory)
+        std::cout << "Command work by instruction (may overlap)\n";
       for (const auto& [instruction, item] : cost.instructions) {
         std::cout << "  " << instruction << ": " << item.count
                   << (item.count == 1 ? " call, " : " calls, ") << item.cycles
                   << (item.cycles == 1 ? " cycle\n" : " cycles\n");
       }
     }
+    if (breakdown->count()) print_timeline(std::cout, checked.cost);
     return 0;
   } catch (const std::exception& error) {
     if (!modules.empty()) std::cerr << modules.front().string() << ':';

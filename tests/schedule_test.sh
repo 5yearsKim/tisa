@@ -281,13 +281,55 @@ cp -RL "$gemmini_src/../goals" "$work"
 gemmini_matmul="$work/gemmini/schedules/matmul"
 gemmini_add="$work/gemmini/schedules/matmul_add"
 gemmini="$gemmini_matmul/matmul_schedule.tisa"
-"$checker" "$gemmini" --shape M=4,K=4,N=2 --emit-gemmini-asm > "$work/kernel.S"
-"$checker" "$gemmini" --shape M=4,K=4,N=2 --emit-kernel gemmini > "$work/target-kernel.S"
-cmp "$work/kernel.S" "$work/target-kernel.S"
+"$checker" "$gemmini" --shape M=4,K=4,N=2 --emit-kernel gemmini > "$work/kernel.S"
 test "$(grep -c '  # matmul_compute_' "$work/kernel.S")" -eq 4
 grep -Fx '  addi t0, a0, 8' "$work/kernel.S"
 grep -Fx '  addi t0, a1, 4' "$work/kernel.S"
 check_failure 'assembly export requires the Gemmini ISA' "$example" --emit-gemmini-asm
+
+# The looper does two 2x2 products and loads six DRAM rows. Check that
+# changing the hardware specification changes the estimate without benchmarks.
+hw="$work/gemmini/hardware"
+grouped="$gemmini_matmul/matmul_grouped.tisa"
+grouped_cycles() {
+  "$checker" --index "$work/resource-index.json" --select matmul \
+    --shape M=4,K=2,N=2 --hardware "$1" "$grouped" 2> "$work/resource.log" |
+    sed -n 's/^Selected .* (\([0-9]*\) cycles)$/\1/p'
+}
+base=$(grouped_cycles "$hw/hardware.tisa")
+test "$base" -gt 0
+sed 's/throughput = 4 MAC/throughput = 2 MAC/' "$hw/hardware.tisa" > "$hw/slower-mac.tisa"
+test "$(grouped_cycles "$hw/slower-mac.tisa")" -eq "$((base + 4))"
+sed '/capacity = 262144 KiB/{n;s/read_latency = 0 cycles/read_latency = 3 cycles/;}' \
+  "$hw/hardware.tisa" > "$hw/slower-dram.tisa"
+test "$(grouped_cycles "$hw/slower-dram.tisa")" -eq "$((base + 18))"
+"$checker" --index "$work/resource-index.json" --select matmul --shape M=4,K=2,N=2 \
+  --cost-breakdown > "$work/grouped.cost" 2> "$work/grouped.log"
+grep -Fx '  host traffic 44 B, peak scratchpad 12 B, peak accumulator 32 B' \
+  "$work/grouped.log"
+awk '$2 == "loop_ws" { matched = ($4 < $5 && $5 == expected) }
+     END { exit !matched }' expected="$base" "$work/grouped.cost"
+
+# The load for the next output slab can overlap the earlier tile's compute.
+# The first compute and the final store must wait for their input.
+"$checker" "$gemmini" --shape M=3,K=3,N=2 --cost-breakdown > "$work/primitive.cost"
+grep -Fx 'Verified gemmini_matmul for M=3,K=3,N=2' "$work/primitive.cost"
+awk '$2 == "mvin2" { durations[++loads] = $5 - $4 }
+     $2 == "mvin" && !compute_start { load_finish = $5 }
+     $2 == "mvin" && compute_start && !overlap {
+       overlap = ($4 < compute_finish && $5 > compute_start)
+     }
+     $2 == "matmul_compute_preloaded" && !compute_start {
+       compute_start = $4
+       compute_finish = $5
+       dependency = (compute_start >= load_finish)
+     }
+     $2 == "matmul_compute_accumulated" { last_compute_finish = $5 }
+     $2 == "mvout" { last_store_start = $4 }
+     END {
+       exit !(dependency && overlap && loads == 2 && durations[1] > durations[2] &&
+              last_store_start >= last_compute_finish)
+     }' "$work/primitive.cost"
 
 # The modeled DRAM bank includes B after A, but a DMA load through A must fit A.
 sed '/  >> config_mvout/a\  >> mvin(address(A, 6), 0, 2, 2, 0)' \
@@ -317,8 +359,13 @@ minimum=$(sed -n 's/^.* = \([0-9]*\) cycles$/\1/p' "$work/selected.log" | sort -
 test "$score" -eq "$minimum"
 "$checker" "$selected" --shape M=4,K=2,N=2 --emit-gemmini-asm > "$work/checked.S"
 cmp "$work/selected.S" "$work/checked.S"
-"$checker" "$gemmini" --shape M=3,K=3,N=2 |
-  grep -Fx 'Verified gemmini_matmul for M=3,K=3,N=2'
+"$checker" "${selection[@]}" --cost-breakdown --emit-gemmini-asm \
+  > "$work/cached.S" 2> "$work/cached.log"
+cmp "$work/selected.S" "$work/cached.S"
+grep -Fx 'Command timing (cycles)' "$work/cached.log"
+grep -F 'Costs computed: 0, reused: 3' "$work/cached.log"
+grep -E '^  host traffic [0-9]+ B, peak scratchpad [0-9]+ B, peak accumulator [0-9]+ B$' \
+  "$work/cached.log"
 
 # RTL loop slots do not inherit setup from the preceding launch.
 awk '!/>> loop_ws_config_strides_ab/ || ++setup == 1' \
@@ -338,7 +385,9 @@ grep -Fx '.globl tisa_matmul_add' "$work/add.S"
 grep -Fx '  andi t3, a3, 3' "$work/add.S"
 grep -Fx '  mv t0, a3' "$work/add.S"
 grep -F 'matmul_add_looper skipped:' "$work/add.log"
-grep -E '^Selected .+#gemmini_matmul_add_seeded ' "$work/add.log"
+add_score=$(sed -n 's/^Selected .* (\([0-9]*\) cycles)$/\1/p' "$work/add.log")
+add_minimum=$(sed -n 's/^.* = \([0-9]*\) cycles$/\1/p' "$work/add.log" | sort -n | head -1)
+test "$add_score" -eq "$add_minimum"
 test "$(grep -c ' = .* cycles$' "$work/add.log")" -eq 2
 "$checker" "$gemmini_add/matmul_add_looper.tisa" --shape M=2,K=2,N=4 \
   --emit-gemmini-asm > "$work/looper.S"
