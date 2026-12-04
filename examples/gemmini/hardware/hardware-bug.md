@@ -5,6 +5,6 @@ hit an accumulator assertion in simulation. The kernel computes a partial sum
 from the first tile, then adds the second tile’s result. The hardware can start
 that update before it finishes saving the first sum.
 
-The [reported benchmarks](../docs/scheduling-report.md) used a local patch that
+Historical benchmarks used a local patch that
 made the second update wait. To inspect the patch from the repository root, run
 `git show 978351f:examples/gemmini/hardware/chipyard-dim2.patch`.

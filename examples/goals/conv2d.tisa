@@ -1,9 +1,0 @@
-// Flatten NHWC images/output and HWIO filters along their leading axes.
-// IC and OC are the input and output channel counts per group.
-goal conv2d<B,H,W,KH,KW,IC,OC,G,OH,OW,SH,SW,PT,PL,PB,PR,DH,DW>(
-    image: i8[B*H*W,IC*G], filter: i8[KH*KW*IC,OC*G])
-    -> Y: i32[B*OH*OW,OC*G]
-  minimize cycles
-{
-  Y = conv2d(image, filter, B,H,W,KH,KW,IC,OC,G,OH,OW,SH,SW,PT,PL,PB,PR,DH,DW)
-}

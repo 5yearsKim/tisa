@@ -1,0 +1,15 @@
+[project]
+name = "tisa-dsl"
+version = "0.1.0"
+description = "Tensor accelerator instruction semantics, verification, and cost modeling"
+requires-python = ">=3.11"
+dependencies = [
+    "z3-solver>=5.4.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "tisa"

@@ -1,5 +1,0 @@
-state {
-  image: i8[6]
-  filter: i8[4]
-  output: i32[2]
-}

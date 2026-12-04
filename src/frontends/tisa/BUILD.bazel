@@ -1,9 +1,0 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
-
-cc_library(
-    name = "tisa",
-    srcs = ["lower.cc"],
-    hdrs = ["lower.h"],
-    visibility = ["//visibility:public"],
-    deps = ["//src/core", "//src/isa:semantics"],
-)
