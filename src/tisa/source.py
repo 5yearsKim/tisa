@@ -52,26 +52,3 @@ class FunctionSource:
             and name not in local_names
             and self.names.get(name) is getattr(builtins, name)
         )
-
-
-def ensure(condition):
-    raise RuntimeError("ensure is available inside @isa.goal definitions")
-
-
-def minimize(metric):
-    raise RuntimeError("minimize is available inside @isa.goal definitions")
-
-
-def place(*tensors, in_bank):
-    raise RuntimeError("place is available inside @isa.schedule definitions")
-
-
-def may_overwrite(*locations):
-    raise RuntimeError("may_overwrite is available inside @isa.schedule definitions")
-
-
-def base(tensor):
-    raise RuntimeError("base is available inside @isa.schedule definitions")
-
-
-cycles = "cycles"

@@ -1,11 +1,11 @@
 """Execute instruction equations over concrete or symbolic bank values."""
 
-import ast
 from math import prod
 
 from .access import ELEMENT_BYTES, InstructionOperands
+from .evaluation import call_arguments
 from .expressions import signed_i32
-from .schedules.evaluation import call_arguments, parse_expression
+from .nodes import BankAccess, Binary, TileLiteral
 
 
 def signed_limit(dtype):
@@ -35,7 +35,7 @@ class Simulation:
         writable = args.footprint(definition.writes)
         pending = {}
         for target, expression in definition.equations:
-            dst = args.access(parse_expression(target))
+            dst = args.access(target)
             value = args.equation_value(expression)
             scalar_value = args.scalar_assignment(value, dst)
             tile = [[scalar_value]] if scalar_value is not None else self._tile(value, args, readable)
@@ -71,16 +71,16 @@ class Simulation:
         check_element(value, dtype)
 
     def _tile(self, node, operands, readable):
-        if isinstance(node, ast.Subscript):
+        if isinstance(node, BankAccess):
             access = operands.access(node)
             if not readable.issuperset(access.addresses()):
                 raise ValueError(f"read outside declared footprint in {access.bank!r}")
             bank = self.banks[access.bank]
             return [bank[start:start + access.columns] for start in access.row_starts()]
-        if isinstance(node, ast.List):
+        if isinstance(node, TileLiteral):
             # tile_literal validates the rectangular integer literal during capture.
-            return ast.literal_eval(node)
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return [list(row) for row in node.rows]
+        if isinstance(node, Binary) and node.op == "+":
             left = self._tile(node.left, operands, readable)
             right = self._tile(node.right, operands, readable)
             return [[a + b for a, b in zip(x, y, strict=True)]
@@ -103,7 +103,7 @@ class Simulation:
                 rows, cols = (operands.integer(call_arguments(arg, "scalar", 1)[0])
                               for arg in args[1:])
                 return _resize(tile, rows, cols, operation)
-        raise ValueError(f"unsupported tile expression {ast.unparse(node)!r}")
+        raise ValueError(f"unsupported tile expression {str(node)!r}")
 
 
 def _resize(tile, rows, cols, operation):

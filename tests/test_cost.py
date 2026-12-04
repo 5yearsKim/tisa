@@ -1,5 +1,6 @@
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 
 import tisa
 from examples.sample.hardware import ExampleChip as chip
@@ -26,6 +27,12 @@ def make_target(*, dram=chip.dram, array=chip.array):
 
 
 class CostTest(unittest.TestCase):
+    def test_instruction_cost_uses_structured_expressions(self):
+        with patch("ast.parse", side_effect=AssertionError("unexpected expression parsing")):
+            target = make_target()
+            self.assertEqual(target._instruction_cycles(sample._instructions["mma"], [0, 0, 1], {}), 4)
+            self.assertEqual(target._instruction_cycles(sample._instructions["zero"], [0], {}), 1)
+
     def test_tiled_schedule(self):
         result = make_target().build(matmul_tiled, shape=SHAPE)
         self.assertEqual(result.cycles, 1226)
