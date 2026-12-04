@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from .cost import Target
 from .goals.capture import compile_goal
 from .goals.definition import GoalDefinition
 from .instructions import compile_instruction
@@ -21,6 +22,10 @@ class ISA:
         self._instructions = {}
         self._goals = {}
         self._schedules = {}
+
+    def map_hardware(self, chip, *, mapping):
+        """Bind state banks and instructions to the chip's resources."""
+        return Target(self, chip, mapping)
 
     def instruction(self, function):
         name = validate_identifier(function.__name__)
