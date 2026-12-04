@@ -159,3 +159,39 @@ rules. [Hardware](examples/gemmini/hardware.py)
 cd python
 uv run python -m examples.gemmini.run
 ```
+
+### Export a Gemmini kernel
+
+From `python/`, export either format or request both for the same fixed shape.
+
+```bash
+uv run python -m examples.gemmini.run --shape 3 3 3 --emit-c matmul.c --emit-asm matmul.S
+```
+
+Both files define `void gemmini_matmul(const int8_t *A, const int8_t *B, int32_t *C)`.
+Link one implementation per executable. Pass dense row-major buffers with disjoint
+storage and a naturally aligned output. The function fences before returning.
+The C source uses the Gemmini SDK. Compile with a RISC-V GNU C compiler and
+the `gemmini-rocc-tests` root on the include path. The assembly uses RV64
+custom-3 instructions directly. The example targets a 2×2 weight-stationary
+array, signed i8 inputs, full-width i32 accumulator reads, 32-bit local
+addresses, and FP32 identity scaling.
+
+```bash
+riscv64-unknown-elf-gcc -march=rv64gc -mabi=lp64d -O2 -I"$GEMMINI_SDK" -c matmul.c -o matmul-c.o
+riscv64-unknown-elf-gcc -march=rv64gc -mabi=lp64d -c matmul.S -o matmul-asm.o
+```
+
+The Python API exposes the shared command list so both writers can reuse it.
+The lowering binds host offsets to the caller's A, B and C pointers, maps each
+local tile slot to two rows, and pairs each compute with its output preload.
+
+```python
+from examples.gemmini.export import write_gemmini_asm, write_gemmini_c
+from examples.gemmini.lowering import lower_gemmini
+from examples.gemmini.schedule import matmul_weight_stationary
+
+commands = lower_gemmini(matmul_weight_stationary, shape={"M": 3, "K": 3, "N": 3})
+write_gemmini_c(commands, "matmul.c")
+write_gemmini_asm(commands, "matmul.S")
+```

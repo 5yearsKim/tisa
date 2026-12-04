@@ -1,7 +1,11 @@
 import unittest
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import tisa
+from examples.gemmini.export import write_gemmini_asm, write_gemmini_c
+from examples.gemmini.lowering import Compute, MoveIn, MoveOut, Pointer, Preload, Tile, lower_gemmini
 from examples.gemmini.run import chip, gemmini, mapping
 from examples.gemmini.schedule import matmul_weight_stationary
 from tisa.schedules.definition import Invocation, Loop, Overwrite
@@ -10,6 +14,30 @@ from tisa.state_layout import get_state_fields
 
 
 class GemminiTest(unittest.TestCase):
+    def test_lowering_tracks_partial_tiles_and_host_byte_offsets(self):
+        commands = lower_gemmini(matmul_weight_stationary, shape={"M": 3, "K": 3, "N": 3})
+        self.assertIn(MoveIn(Pointer("B", 8), Tile(2, 1, 1), 1), commands)
+        self.assertIn(MoveIn(Pointer("A", 8), Tile(0, 1, 1), 0), commands)
+        self.assertEqual(commands[-1], MoveOut(Pointer("C", 32), Tile(0xa0000004, 1, 1)))
+        last_preload = Preload(Tile(0xffffffff, 1, 1), Tile(0xc0000004, 1, 1))
+        last_compute = Compute(Tile(0, 1, 1), Tile(0xffffffff, 1, 1), reuse_weights=True)
+        index = commands.index(last_preload)
+        self.assertEqual(commands[index + 1], last_compute)
+
+    def test_write_both_formats_from_one_lowering(self):
+        commands = lower_gemmini(matmul_weight_stationary, shape={"M": 1, "K": 2, "N": 1})
+        with TemporaryDirectory() as work:
+            c, asm = Path(work) / "kernel.c", Path(work) / "kernel.S"
+            write_gemmini_c(commands, c)
+            write_gemmini_asm(commands, asm)
+            source, assembly = c.read_text(), asm.read_text()
+        self.assertIn("gemmini_extended_preload(0x2, 0x80000000, 1, 2, 1, 1)", source)
+        self.assertIn("li t0, 0x2000100000002\n    li t1, 0x1000180000000\n"
+                      "    .insn r 0x7b, 3, 6, x0, t0, t1", assembly)
+        self.assertIn("addi t0, a1, 0", assembly)
+        self.assertIn("addi t0, a2, 0", assembly)
+        self.assertIn("fence\n    ret", assembly)
+
     def test_partial_tiles_and_weight_reuse(self):
         shape = {"M": 3, "K": 3, "N": 3}
         self.assertTrue(tisa.check_schedule(matmul_weight_stationary, shape=shape))
