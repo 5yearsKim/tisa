@@ -3,7 +3,7 @@
 import tisa
 
 from .goal import matmul
-from .sample import sample
+from .instructions import sample
 
 
 @sample.schedule(implements=matmul)

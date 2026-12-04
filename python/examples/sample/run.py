@@ -3,7 +3,7 @@
 import tisa
 
 from .hardware import ExampleChip as chip
-from .sample import sample
+from .instructions import sample
 from .schedule import matmul_tiled
 
 mapping = {

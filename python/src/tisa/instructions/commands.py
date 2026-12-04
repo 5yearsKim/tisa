@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from ..expressions import Grid, Location, Predicate, format_index, format_tile_expression
+from ..expressions import Grid, Location, Predicate, TileChoice, format_index, format_tile_expression
 from ..state_layout import get_state_fields
 from ..syntax import validate_identifier
 from .capture import _get_active_instruction
@@ -66,7 +66,7 @@ class _NextStateField:
 
     def __setitem__(self, key, value):
         target = self.state_field._format_location(key, "'")
-        expression = format_tile_expression(value)
+        expression = value if isinstance(value, TileChoice) else format_tile_expression(value)
         _get_active_instruction().equations.append((target, expression))
 
 

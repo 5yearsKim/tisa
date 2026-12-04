@@ -1,10 +1,7 @@
 import tisa
 from tisa import u16, u32
 
-if __package__:
-    from .state import SampleState
-else:
-    from state import SampleState
+from .state import SampleState
 
 
 sample = tisa.ISA("sample", state=SampleState)

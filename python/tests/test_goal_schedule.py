@@ -2,9 +2,9 @@ import unittest
 from dataclasses import replace
 
 import tisa
-from examples.goal import M, K, N, matmul
-from examples.sample import sample
-from examples.schedule import matmul_tiled
+from examples.sample.goal import M, K, N, matmul
+from examples.sample.instructions import sample
+from examples.sample.schedule import matmul_tiled
 from tisa.emit import format_goal
 from tisa.schedules.definition import Invocation, Loop, Overwrite
 

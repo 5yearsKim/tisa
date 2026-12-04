@@ -81,6 +81,24 @@ def format_tile_expression(value):
     return value.text
 
 
+@dataclass(frozen=True)
+class TileChoice(_Symbol):
+    condition: str
+    when_true: str
+    when_false: str
+
+    def __str__(self):
+        return f"if {self.condition} {{ {self.when_true} }} else {{ {self.when_false} }}"
+
+
+def select_tile(condition, when_true, when_false):
+    """Choose a next-state tile expression using a configured predicate."""
+    if not isinstance(condition, Predicate):
+        raise TypeError("select_tile expects a symbolic comparison")
+    return TileChoice(condition.text, format_tile_expression(when_true),
+                      format_tile_expression(when_false))
+
+
 def matmul_int(a, b):
     left = format_tile_expression(a)
     right = format_tile_expression(b)
@@ -123,3 +141,15 @@ def crop_tile(value, rows, columns):
 
 class Location(Tile):
     pass
+
+
+def read_scalar(location):
+    """Use an indexed scalar bank element as an instruction operand."""
+    if not isinstance(location, Location):
+        raise TypeError("read_scalar expects an indexed state location")
+    return Index(location.text)
+
+
+def scalar(value):
+    """Use an integer expression as the value of a scalar state assignment."""
+    return Tile(f"scalar({format_index(value)})")

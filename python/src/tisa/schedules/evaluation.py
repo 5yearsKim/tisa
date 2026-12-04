@@ -46,7 +46,10 @@ def call_arguments(node, name, count):
     return None
 
 
-def scalar(node, values, bases=None):
+def scalar(node, values, bases=None, *, read=None):
+    def evaluate(child):
+        return scalar(child, values, bases, read=read)
+
     if isinstance(node, ast.Constant) and type(node.value) is int:
         return node.value
     if isinstance(node, ast.Name):
@@ -55,27 +58,29 @@ def scalar(node, values, bases=None):
             raise ValueError(f"expected an integer for {node.id!r}")
         return value
     if isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
-        return _ARITHMETIC[type(node.op)](
-            scalar(node.left, values, bases), scalar(node.right, values, bases)
-        )
+        return _ARITHMETIC[type(node.op)](evaluate(node.left), evaluate(node.right))
+    if isinstance(node, ast.Subscript) and read is not None:
+        return read(node)
     args = call_arguments(node, "min", 2)
     if args is not None:
-        return min(scalar(arg, values, bases) for arg in args)
+        return min(evaluate(arg) for arg in args)
     args = call_arguments(node, "base", 1)
     if args is not None and bases is not None and isinstance(args[0], ast.Name):
         return bases[args[0].id]
     args = call_arguments(node, "select_eq", 4)
     if args is not None:
         left, right, equal, unequal = args
-        branch = equal if scalar(left, values, bases) == scalar(right, values, bases) else unequal
-        return scalar(branch, values, bases)
+        condition = evaluate(left) == evaluate(right)
+        if not isinstance(condition, bool):
+            raise RuntimeError("symbolic select_eq condition is unsupported")
+        return evaluate(equal if condition else unequal)
     raise ValueError(f"unsupported scalar expression {ast.unparse(node)!r}")
 
 
-def comparison(text, values):
+def comparison(text, evaluate):
     node = parse_expression(text)
     return _COMPARISONS[type(node.ops[0])](
-        scalar(node.left, values), scalar(node.comparators[0], values)
+        evaluate(node.left), evaluate(node.comparators[0])
     )
 
 
@@ -99,7 +104,7 @@ def place_tensors(schedule, shape, fields):
     if any(type(size) is not int or size <= 0 for size in shape.values()):
         raise ValueError("shape dimensions must be positive integers")
     for predicate in schedule.goal.requirements:
-        if not comparison(predicate, shape):
+        if not comparison(predicate, lambda node: scalar(node, shape)):
             raise ValueError(f"goal {schedule.goal.name!r} requires {predicate}")
 
     tensors = {tensor.name: tensor for tensor in (*schedule.goal.inputs, schedule.goal.output)}

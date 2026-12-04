@@ -30,8 +30,8 @@ native TISA banks.
 The simulator takes initial values at execution time. To reuse a native state
 file, pass `state=path` to `tisa.ISA`.
 
-The sample combines [its state layout](examples/state.py) with
-[slice copy and tile multiply-accumulate](examples/sample.py).
+The sample combines [its state layout](examples/sample/state.py) with
+[slice copy and tile multiply-accumulate](examples/sample/instructions.py).
 
 ```bash
 cd python
@@ -62,6 +62,14 @@ by name, for example `s.spad[a]` and `s.acc.next[c]`.
 - Tile expressions support addition, `tisa.matmul_int`, and `tisa.wrap_i32`.
   The native validator checks bank names, shapes, bounds, and declared effects
   when it loads the generated module.
+- Use `s.reg.next[index] = tisa.scalar(value)` to write a scalar register.
+  Declare it in `tisa.writes`. To use its value in a later instruction's
+  predicate or address expression, declare the read and use
+  `tisa.read_scalar(s.reg[index])`. Addressing requires concrete register values.
+- Assign `tisa.select_tile(condition, when_true, when_false)` to a next-state
+  location to choose between two tile expressions. The predicate must resolve
+  from the invocation's operands and configured registers. Declare reads for
+  both expressions. Execution evaluates the selected expression.
 
 Python helpers and loops over concrete ranges run during definition. Symbolic
 loops, conditional effects, and instruction encodings are outside this first
@@ -73,8 +81,8 @@ The matmul goal uses positional tensor inputs and one keyword-only tensor
 output. Use `tisa.dims` to declare symbolic dimensions and `tisa.ensure` to
 state the output equation. Attach an ordered schedule with
 `@sample.schedule(implements=matmul)`. The decorators translate the Python
-source so loop bounds can remain symbolic. [Goal](examples/goal.py) ·
-[Schedule](examples/schedule.py)
+source so loop bounds can remain symbolic. [Goal](examples/sample/goal.py) ·
+[Schedule](examples/sample/schedule.py)
 
 Use `tisa.check_schedule` to prove that a schedule meets its goal for every
 valid input and initial bank state at the supplied shape. The checker uses
@@ -84,7 +92,7 @@ Each solver query has a five-second timeout. `tisa.check` also runs this proof.
 
 ```python
 import tisa
-from examples.schedule import matmul_tiled
+from examples.sample.schedule import matmul_tiled
 
 tisa.check_schedule(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 ```
@@ -104,7 +112,7 @@ tisa.test_schedule(
 
 Declare memories and MAC arrays in a `@tisa.hardware` class. Bind state bank
 names to memories and matrix instruction names to arrays with a Python
-dictionary. [Chip declaration](examples/hardware.py) · [Mapping](examples/run.py)
+dictionary. [Chip declaration](examples/sample/hardware.py) · [Mapping](examples/sample/run.py)
 
 ```python
 target = sample.map_hardware(chip, mapping=mapping)
@@ -120,5 +128,34 @@ operand delivery and accumulator updates. Use `tisa.check` for goal verification
 
 ```bash
 cd python
-uv run python -m examples.run
+uv run python -m examples.sample.run
+```
+
+## Gemmini example
+
+The Python Gemmini example models weight-stationary matmul on a 2×2 mesh.
+The schedule preloads each B tile once per output-column and reduction tile,
+then reuses it across output row tiles. It supports matrix dimensions from 1
+through 4, including partial tiles. [Instructions](examples/gemmini/instructions.py) ·
+[Schedule](examples/gemmini/schedule.py)
+
+The commands use explicit scratchpad and accumulator tile slots and byte
+offsets into flat host banks. `config_mvin` sets the byte strides for the A and
+B load channels. `mvin` reads its channel's stride from the control register
+bank, and `mvout` takes an explicit byte stride. Preload saves the selected B
+slot and an accumulate bit in control registers. For the first output row
+tile, `matmul_compute_preloaded` reads B from the selected scratchpad slot
+and retains that tile in the array. For subsequent row tiles,
+`matmul_compute_accumulated` reuses the retained weights.
+The schedule calls `gemmini.matmul_preload(b, 0)` for the first reduction tile
+and `gemmini.matmul_preload(b, 1)` for subsequent tiles. Both compute commands
+use the saved bit. Zero overwrites the destination, and one adds its old value
+to the product. The example models this subset at the
+Python DSL level. Its timing is a serial estimate with an ideal DRAM responder,
+a modeled weight preload transfer, and the Python estimator's transaction
+rules. [Hardware](examples/gemmini/hardware.py)
+
+```bash
+cd python
+uv run python -m examples.gemmini.run
 ```
