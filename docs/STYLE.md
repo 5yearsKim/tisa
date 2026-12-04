@@ -1,5 +1,10 @@
 # Style Guide
 
+## Python
+
+For the Python DSL, use module filenames and dataclass names without a leading
+underscore unless explicitly requested. Use `__init__.py` for package initialization.
+
 ## C++
 
 Use `snake_case` for function names. Prefer verb phrases for actions, such as

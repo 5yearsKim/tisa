@@ -1,0 +1,229 @@
+"""Lower Python schedule bodies to ordered statements."""
+
+import ast
+import inspect
+from dataclasses import dataclass
+
+from ..body import BINARY_OPERATORS, FunctionSource
+from ..dimensions import format_dimension
+from ..expressions import Location
+from ..goals.definition import Tensor
+from ..state_layout import get_state_fields
+from ..syntax import validate_identifier
+from .definition import Invocation, Local, Loop, Overwrite, Placement, ScheduleDefinition
+
+
+@dataclass(frozen=True)
+class StateFieldReference:
+    name: str
+
+
+def compile_schedule(isa, name, goal, function):
+    source = FunctionSource(function)
+    parameters = tuple(inspect.signature(function).parameters.values())
+    tensors = (*goal.inputs, goal.output)
+    if len(parameters) != len(tensors) or any(
+        parameter.name != tensor.name
+        or parameter.default is not parameter.empty
+        or parameter.kind not in (
+            (parameter.KEYWORD_ONLY,) if tensor is goal.output else
+            (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+        )
+        for parameter, tensor in zip(parameters, tensors)
+    ):
+        raise source.error(source.node, "schedule parameters must match the goal signature")
+    body = ScheduleBody(isa, goal, source)
+    statements = body.compile(source.node.body, {tensor.name: tensor for tensor in tensors})
+    missing = {tensor.name for tensor in tensors} - body.placed
+    if missing:
+        raise source.error(source.node, f"missing placement for {', '.join(sorted(missing))}")
+    return ScheduleDefinition(isa, goal, name, tuple(body.placements), statements)
+
+
+class ScheduleBody:
+    def __init__(self, isa, goal, source):
+        self.isa = isa
+        self.goal = goal
+        self.source = source
+        self.state = object()
+        self.fields = get_state_fields(isa.state) if isinstance(isa.state, type) else None
+        self.placements = []
+        self.placed = set()
+
+    def value(self, node, names):
+        if isinstance(node, ast.Name) and node.id in names:
+            return names[node.id]
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return str(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return f"(0 - {self.scalar(node.operand, names)})"
+        if isinstance(node, ast.BinOp) and type(node.op) in BINARY_OPERATORS:
+            left = self.scalar(node.left, names)
+            right = self.scalar(node.right, names)
+            return f"({left} {BINARY_OPERATORS[type(node.op)]} {right})"
+        if isinstance(node, ast.Tuple):
+            return tuple(self.value(item, names) for item in node.elts)
+        if isinstance(node, ast.Attribute):
+            owner = self.value(node.value, names)
+            if isinstance(owner, Tensor) and node.attr == "shape":
+                return tuple(map(format_dimension, owner.layout.shape))
+            if owner is self.state:
+                if self.isa.state is None or (
+                    self.fields is not None and node.attr not in self.fields
+                ):
+                    raise self.source.error(node, f"undeclared state field {node.attr!r}")
+                return StateFieldReference(validate_identifier(node.attr))
+        if isinstance(node, ast.Subscript):
+            field = self.value(node.value, names)
+            if isinstance(field, StateFieldReference):
+                index = self.scalar(node.slice, names)
+                return Location(f"${field.name}[{index}]")
+        if isinstance(node, ast.Call) and not node.keywords:
+            command = self.source.tisa_command(node.func, names)
+            if command == "get_state" and not node.args:
+                return self.state
+            if command == "base" and len(node.args) == 1:
+                tensor = self.value(node.args[0], names)
+                if isinstance(tensor, Tensor):
+                    return f"base({tensor.name})"
+            if self.source.is_builtin(node.func, "min", names) and len(node.args) == 2:
+                left, right = (self.scalar(arg, names) for arg in node.args)
+                return f"min({left}, {right})"
+        raise self.source.error(node, "unsupported schedule expression")
+
+    def scalar(self, node, names):
+        value = self.value(node, names)
+        if isinstance(value, str):
+            return value
+        raise self.source.error(node, "expected a scalar schedule expression")
+
+    def bind(self, target, value, names):
+        if not isinstance(target, ast.Name):
+            raise self.source.error(target, "expected a local name")
+        name = validate_identifier(target.id)
+        if name in names or (name in self.goal.dimensions and value != name):
+            raise self.source.error(target, f"local {name!r} shadows an existing name")
+        names[name] = value
+        return name
+
+    def assign(self, target, value, names):
+        if (
+            isinstance(target, ast.Tuple)
+            and isinstance(value, tuple)
+            and len(target.elts) == len(value)
+        ):
+            for element, item in zip(target.elts, value):
+                if isinstance(item, str):
+                    self.bind(element, item, names)
+                else:
+                    yield from self.assign(element, item, names)
+        elif isinstance(value, Location):
+            name = self.bind(target, value, names)
+            if value.text.startswith("$"):
+                names[name] = Location(name)
+                yield Local(name, value.text)
+        elif isinstance(value, str):
+            if isinstance(target, ast.Name) and target.id in self.goal.dimensions:
+                self.bind(target, value, names)
+            else:
+                name = self.bind(target, value, names)
+                names[name] = name
+                yield Local(name, value)
+        else:
+            self.bind(target, value, names)
+
+    def placement(self, call, names):
+        if not call.args or len(call.keywords) != 1 or call.keywords[0].arg != "in_bank":
+            raise self.source.error(call, "expected place(tensor, ..., in_bank=state.field)")
+        field = self.value(call.keywords[0].value, names)
+        tensors = tuple(self.value(argument, names) for argument in call.args)
+        if not isinstance(field, StateFieldReference) or any(
+            not isinstance(tensor, Tensor) for tensor in tensors
+        ):
+            raise self.source.error(call, "placement requires tensors and a state field")
+        kind = "output" if tensors[0] is self.goal.output else "input"
+        for tensor in tensors:
+            if (tensor is self.goal.output) != (kind == "output"):
+                raise self.source.error(call, "place inputs and output separately")
+            if tensor.name in self.placed:
+                raise self.source.error(call, f"duplicate placement for {tensor.name!r}")
+            self.placed.add(tensor.name)
+        tensor_names = tuple(tensor.name for tensor in tensors)
+        self.placements.append(Placement(kind, tensor_names, field.name))
+
+    def invoke(self, call, names):
+        receiver = call.func
+        if (
+            not isinstance(receiver, ast.Attribute)
+            or not isinstance(receiver.value, ast.Name)
+            or receiver.value.id in names
+            or self.source.names.get(receiver.value.id) is not self.isa
+        ):
+            raise self.source.error(call, "expected a call to an instruction on this ISA")
+        name = receiver.attr
+        definition = self.isa._instructions.get(name)
+        if definition is None:
+            raise self.source.error(call, f"unknown instruction {name!r}")
+        if call.keywords or len(call.args) != len(definition.operands):
+            raise self.source.error(
+                call, f"{name!r} expects {len(definition.operands)} positional operands"
+            )
+        operands = []
+        for argument in call.args:
+            value = self.value(argument, names)
+            if isinstance(value, Location) and isinstance(argument, ast.Name):
+                value = value.text
+            if not isinstance(value, str):
+                raise self.source.error(argument, "expected a scalar or local tile alias")
+            operands.append(value)
+        return Invocation(name, tuple(operands))
+
+    def loop(self, statement, names):
+        call = statement.iter
+        if (
+            statement.orelse or not isinstance(call, ast.Call)
+            or not self.source.is_builtin(call.func, "range", names)
+            or call.keywords or not 1 <= len(call.args) <= 3
+        ):
+            raise self.source.error(statement, "expected for index in range(...)")
+        bounds = [self.scalar(arg, names) for arg in call.args]
+        start, stop = ("0", bounds[0]) if len(bounds) == 1 else bounds[:2]
+        step = bounds[2] if len(bounds) == 3 else None
+        scope = names.copy()
+        name = self.bind(statement.target, None, scope)
+        scope[name] = name
+        body = self.compile(statement.body, scope, inside_loop=True)
+        return Loop(name, start, stop, step, body)
+
+    def compile(self, statements, names, *, inside_loop=False):
+        lowered = []
+        for statement in statements:
+            if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+                value = self.value(statement.value, names)
+                lowered.extend(self.assign(statement.targets[0], value, names))
+                continue
+            if isinstance(statement, ast.For):
+                lowered.append(self.loop(statement, names))
+                continue
+            if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+                raise self.source.error(statement, "unsupported schedule statement")
+            call = statement.value
+            command = self.source.tisa_command(call.func, names)
+            if command == "place" and not inside_loop:
+                self.placement(call, names)
+            elif command == "may_overwrite" and not inside_loop and call.args and not call.keywords:
+                locations = []
+                for argument in call.args:
+                    value = self.value(argument, names)
+                    if isinstance(value, Location) and isinstance(argument, ast.Name):
+                        locations.append(value.text)
+                    elif isinstance(value, StateFieldReference):
+                        locations.append(f"${value.name}")
+                    else:
+                        raise self.source.error(
+                            argument, "expected a state field or local tile alias"
+                        )
+                lowered.append(Overwrite(tuple(locations)))
+            else:
+                lowered.append(self.invoke(call, names))
+        return tuple(lowered)
