@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 import tisa
-from examples.sample import sample
+from examples.sample.instructions import sample
 from tisa.emit import write_isa
 
 SIMULATOR = Path(__file__).resolve().parents[2] / "bazel-bin/tisa"

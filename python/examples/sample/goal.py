@@ -2,7 +2,7 @@
 
 import tisa
 
-from .sample import sample
+from .instructions import sample
 
 M, K, N = tisa.dims("M K N")
 

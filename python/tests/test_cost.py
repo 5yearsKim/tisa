@@ -2,7 +2,10 @@ from dataclasses import replace
 import unittest
 
 import tisa
-from examples.run import chip, mapping, matmul_tiled, sample
+from examples.sample.hardware import ExampleChip as chip
+from examples.sample.instructions import sample
+from examples.sample.run import mapping
+from examples.sample.schedule import matmul_tiled
 from tisa.schedules.definition import Invocation
 
 

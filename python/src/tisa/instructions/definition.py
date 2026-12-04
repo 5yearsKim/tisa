@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from ..expressions import TileChoice
+
 if TYPE_CHECKING:
     from ..isa import ISA
 
@@ -27,5 +29,5 @@ class InstructionDefinition:
     predicates: list[str] = field(default_factory=list)
     reads: list[str] | None = None
     writes: list[str] | None = None
-    equations: list[tuple[str, str]] = field(default_factory=list)
+    equations: list[tuple[str, str | TileChoice]] = field(default_factory=list)
     writes_within: bool = False
