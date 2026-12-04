@@ -3,7 +3,7 @@ package chipyard
 import org.chipsalliance.cde.config.Config
 import gemmini.{CapacityInMatrices, DefaultGemminiConfig, GemminiConfigs}
 
-// Keep the array and physical memory sizes in sync with hardware.tisa.
+// Keep the array and physical memory sizes in sync with ../hardware.py and ../state.py.
 class HwisaGemminiDim2Config extends Config(
   new DefaultGemminiConfig(GemminiConfigs.defaultConfig.copy(
     meshRows = 2,

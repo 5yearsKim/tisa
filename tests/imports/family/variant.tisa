@@ -1,3 +1,0 @@
-import instructions from "../base.tisa"
-
-instruction set_two = set_one with amount = 2, funct = 2

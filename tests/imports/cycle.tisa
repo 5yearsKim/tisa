@@ -1,2 +1,0 @@
-import state from "../../examples/sample/state.tisa"
-import instructions from "./cycle.tisa"

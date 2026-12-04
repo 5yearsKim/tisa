@@ -1,6 +1,0 @@
-goal matmul<M, K, N>(A: i8[M,K], B: i8[K,N]) -> C: i32[M,N]
-  requires 1 <= M && 1 <= K && 1 <= N
-  minimize cycles
-{
-  C[i,j] = wrap_i32(sum k in 0..K { i32(A[i,k]) * i32(B[k,j]) })
-}
