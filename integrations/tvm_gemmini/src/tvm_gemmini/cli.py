@@ -1,6 +1,7 @@
-"""Build and run the direct Gemmini sample on a Chipyard HTIF simulator."""
+"""Build and run the TVM and TISA Gemmini sample on Chipyard."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -12,27 +13,45 @@ from .chipyard import run
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chipyard", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--kernel-only", action="store_true", help="test the Gemmini C kernel alone")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--kernel-only", action="store_true", help="test the Gemmini C kernel alone")
+    mode.add_argument("--report-only", action="store_true", help="print the TVM offload report as JSON")
+    parser.add_argument("--shape", type=int, nargs=3, metavar=("M", "K", "N"), default=(2, 2, 2))
     parser.add_argument("--cc", default="riscv64-unknown-elf-gcc", help="bare-metal RISC-V C compiler")
     parser.add_argument("--cxx", default="riscv64-unknown-elf-g++", help="bare-metal RISC-V C++ compiler")
-    parser.add_argument("--gemmini-sdk", required=True, type=Path, help="gemmini-rocc-tests root")
-    parser.add_argument("--params", required=True, type=Path, help="generated DIM=2 parameter header")
-    parser.add_argument("--simulator", required=True, type=Path, help="DIM=2 Verilator simulator")
+    parser.add_argument("--gemmini-sdk", type=Path, help="gemmini-rocc-tests root for --kernel-only")
+    parser.add_argument("--params", type=Path, help="generated DIM=2 header for --kernel-only")
+    parser.add_argument("--simulator", type=Path, help="DIM=2 Verilator simulator")
     parser.add_argument("--output", type=Path, help="path for the verified ELF")
     parser.add_argument("--timeout", type=float, default=120, help="simulator timeout in seconds")
     args = parser.parse_args()
-    args.gemmini_sdk = args.gemmini_sdk.resolve()
-    args.params = args.params.resolve()
+    args.shape = tuple(args.shape)
+    if any(size <= 0 for size in args.shape):
+        parser.error("Shape dimensions must be positive")
+    if args.report_only:
+        from .backend import partition_with_report
+        from .model import make_graph
+
+        _, report = partition_with_report(make_graph(*args.shape))
+        print(json.dumps(report, indent=2))
+        return
+    if args.simulator is None:
+        parser.error("--simulator is required for execution")
     args.simulator = args.simulator.resolve()
     if args.output is None:
         args.output = Path("build") / ("gemmini_kernel.elf" if args.kernel_only else "matmul_relu.elf")
     for compiler in (args.cc, args.cxx):
         if shutil.which(compiler) is None:
             parser.error(f"Compiler is missing or not executable: {compiler}")
-    if not (args.gemmini_sdk / "include/gemmini.h").is_file():
-        parser.error(f"Missing Gemmini SDK include/gemmini.h in {args.gemmini_sdk}")
-    if not args.params.is_file():
-        parser.error(f"Missing Gemmini parameter header: {args.params}")
+    if args.kernel_only:
+        if args.shape != (2, 2, 2):
+            parser.error("--kernel-only uses the fixed 2 x 2 smoke test")
+        if args.gemmini_sdk is None or not (args.gemmini_sdk / "include/gemmini.h").is_file():
+            parser.error("--kernel-only requires --gemmini-sdk with include/gemmini.h")
+        if args.params is None or not args.params.is_file():
+            parser.error("--kernel-only requires a DIM=2 parameter header via --params")
+        args.gemmini_sdk = args.gemmini_sdk.resolve()
+        args.params = args.params.resolve()
     if not args.simulator.is_file() or not os.access(args.simulator, os.X_OK):
         parser.error(f"Simulator is missing or not executable: {args.simulator}")
     if args.timeout <= 0:
@@ -41,3 +60,7 @@ def main():
         run(args)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -41,10 +41,12 @@ class ISA:
         return definition
 
     def schedule(self, *, implements):
-        if not isinstance(implements, GoalDefinition) or implements.isa is not self:
-            raise ValueError("implements must be a goal registered on this ISA")
-        if self._goals.get(implements.name) is not implements:
-            raise ValueError("implements must be a goal registered on this ISA")
+        if not isinstance(implements, GoalDefinition):
+            raise ValueError("implements must be a TISA goal")
+        if implements.isa is not None and (
+            implements.isa is not self or self._goals.get(implements.name) is not implements
+        ):
+            raise ValueError("implements must be a portable goal or a goal registered on this ISA")
 
         def register_schedule(function):
             name = validate_identifier(function.__name__)
@@ -55,3 +57,18 @@ class ISA:
             return definition
 
         return register_schedule
+
+    def schedules(self, goal):
+        """Return schedules for a goal and detect conflicting portable contracts."""
+        if not isinstance(goal, GoalDefinition):
+            raise TypeError("expected a TISA goal")
+        candidates = []
+        for schedule in self._schedules.values():
+            contract = schedule.goal
+            if contract is goal:
+                candidates.append(schedule)
+            elif goal.identity is not None and contract.identity == goal.identity:
+                if contract != goal:
+                    raise ValueError(f"conflicting definitions for goal {goal.name!r} version {goal.version}")
+                candidates.append(schedule)
+        return tuple(candidates)

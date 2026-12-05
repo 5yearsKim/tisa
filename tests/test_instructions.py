@@ -17,7 +17,8 @@ class DefinitionTest(unittest.TestCase):
         with self.assertRaisesRegex(AttributeError, "undeclared state field spad"):
             @isa.instruction
             def bad(a: tisa.u32):
-                tisa.reads(tisa.get_state().spad[a])
+                s = tisa.get_state()
+                s.buf.next[a] = s.spad[a]
 
         with self.assertRaisesRegex(RuntimeError, "active"):
             tisa.get_state()
@@ -77,8 +78,6 @@ class DefinitionTest(unittest.TestCase):
                 s = tisa.get_state()
                 offset = tisa.read_scalar(s.reg[0])
                 tisa.requires(dst < 4, value < 100, offset < 4)
-                tisa.reads(s.reg[0], s.buf[offset])
-                tisa.writes(s.reg[0], s.buf[dst])
                 s.reg.next[0] = tisa.scalar(dst)
                 s.buf.next[dst] = tisa.select_tile(
                     value == 0, tisa.tile_literal([-7]),
@@ -95,6 +94,56 @@ class DefinitionTest(unittest.TestCase):
             simulation.execute(definition, [0, 0])
             self.assertEqual(simulation.banks["buf"], [-7, 20, 23, 40])
 
+    def test_inferred_reads_and_optional_write_bound(self):
+        @tisa.state
+        class Layout:
+            regs: tisa.i32[4]
+            buf: tisa.i32[4]
+
+        isa = tisa.ISA("bounded", state=Layout)
+
+        @isa.instruction
+        def update(mode: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(tisa.read_scalar(s.regs[0]) < 4)
+            dst = tisa.read_scalar(s.regs[1])
+            tisa.writes_within(s.buf[0:2])
+            s.buf.next[dst] = tisa.select_tile(
+                mode == 0, s.buf[0], s.buf[tisa.read_scalar(s.regs[2])]
+            )
+
+        definition = isa._instructions["update"]
+        self.assertEqual({str(read) for read in definition.reads}, {
+            "$regs[0]", "$regs[1]", "$regs[2]", "$buf[0]", "$buf[$regs[2]]",
+        })
+        simulation = Simulation(get_state_fields(Layout))
+        simulation.banks["buf"] = [2, 3, 5, 7]
+        simulation.execute(definition, [0])
+        self.assertEqual(simulation.banks["buf"], [2, 2, 5, 7])
+        simulation.banks["regs"][1] = 3
+        with self.assertRaisesRegex(ValueError, "write outside declared footprint"):
+            simulation.execute(definition, [0])
+        self.assertEqual(simulation.banks["buf"], [2, 2, 5, 7])
+
+    def test_disabled_write_skips_addresses_and_source(self):
+        @tisa.state
+        class Layout:
+            buf: tisa.i8[2]
+
+        isa = tisa.ISA("guard", state=Layout)
+
+        @isa.instruction
+        def copy(index: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(index <= 2)
+            s.buf.next[index] = tisa.write_if(index < 2, s.buf[index])
+
+        simulation = Simulation(get_state_fields(Layout))
+        simulation.execute(isa._instructions["copy"], [2])
+        self.assertEqual(simulation.written, set())
+        simulation.execute(isa._instructions["copy"], [1])
+        self.assertEqual(simulation.written, {("buf", 1)})
+
     def test_text_expression_constructors(self):
         @tisa.state
         class Layout:
@@ -106,8 +155,6 @@ class DefinitionTest(unittest.TestCase):
         def decrement(a: tisa.u32):
             s = tisa.get_state()
             tisa.requires(tisa.Predicate(text="a < 2"))
-            tisa.reads(tisa.Location(text="$buf[a]"))
-            tisa.writes(s.buf[a])
             s.buf.next[a] = tisa.Tile(text="wrap_i32($buf[a] + [[-2]])")
 
         simulation = Simulation(get_state_fields(Layout))
@@ -129,8 +176,6 @@ class DefinitionTest(unittest.TestCase):
         def compute(a: tisa.u32):
             s = tisa.get_state()
             tisa.requires(a == 0)
-            tisa.reads(s.tile[0])
-            tisa.writes(s.tile[0])
             s.tile.next[0] = tisa.wrap_i32(tisa.matmul_int(
                 s.tile[0] + literal, tisa.tile_literal([1, 0], [0, 1])
             ) + (literal + literal))
@@ -139,13 +184,93 @@ class DefinitionTest(unittest.TestCase):
         simulation.execute(isa._instructions["compute"], [0])
         self.assertEqual(simulation.banks["tile"], [4, -5, 10, 13])
 
-    def test_symbolic_python_branch_is_rejected(self):
-        isa = tisa.ISA("test", state=sample.state)
-        with self.assertRaisesRegex(TypeError, "truth value"):
+    def test_symbolic_branches_merge_locals_and_guard_effects(self):
+        @tisa.state
+        class Layout:
+            buf: tisa.i32[4]
+            flag: tisa.i32[1]
+
+        isa = tisa.ISA("branches", state=Layout)
+
+        @isa.instruction
+        def update(mode: tisa.u32, src: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(mode <= 2)
+            offset = 0
+            if mode == 0:
+                tisa.requires(src < 4)
+                offset = src
+                tile = s.buf[src]
+                if tisa.read_scalar(s.flag[0]) != 0:
+                    s.buf.next[3] = s.buf[0]
+            elif mode == 1:
+                tile = s.buf[1]
+            else:
+                tile = s.buf[2]
+            s.buf.next[offset] = tisa.wrap_i32(tile + s.buf[0])
+
+        simulation = Simulation(get_state_fields(Layout))
+        instruction = isa._instructions["update"]
+        for mode, source, flag, expected in [
+            (0, 2, 1, [1, 2, 4, 1]), (0, 2, 0, [1, 2, 4, 4]),
+            (1, 99, 1, [3, 2, 3, 4]), (2, 99, 1, [4, 2, 3, 4]),
+        ]:
+            with self.subTest(mode=mode, flag=flag):
+                simulation.banks["buf"] = [1, 2, 3, 4]
+                simulation.banks["flag"] = [flag]
+                simulation.execute(instruction, [mode, source])
+                self.assertEqual(simulation.banks["buf"], expected)
+        with self.assertRaisesRegex(ValueError, "src < 4"):
+            simulation.execute(instruction, [0, 99])
+
+    def test_branch_conditions_short_circuit_and_use_incoming_state(self):
+        @tisa.state
+        class Layout:
+            buf: tisa.i32[2]
+
+        isa = tisa.ISA("conditions", state=Layout)
+
+        @isa.instruction
+        def update(index: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(index <= 2)
+            s.buf.next[0] = tisa.scalar(7)
+            if 0 <= index < 2 and tisa.read_scalar(s.buf[index]) == 1:
+                s.buf.next[1] = s.buf[index] if index == 0 else s.buf[0]
+
+        sim = Simulation(get_state_fields(Layout))
+        for index, expected in ((0, [7, 1]), (1, [7, 3]), (2, [7, 3])):
+            sim.banks["buf"] = [1, 3]
+            sim.execute(isa._instructions["update"], [index])
+            self.assertEqual(sim.banks["buf"], expected)
+
+    def test_local_needs_a_value_on_both_paths(self):
+        isa = tisa.ISA("unbound", state=sample.state)
+        with self.assertRaisesRegex(UnboundLocalError, "offset.*every incoming path"):
             @isa.instruction
-            def bad(a: tisa.u32):
-                if a < 2:
-                    tisa.reads()
+            def update(index: tisa.u32):
+                s = tisa.get_state()
+                tisa.requires(index < 2)
+                if index == 0:
+                    offset = 1
+                s.buf.next[offset] = tisa.scalar(2)
+
+    def test_concrete_loop_with_a_symbolic_branch(self):
+        isa = tisa.ISA("loop_branch", state=sample.state)
+        count = 3
+
+        @isa.instruction
+        def update(index: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(index < count)
+            for i in range(count):
+                if i == index:
+                    s.buf.next[i] = tisa.scalar(i)
+
+        sim = Simulation(get_state_fields(isa.state))
+        sim.execute(isa._instructions["update"], [2])
+        self.assertEqual(sim.written, {("buf", 2)})
+
 
 
 class SimulationTest(unittest.TestCase):

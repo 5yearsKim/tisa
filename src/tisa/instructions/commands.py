@@ -3,7 +3,8 @@
 from ..expressions import Grid, Location, Predicate, TileChoice, index_node, tile_node
 from ..nodes import BankAccess, Slice
 from ..state_layout import get_state_fields
-from .capture import _get_active_instruction
+from .control import active_instruction
+from .definition import GuardedWrite
 
 
 class StateViewer:
@@ -21,7 +22,7 @@ class StateViewer:
 
 def get_state():
     """Access the active instruction's symbolic state fields."""
-    return StateViewer(_get_active_instruction().isa)
+    return StateViewer(active_instruction().isa)
 
 
 class _StateField:
@@ -33,7 +34,7 @@ class _StateField:
         self.name = name
 
     def _location(self, key):
-        if _get_active_instruction().isa is not self.isa:
+        if active_instruction().isa is not self.isa:
             raise ValueError(f"state field {self.name} belongs to a different ISA")
         if isinstance(key, slice):
             if key.step is not None:
@@ -59,35 +60,31 @@ class _NextStateField:
 
     def __setitem__(self, key, value):
         target = self.state_field._location(key)
-        expression = value if isinstance(value, TileChoice) else tile_node(value)
-        _get_active_instruction().equations.append((target, expression))
+        expression = value if isinstance(value, (TileChoice, GuardedWrite)) else tile_node(value)
+        active_instruction().equations.append((target, expression))
+
+
+def write_if(condition, value):
+    """Guard a .next assignment with a concrete instruction predicate."""
+    if not isinstance(condition, Predicate):
+        raise TypeError("write_if expects a symbolic comparison")
+    expression = value if isinstance(value, TileChoice) else tile_node(value)
+    return GuardedWrite(condition.node, expression)
 
 
 def requires(*conditions):
     if not conditions or not all(isinstance(c, Predicate) for c in conditions):
         raise TypeError("requires expects symbolic comparisons")
-    _get_active_instruction().predicates.extend(c.node for c in conditions)
-
-
-def _declare_footprint(kind, locations):
-    definition = _get_active_instruction()
-    if getattr(definition, kind) is not None:
-        raise ValueError(f"duplicate {kind} declaration")
-    if not all(isinstance(loc, Location) for loc in locations):
-        raise TypeError(f"{kind} expects bank locations")
-    setattr(definition, kind, [loc.node for loc in locations])
-
-
-def reads(*locations):
-    _declare_footprint("reads", locations)
-
-
-def writes(*locations):
-    _declare_footprint("writes", locations)
+    active_instruction().predicates.extend(c.node for c in conditions)
 
 
 def writes_within(*locations):
+    """Optionally bound all writes by the union of the given regions."""
+    definition = active_instruction()
+    if definition.write_bounds:
+        raise ValueError("duplicate writes_within declaration")
     if not locations:
         raise ValueError("writes_within requires a state region")
-    _declare_footprint("writes", locations)
-    _get_active_instruction().writes_within = True
+    if not all(isinstance(loc, Location) for loc in locations):
+        raise TypeError("writes_within expects bank locations")
+    definition.write_bounds = [loc.node for loc in locations]

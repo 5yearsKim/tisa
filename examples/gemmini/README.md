@@ -1,8 +1,10 @@
 # Gemmini example
 
-The Python example models weight-stationary matmul on a 2×2 Gemmini mesh,
-including strided transfers and partial tiles. It supports dimensions from
-1 through 4 and estimates cycles with a serial hardware model.
+The Python example verifies and compares two schedules on a 2×2 Gemmini mesh.
+One reuses weights across output row tiles. The other holds one output tile
+in the accumulator until its reduction is complete. Both support dimensions
+from 1 through 4, including partial tiles. The runner selects a verified
+schedule using a serial cycle estimate and can export the winner.
 
 Run from the repository root.
 
@@ -31,9 +33,10 @@ cp examples/gemmini/hardware/HwisaGemminiDim2Config.scala \
 (cd "$chipyard" && source env.sh && make -C sims/verilator CONFIG=HwisaGemminiDim2Config)
 ```
 
-Gemmini revision `b82d49cc` can hit an accumulator assertion with this
-configuration. The [timing bug notes](hardware/hardware-bug.md) describe the
-issue and the historical patch.
+For Gemmini revision `b82d49cc`, apply the DIM=2 execute-controller
+fix to the Gemmini checkout before building the simulator. The
+[timing bug notes](hardware/hardware-bug.md) explain the stalls and
+accumulator hazards the fix addresses.
 
-The [standalone TVM/Gemmini sample](../../integrations/tvm_gemmini/README.md)
-provides an end-to-end matmul and ReLU test on this simulator.
+The [TVM/Gemmini integration](../../integrations/tvm_gemmini/README.md) runs
+matmul and ReLU on this simulator using a kernel exported from a TISA schedule.

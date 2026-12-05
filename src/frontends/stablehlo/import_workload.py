@@ -165,3 +165,22 @@ def import_contraction(source):
     if not isinstance(workload, Contraction) or workload.accumulate:
         raise ValueError("expected a standalone dot_general")
     return workload
+
+
+def select_matmul(source, target, *, max_cycles=None):
+    """Select a kernel for a standard static i8 matmul, or defer to the compiler.
+
+    Returns None for unsupported workloads. A selection with no winner reports
+    why the target could not supply a kernel for an otherwise supported workload.
+    """
+    from tisa.goals.matmul import matmul
+
+    try:
+        workload = import_contraction(source)
+    except ValueError:
+        return None
+    if (workload.lhs_axis, workload.rhs_axis) != (1, 0):
+        return None
+    m, k = workload.lhs_shape
+    _, n = workload.rhs_shape
+    return target.select(matmul, shape={"M": m, "K": k, "N": n}, max_cycles=max_cycles)

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from ..dimensions import format_dimension
 from ..expressions import Location
 from ..goals.definition import Tensor
-from ..source import BINARY_OPERATORS, FunctionSource
+from ..source import BINARY_OPERATORS, COMPARISONS, FunctionSource
 from ..state_layout import get_state_fields
 from ..syntax import validate_identifier
 from .definition import Invocation, Local, Loop, Overwrite, Placement, ScheduleDefinition
@@ -37,7 +37,9 @@ def compile_schedule(isa, name, goal, function):
     missing = {tensor.name for tensor in tensors} - body.placed
     if missing:
         raise source.error(source.node, f"missing placement for {', '.join(sorted(missing))}")
-    return ScheduleDefinition(isa, goal, name, tuple(body.placements), statements)
+    return ScheduleDefinition(
+        isa, goal, name, tuple(body.placements), statements, tuple(body.requirements),
+    )
 
 
 class ScheduleBody:
@@ -49,10 +51,29 @@ class ScheduleBody:
         self.fields = get_state_fields(isa.state) if isinstance(isa.state, type) else None
         self.placements = []
         self.placed = set()
+        self.requirements = []
+
+    def require_shape(self, call):
+        if not call.args or call.keywords:
+            raise self.source.error(call, "expected one or more schedule shape comparisons")
+        dimensions = {name: name for name in self.goal.dimensions}
+        for condition in call.args:
+            if isinstance(condition, ast.Compare) and len(condition.ops) == 1:
+                op = COMPARISONS.get(type(condition.ops[0]))
+                if op is not None:
+                    left = self.scalar(condition.left, dimensions)
+                    right = self.scalar(condition.comparators[0], dimensions)
+                    self.requirements.append(f"{left} {op} {right}")
+                    continue
+            raise self.source.error(condition, "expected a comparison between shape expressions")
 
     def value(self, node, names):
-        if isinstance(node, ast.Name) and node.id in names:
-            return names[node.id]
+        if isinstance(node, ast.Name):
+            if node.id in names:
+                return names[node.id]
+            constant = self.source.names.get(node.id)
+            if type(constant) is int:
+                return str(constant)
         if isinstance(node, ast.Constant) and type(node.value) is int:
             return str(node.value)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
@@ -209,7 +230,9 @@ class ScheduleBody:
                 raise self.source.error(statement, "unsupported schedule statement")
             call = statement.value
             command = self.source.tisa_command(call.func, names)
-            if command == "place" and not inside_loop:
+            if command == "requires" and not inside_loop:
+                self.require_shape(call)
+            elif command == "place" and not inside_loop:
                 self.placement(call, names)
             elif command == "may_overwrite" and not inside_loop and call.args and not call.keywords:
                 locations = []

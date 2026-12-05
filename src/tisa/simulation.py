@@ -30,29 +30,26 @@ class Simulation:
 
     def execute(self, definition, operands):
         args = InstructionOperands(definition, operands, self.fields, self._read_value)
-        args.check_requirements(self.require)
-        readable = args.footprint(definition.reads)
-        writable = args.footprint(definition.writes)
+        blocks = list(args.active_blocks(definition, self.require))
+        bounds = [block.write_bounds for block in blocks if block.write_bounds]
+        writable = set.intersection(*(args.footprint(group) for group in bounds)) if bounds else None
         pending = {}
-        for target, expression in definition.equations:
+        for target, expression in (eq for block in blocks for eq in args.active_equations(block)):
             dst = args.access(target)
             value = args.equation_value(expression)
             scalar_value = args.scalar_assignment(value, dst)
-            tile = [[scalar_value]] if scalar_value is not None else self._tile(value, args, readable)
+            tile = [[scalar_value]] if scalar_value is not None else self._tile(value, args)
             if len(tile) != dst.rows or any(len(row) != dst.columns for row in tile):
                 raise ValueError("result shape differs from destination")
             for start, row in zip(dst.row_starts(), tile):
                 for column, value in enumerate(row):
                     address = (dst.bank, start + column)
-                    if address not in writable:
+                    if writable is not None and address not in writable:
                         raise ValueError(f"write outside declared footprint at {address}")
                     if address in pending:
                         self.require(pending[address] == value, f"conflicting writes to {address}")
                     self._check_write(value, dst.dtype, address)
                     pending[address] = value
-        args.check_scalar_reads(readable)
-        if not definition.writes_within and pending.keys() != writable:
-            raise ValueError("writes do not cover the declared footprint")
 
         # Each right-hand side observes the state at instruction entry.
         for (bank, index), value in pending.items():
@@ -70,24 +67,22 @@ class Simulation:
     def _check_write(self, value, dtype, address):
         check_element(value, dtype)
 
-    def _tile(self, node, operands, readable):
+    def _tile(self, node, operands):
         if isinstance(node, BankAccess):
             access = operands.access(node)
-            if not readable.issuperset(access.addresses()):
-                raise ValueError(f"read outside declared footprint in {access.bank!r}")
             bank = self.banks[access.bank]
             return [bank[start:start + access.columns] for start in access.row_starts()]
         if isinstance(node, TileLiteral):
             # tile_literal validates the rectangular integer literal during capture.
             return [list(row) for row in node.rows]
         if isinstance(node, Binary) and node.op == "+":
-            left = self._tile(node.left, operands, readable)
-            right = self._tile(node.right, operands, readable)
+            left = self._tile(node.left, operands)
+            right = self._tile(node.right, operands)
             return [[a + b for a, b in zip(x, y, strict=True)]
                     for x, y in zip(left, right, strict=True)]
         args = call_arguments(node, "matmul_int", 2)
         if args is not None:
-            left, right = (self._tile(arg, operands, readable) for arg in args)
+            left, right = (self._tile(arg, operands) for arg in args)
             if not right or any(len(row) != len(right) for row in left):
                 raise ValueError("incompatible matrix tile dimensions")
             columns = tuple(zip(*right, strict=True))
@@ -95,11 +90,11 @@ class Simulation:
         args = call_arguments(node, "wrap_i32", 1)
         if args is not None:
             return [[self.wrap(x) for x in row]
-                    for row in self._tile(args[0], operands, readable)]
+                    for row in self._tile(args[0], operands)]
         for operation in ("crop_tile", "pad_tile"):
             args = call_arguments(node, operation, 3)
             if args is not None:
-                tile = self._tile(args[0], operands, readable)
+                tile = self._tile(args[0], operands)
                 rows, cols = (operands.integer(call_arguments(arg, "scalar", 1)[0])
                               for arg in args[1:])
                 return _resize(tile, rows, cols, operation)

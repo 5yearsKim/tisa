@@ -5,7 +5,7 @@ import operator
 import re
 from functools import lru_cache
 
-from .nodes import BankAccess, Binary, Call, Comparison, Constant, Name, Slice, TileLiteral
+from .nodes import BankAccess, Binary, Call, Choice, Comparison, Constant, Name, Slice, TileLiteral
 
 
 _ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul}
@@ -14,7 +14,7 @@ _COMPARISONS = {
     "!=": operator.ne, ">": operator.gt, ">=": operator.ge,
 }
 _AST_OPERATORS = {
-    ast.Add: "+", ast.Sub: "-", ast.Mult: "*",
+    ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.BitAnd: "&",
     ast.Lt: "<", ast.LtE: "<=", ast.Eq: "==",
     ast.NotEq: "!=", ast.Gt: ">", ast.GtE: ">=",
 }
@@ -69,6 +69,8 @@ def scalar(node, values, bases=None, *, read=None):
     def evaluate(child):
         return scalar(child, values, bases, read=read)
 
+    if isinstance(node, Choice):
+        return evaluate(selected(node, evaluate))
     if isinstance(node, Constant):
         return node.value
     if isinstance(node, Name):
@@ -76,6 +78,11 @@ def scalar(node, values, bases=None, *, read=None):
         if type(value) is not int:
             raise ValueError(f"expected an integer for {node.name!r}")
         return value
+    if isinstance(node, Binary) and node.op == "&":
+        value, mask = evaluate(node.left), evaluate(node.right)
+        if type(value) is int and type(mask) is int:
+            return value & mask
+        raise RuntimeError("symbolic bit masks require concrete operands")
     if isinstance(node, Binary) and node.op in _ARITHMETIC:
         return _ARITHMETIC[node.op](evaluate(node.left), evaluate(node.right))
     if isinstance(node, BankAccess) and read is not None:
@@ -96,7 +103,16 @@ def scalar(node, values, bases=None, *, read=None):
     raise ValueError(f"unsupported scalar expression {str(node)!r}")
 
 
+def selected(choice, evaluate):
+    condition = comparison(choice.condition, evaluate)
+    if not isinstance(condition, bool):
+        raise RuntimeError("verification inconclusive: instruction branch requires a configured predicate")
+    return choice.when_true if condition else choice.when_false
+
+
 def comparison(node, evaluate):
+    if isinstance(node, Choice):
+        return comparison(selected(node, evaluate), evaluate)
     if not isinstance(node, Comparison):
         raise ValueError("expected a scalar comparison")
     return _COMPARISONS[node.op](evaluate(node.left), evaluate(node.right))

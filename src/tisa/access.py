@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 from math import prod
 
-from .evaluation import bank_selection, call_arguments, comparison, scalar
-from .expressions import TileChoice
+from .evaluation import bank_selection, call_arguments, comparison, scalar, selected
+from .expressions import tile_alternatives
+from .instructions.definition import GuardedWrite
 from .nodes import Name, Slice
 from .schedules.evaluation import TileSlot
 
@@ -39,7 +40,7 @@ def resolve_access(fields, node, integer, slots):
     shape = layout.shape or ()
     element_bytes = ELEMENT_BYTES[layout.dtype]
     grid = call_arguments(selector, "grid", 4)
-    if grid is not None and len(shape) == 1:
+    if grid is not None and shape:
         offset, rows, columns, stride = map(integer, grid)
         if (
             offset < 0 or offset % element_bytes or stride % element_bytes
@@ -87,22 +88,31 @@ class InstructionOperands:
             if not 0 <= operand < 1 << int(width.value[1:]):
                 raise ValueError(f"operand {name!r} is outside {width.value}")
             self.values[name] = operand
-        self.predicates = definition.predicates
 
-    def check_requirements(self, require):
-        for predicate in self.predicates:
+    def active_blocks(self, definition, require):
+        for predicate in definition.predicates:
             require(comparison(predicate, self.scalar), f"operands must satisfy {predicate}")
+        yield definition
+        for branch in definition.branches:
+            block = selected(branch, self.scalar)
+            yield from self.active_blocks(block, require)
 
     def scalar(self, node):
         return scalar(node, self.values, read=self._read)
 
+    def active_equations(self, definition):
+        for target, value in definition.equations:
+            if isinstance(value, GuardedWrite):
+                enabled = comparison(value.condition, self.scalar)
+                if not isinstance(enabled, bool):
+                    raise RuntimeError("verification inconclusive: write_if requires a configured predicate")
+                if not enabled:
+                    continue
+                value = value.value
+            yield target, value
+
     def equation_value(self, expression):
-        if isinstance(expression, TileChoice):
-            condition = comparison(expression.condition, self.scalar)
-            if not isinstance(condition, bool):
-                raise RuntimeError("verification inconclusive: tile selection requires a configured predicate")
-            expression = expression.when_true if condition else expression.when_false
-        return expression
+        return next(tile_alternatives(expression, lambda choice: (selected(choice, self.scalar),)))
 
     def integer(self, node):
         value = self.scalar(node)
@@ -128,11 +138,6 @@ class InstructionOperands:
         ) != (1, 1):
             raise ValueError("scalar assignment requires a single scalar bank element")
         return self.scalar(args[0])
-
-    def check_scalar_reads(self, readable):
-        for access in self.scalar_reads:
-            if not readable.issuperset(access.addresses()):
-                raise ValueError(f"scalar read outside declared footprint in {access.bank!r}")
 
     def _read(self, node):
         bank, selector = bank_selection(node)

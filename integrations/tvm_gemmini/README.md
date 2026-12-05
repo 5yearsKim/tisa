@@ -1,47 +1,99 @@
-# Direct TVM Relax offload to Gemmini
+# TVM Relax offload through TISA
 
-This sample compiles a 2×2 signed `int8` matmul with an `int32` result, followed by ReLU. The Relax backend offloads the matmul to a C kernel that issues Gemmini RoCC instructions. TVM compiles ReLU for the Rocket CPU. Chipyard runs both exported functions and checks each result against the reference. The sample uses its own uv environment and runs independently of TISA.
+This sample compiles a signed `int8` matrix multiplication with an `int32`
+result, followed by ReLU. The Relax BYOC adapter asks TISA for a verified
+schedule for the static dimensions. It exports the selected Gemmini assembly
+and links it with the TVM-generated packed wrapper and Rocket CPU code for
+ReLU. If TISA has no eligible schedule, Relax keeps the original matmul.
 
-## Project layout
+The [Gemmini target package](../../examples/gemmini/README.md) supplies the ISA,
+schedules, cycle model, and assembly exporter used by the integration. The
+adapter expects compact row-major CPU buffers and a separate output.
 
-| Path | Purpose |
-| --- | --- |
-| `src/tvm_gemmini/model.py` | Relax matmul and ReLU graph |
-| `src/tvm_gemmini/backend.py` | Gemmini partitioning and TVM external code generation |
-| `src/tvm_gemmini/cli.py` and `chipyard.py` | Command-line arguments, RV64 build, and simulator execution |
-| `src/tvm_gemmini/native/` | RoCC kernel, TVM packed function template, and bare-metal driver |
-| `tests/` | Host VM, offload, and CPU fallback tests |
+## Bring a vendor SDK
+
+Create a `NativeMatmulBackend` with a unique identifier, a configured TISA
+target, and an export callback. The adapter handles TVM pattern matching,
+schedule selection, and packed-call code generation.
+
+```python
+from tisa.native import NativeMatmulBackend
+from tvm_gemmini.backend import emit_kernels, lower, partition_with_report
+
+backend = NativeMatmulBackend("my_accelerator", target, export_matmul)
+partitioned, report = partition_with_report(relax_module, backend=backend)
+link_inputs = emit_kernels(partitioned, output_directory, backend=backend)
+lowered = lower(partitioned)
+```
+
+The callback has the signature `export_matmul(schedule, shape, directory,
+symbol)`. It receives the verified schedule and returns a tuple of files for
+the final link, such as assembly, C sources, or SDK objects. Those files must
+provide the requested C symbol with the signature below.
+
+```c
+void symbol(const int8_t *a, const int8_t *b, int32_t *c);
+```
+
+`a`, `b`, and `c` hold dense row-major matrices with shapes `(M, K)`,
+`(K, N)`, and `(M, N)`. The kernel must finish writing `c` before returning.
+An SDK shim can use the vendor's existing launch and synchronization calls.
+Link the returned files and any SDK libraries with the TVM build. Use the
+same backend when partitioning and exporting. [Gemmini hook](../../examples/gemmini/target.py)
+
+## Inspect offload coverage
+
+The report lists Relax matmuls by function and position within that function.
+It includes the selected schedule, estimated candidate cycles when available,
+and reasons for fallback, such as a dynamic shape or an unsatisfied schedule
+guard. The example can print the report without a cross-compiler or simulator.
+
+```sh
+uv run --locked tvm-gemmini --report-only --shape 5 2 2
+```
 
 ## Host tests
 
-Run from `integrations/tvm_gemmini/`. uv uses Python 3.11 by default and installs the locked TVM and FFI packages.
+Run from `integrations/tvm_gemmini/`. uv uses Python 3.11 by default and installs
+the locked TVM and TISA dependencies.
 
 ```sh
 uv run --locked pytest -q
 ```
 
-The tests compare the host Relax VM with NumPy, check that exactly one call is offloaded, and verify that an unsupported shape still runs on the CPU.
+The tests check that aligned and partial-tile workloads select and export an
+offload kernel. They also run an out-of-range workload through TVM's normal
+CPU compilation path and compare the result with NumPy.
 
-## Chipyard test
+## Chipyard tests
 
-Use the `HwisaGemminiDim2Config` Verilator simulator, its generated `gemmini_params_hwisa_dim2.h`, the Gemmini checkout's `gemmini-rocc-tests` SDK, and a bare-metal RISC-V GCC toolchain with `htif.specs`. The repository documents how to build this simulator. [Chipyard build instructions](../../examples/gemmini/README.md#build-and-benchmark-with-chipyard)
+Use the `HwisaGemminiDim2Config` Verilator simulator and a bare-metal RISC-V GCC
+toolchain with `htif.specs`. The normal build assembles the TISA kernel directly.
+Gemmini revision `b82d49cc` needs the DIM=2 execute-controller fix.
+[Chipyard build instructions](../../examples/gemmini/README.md#build-and-benchmark-with-chipyard)
+· [DIM=2 timing notes](../../examples/gemmini/hardware/hardware-bug.md)
 
-The DIM=2 header is emitted into `generators/gemmini/software/gemmini-rocc-tests/include/` when Chipyard elaborates the configuration. Use the header from the same configuration and revision as the simulator. The SDK's default `gemmini_params.h` is for DIM=16 in the tested checkout. The runner stages the supplied header in a temporary directory.
-
-For a Chipyard checkout alongside this repository, run the following from `integrations/tvm_gemmini/`. Adjust the toolchain directory to match your installation.
+For a Chipyard checkout alongside this repository, run the following from
+`integrations/tvm_gemmini/`. Adjust the Chipyard and toolchain paths for your
+installation.
 
 ```sh
 chipyard="$(realpath ../../../chipyard)"
 toolchain="$chipyard/.conda-env/riscv-tools/bin"
-sdk="$chipyard/generators/gemmini/software/gemmini-rocc-tests"
-uv run --locked tvm-gemmini \
-  --cc "$toolchain/riscv64-unknown-elf-gcc" \
-  --cxx "$toolchain/riscv64-unknown-elf-g++" \
-  --gemmini-sdk "$sdk" \
-  --params "$sdk/include/gemmini_params_hwisa_dim2.h" \
-  --simulator "$chipyard/sims/verilator/simulator-chipyard.harness-HwisaGemminiDim2Config"
+for size in 2 3; do
+  uv run --locked tvm-gemmini \
+    --shape "$size" "$size" "$size" \
+    --cc "$toolchain/riscv64-unknown-elf-gcc" \
+    --cxx "$toolchain/riscv64-unknown-elf-g++" \
+    --simulator "$chipyard/sims/verilator/simulator-chipyard.harness-HwisaGemminiDim2Config" \
+    --output "build/matmul_relu_${size}.elf" || break
+done
 ```
 
-The runner prints the Gemmini partition name, then `TVM Gemmini matmul + ReLU passed` after both results match. It saves the verified ELF to `build/matmul_relu.elf`. Add `--kernel-only` to run the standalone C kernel on the same fixture. The bare-metal driver calls the generated packed matmul and ReLU functions directly. The host tests exercise the full Relax VM.
+The runner prints the selected schedule. The bare-metal driver calls the
+TVM packed functions directly and compares both the matmul and ReLU results
+against a scalar reference. The runner saves the ELF after those checks pass.
 
-Verified with TVM `0.27.0.post1`, the local Chipyard `a7946ede` toolchain and DIM=2 simulator, and Gemmini SDK from `b82d49cc`.
+Use `--kernel-only --gemmini-sdk PATH --params HEADER` for the separate
+2×2 SDK smoke test. Supply the `gemmini-rocc-tests` root and the DIM=2
+parameter header from the same simulator configuration.

@@ -1,0 +1,84 @@
+import unittest
+from dataclasses import replace
+from unittest.mock import patch
+
+import tisa
+from examples.gemmini.run import chip as gemmini_chip, gemmini, mapping as gemmini_mapping
+from examples.gemmini.schedule import matmul_output_stationary, matmul_weight_stationary
+from examples.sample.run import chip as sample_chip, sample, mapping as sample_mapping
+from examples.sample.schedule import matmul_tiled
+from tisa.goals.matmul import matmul
+from tisa.proof import VerificationInconclusive
+
+
+class SelectionTest(unittest.TestCase):
+    def setUp(self):
+        self.sample = sample.map_hardware(sample_chip, mapping=sample_mapping)
+        self.gemmini = gemmini.map_hardware(gemmini_chip, mapping=gemmini_mapping)
+
+    def test_one_goal_on_both_targets_and_competing_gemmini_schedules(self):
+        shape = {"M": 3, "K": 3, "N": 3}
+        self.assertIs(matmul_tiled.goal, matmul_weight_stationary.goal)
+        self.assertIs(self.sample.select(matmul, shape=shape).winner.schedule, matmul_tiled)
+        result = self.gemmini.select(replace(matmul), shape=shape)
+        self.assertIs(result.winner.schedule, matmul_weight_stationary)
+        estimates = {item.schedule.name: item.estimate.cycles for item in result.candidates}
+        self.assertEqual(estimates[matmul_weight_stationary.name], 225)
+        self.assertGreater(estimates[matmul_output_stationary.name], 225)
+        self.assertIs(
+            self.gemmini.select(matmul, shape={"M": 2, "K": 2, "N": 2}).winner.schedule,
+            matmul_output_stationary,
+        )
+
+    def test_shape_limits_belong_to_schedules_and_can_prompt_fallback(self):
+        shape = {"M": 5, "K": 2, "N": 2}
+        result = self.gemmini.select(matmul, shape=shape)
+        self.assertIsNone(result.winner)
+        self.assertEqual({item.status for item in result.candidates}, {"inapplicable"})
+        self.assertIn("M <= 4", result.candidates[0].reason)
+        with self.assertRaisesRegex(ValueError, "M <= 4"):
+            tisa.check_schedule(matmul_weight_stationary, shape=shape)
+        self.assertIs(self.sample.select(matmul, shape=shape).winner.schedule, matmul_tiled)
+        result = self.sample.select(matmul, shape={"M": 100, "K": 2, "N": 2})
+        self.assertIsNone(result.winner)
+        self.assertIn("capacity", result.candidates[0].reason)
+
+    def test_conflicting_definition_and_invalid_shape_are_request_errors(self):
+        with self.assertRaisesRegex(ValueError, "conflicting definitions"):
+            self.sample.select(replace(matmul, requirements=("M == 1",)),
+                               shape={"M": 1, "K": 1, "N": 1})
+        with self.assertRaisesRegex(ValueError, "exactly these goal dimensions"):
+            self.sample.select(matmul, shape={"M": 1})
+        self.assertEqual(
+            self.sample.select(replace(matmul, version=2), shape={"M": 1, "K": 1, "N": 1}).candidates,
+            (),
+        )
+
+    def test_cheapest_incorrect_candidate_cannot_win(self):
+        broken = replace(matmul_tiled, name="broken", body=())
+        with patch.dict(sample._schedules, broken=broken):
+            result = self.sample.select(matmul, shape={"M": 2, "K": 2, "N": 2})
+        self.assertIs(result.winner.schedule, matmul_tiled)
+        rejection = next(item for item in result.candidates if item.schedule is broken)
+        self.assertEqual(rejection.status, "invalid")
+        self.assertIn("counterexample", rejection.reason)
+
+    def test_reject_unproven_and_over_budget_candidates(self):
+        shape = {"M": 1, "K": 1, "N": 1}
+        with patch("tisa.selection.check_schedule", side_effect=VerificationInconclusive("timeout")):
+            result = self.sample.select(matmul, shape=shape)
+        self.assertIsNone(result.winner)
+        self.assertEqual(result.candidates[0].status, "inconclusive")
+
+        result = self.sample.select(matmul, shape=shape, max_cycles=0)
+        self.assertIsNone(result.winner)
+        self.assertEqual(result.candidates[0].status, "over_budget")
+        self.assertGreater(result.candidates[0].estimate.cycles, 0)
+
+        target = sample.map_hardware(sample_chip, mapping={
+            name: resource for name, resource in sample_mapping.items() if name != "mma"
+        })
+        result = target.select(matmul, shape=shape)
+        self.assertIsNone(result.winner)
+        self.assertEqual(result.candidates[0].status, "unpriced")
+        self.assertIn("no MAC array mapped", result.candidates[0].reason)

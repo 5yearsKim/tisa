@@ -16,12 +16,14 @@ uv run --locked python -m examples.gemmini.run
 ```
 
 The package lives in `src/tisa/`, with examples in `examples/` and tests in
-`tests/`. The [standalone TVM/Gemmini sample](integrations/tvm_gemmini/README.md)
-has its own environment. An optional [StableHLO importer](src/frontends/stablehlo/import_workload.py)
-extracts workload signatures.
+`tests/`. The [TVM/Gemmini adapter](integrations/tvm_gemmini/README.md)
+has its own environment and links kernels exported by TISA.
+An optional [StableHLO importer](src/frontends/stablehlo/import_workload.py)
+extracts workload signatures and requests verified schedules for static
+signed integer matmul.
 
 ```sh
-uv run --no-project --with jaxlib==0.5.3 python tests/stablehlo_test.py
+uv run --locked --with jaxlib==0.5.3 python -m unittest discover -s tests -p 'stablehlo*_test.py'
 ```
 
 ## State layout
@@ -62,8 +64,8 @@ uv run python -m unittest discover -s tests -v
 
 ## Instruction definitions
 
-Define instructions with `@isa.instruction`. The decorator runs the definition
-once with symbolic operands and records its equations.
+Define instructions with `@isa.instruction`. The decorator captures the definition with
+symbolic operands and records its equations and branches.
 
 Inside an instruction, use `s = tisa.get_state()` to access the owning ISA’s banks
 by name, for example `s.spad[a]` and `s.acc.next[c]`.
@@ -71,37 +73,65 @@ by name, for example `s.spad[a]` and `s.acc.next[c]`.
 - Annotate operands with `u16`, `u32`, or `u64`. Their declaration order is
   the simulator operand order.
 - Pass symbolic comparisons to `tisa.requires(...)`. Multiple arguments form
-  a conjunction. Index expressions support addition and comparisons
-  `<`, `<=`, and `==`.
-- Declare exact footprints with `tisa.reads(...)` and `tisa.writes(...)`.
-  Use an empty argument list for an instruction with no reads or writes.
+  a conjunction. Index expressions support integer comparisons such as
+  `<`, `<=`, `==`, and `!=`.
+- TISA infers reads from expressions and writes from `.next` assignments.
+  Use `tisa.writes_within(...)` to constrain writes to specific regions.
 - Read the incoming state with `bank[index]` or `bank[start:stop]`. Assign to
   `bank.next[...]` to define an outgoing value. TISA evaluates the equations
   against the incoming state and commits them together.
 - Tile expressions support addition, `tisa.matmul_int`, and `tisa.wrap_i32`.
   Simulation and schedule verification check bank names, shapes, bounds, and
-  declared effects at each invocation.
+  optional write bounds at each invocation.
 - Use `s.reg.next[index] = tisa.scalar(value)` to write a scalar register.
-  Declare it in `tisa.writes`. To use its value in a later instruction's
-  predicate or address expression, declare the read and use
+  To use its value in a later instruction's predicate or address expression, use
   `tisa.read_scalar(s.reg[index])`. Addressing requires concrete register values.
 - Assign `tisa.select_tile(condition, when_true, when_false)` to a next-state
   location to choose between two tile expressions. The predicate must resolve
-  from the invocation's operands and configured registers. Declare reads for
+  from the invocation's operands and configured registers. TISA infers possible reads from
   both expressions. Execution evaluates the selected expression.
+- Use `s.bank.next[index] = tisa.write_if(condition, value)` for an optional
+  write. A false condition skips the assignment. Like tile selection, the
+  predicate must resolve from operands or configured registers.
+- `tisa.grid` can address a rectangle within a tiled bank using a byte offset
+  and byte stride. Use `index & mask` to extract bits from a concrete operand.
 
-Python helpers and loops over concrete ranges run during definition. Symbolic
-loops, conditional effects, and instruction encodings are outside this first
-version.
+Use Python `if`, `elif`, and `else` in an instruction body to select local
+values or guard state writes. For example, the one-row path below avoids
+reading the stride register.
+
+```python
+if rows == 1:
+    last_row = host_addr
+else:
+    last_row = host_addr + tisa.read_scalar(s.load_stride[channel])
+end = last_row + cols
+```
+
+A branch can also contain `tisa.requires(...)` or `.next` assignments. Only
+the selected branch's requirements and writes apply. A local used after the
+branch needs a value on every path. The expression form
+`a if condition else b` works too.
+
+Branch capture uses the source of the decorated instruction. Write branch
+bodies using local values and TISA state operations. Python helpers execute
+during capture, as do loops over concrete ranges. Both symbolic arms are
+captured, so keep Python side effects outside them. A symbolic branch must
+rejoin before a `return`, `break`, or `continue` leaves it. At invocation, conditions
+must resolve from operands or configured registers. The verifier reports an
+inconclusive result for a branch that still depends on unknown state.
 
 ## Goals and schedules
 
+Define a portable goal with `@tisa.goal("vendor.operation", version=1)`.
 The matmul goal uses positional tensor inputs and one keyword-only tensor
 output. Use `tisa.dims` to declare symbolic dimensions and `tisa.ensure` to
-state the output equation. Attach an ordered schedule with
-`@sample.schedule(implements=matmul)`. The decorators translate the Python
-source so loop bounds can remain symbolic. [Goal](examples/sample/goal.py) ·
-[Schedule](examples/sample/schedule.py)
+state the output equation. Both example ISAs implement the same goal using
+`@isa.schedule(implements=matmul)`. Put target-specific shape restrictions
+in top-level `tisa.requires(...)` comparisons inside the schedule, using the
+goal's dimension names. The decorators translate the Python source so loop
+bounds can remain symbolic. [Shared goal](src/tisa/goals/matmul.py) ·
+[Gemmini schedules](examples/gemmini/schedule.py)
 
 Use `tisa.check_schedule` to prove that a schedule meets its goal for every
 valid input and initial bank state at the supplied shape. The checker uses
@@ -128,6 +158,24 @@ tisa.test_schedule(
 ```
 
 ## Estimating hardware cycles
+
+`target.select` verifies and ranks registered schedules for a goal at a concrete
+shape. It picks the eligible schedule with the lowest estimated cycle count,
+breaking ties by schedule name. Use `max_cycles` to reject candidates above a
+cycle budget. The result includes the shape, each candidate's outcome, and
+`winner`, which is `None` when the caller should fall back.
+
+```python
+from examples.gemmini.run import chip, gemmini, mapping
+from tisa.goals.matmul import matmul
+
+target = gemmini.map_hardware(chip, mapping=mapping)
+selection = target.select(matmul, shape={"M": 3, "K": 3, "N": 3})
+if selection.winner is not None:
+    print(selection.winner.schedule.name, selection.winner.estimate.cycles)
+```
+
+Use `target.build` to estimate a specific schedule independently of verification.
 
 Declare memories and MAC arrays in a `@tisa.hardware` class. Bind state bank
 names to memories and matrix instruction names to arrays with a Python
@@ -160,18 +208,25 @@ through 4, including partial tiles. [Instructions](examples/gemmini/instructions
 The commands use explicit scratchpad and accumulator tile slots and byte
 offsets into flat host banks. `config_mvin` sets the byte strides for the A and
 B load channels. `mvin` reads its channel's stride from the control register
-bank, and `mvout` takes an explicit byte stride. Preload saves the selected B
-slot and an accumulate bit in control registers. For the first output row
-tile, `matmul_compute_preloaded` reads B from the selected scratchpad slot
-and retains that tile in the array. For subsequent row tiles,
-`matmul_compute_accumulated` reuses the retained weights.
-The schedule calls `gemmini.matmul_preload(b, 0)` for the first reduction tile
-and `gemmini.matmul_preload(b, 1)` for subsequent tiles. Both compute commands
-use the saved bit. Zero overwrites the destination, and one adds its old value
-to the product. The example models this subset at the
-Python DSL level. Its timing is a serial estimate with an ideal DRAM responder,
-a modeled weight preload transfer, and the Python estimator's transaction
-rules. [Hardware](examples/gemmini/hardware.py)
+bank, and `mvout` takes an explicit byte stride.
+
+In this weight-stationary model, `matmul_preload(src_addr, src_rows, src_cols,
+dst_addr, dst_rows, dst_cols)` stages a rectangle of B from scratchpad and
+specifies the rectangle of C to write. Both local addresses count rows.
+Bit 31 of a C address selects the accumulator, and bit 30 enables addition to
+its previous value. The all-ones address (`GARBAGE`) supplies zero weights as
+a source or discards C as a destination.
+
+For example, `matmul_preload(2, 2, 1, ACC, 1, 1)` stages a 2×1 weight tile
+starting at scratchpad row 2 and selects a 1×1 result at accumulator row 0.
+The following `matmul_compute_preloaded(a, depth)` uses the staged weights
+and retains them for reuse. A subsequent preload can specify a new output and
+a `GARBAGE` source, followed by `matmul_compute_accumulated(a, depth)` to use
+the retained weights. The exporter emits each preload in schedule order and
+packs its six fields into Gemmini's two 64-bit operands. The example supports
+positive tile extents, full-width accumulator outputs, and the weight-stationary
+compute path with zero bias. Its cycle estimates model serial execution.
+[Gemmini ISA](https://github.com/ucb-bar/gemmini#preloading) · [Hardware](examples/gemmini/hardware.py)
 
 ```bash
 uv run python -m examples.gemmini.run
@@ -201,7 +256,7 @@ riscv64-unknown-elf-gcc -march=rv64gc -mabi=lp64d -c matmul.S -o matmul-asm.o
 
 The Python API exposes the shared command list so both writers can reuse it.
 The lowering binds host offsets to the caller's A, B and C pointers, maps each
-local tile slot to two rows, and pairs each compute with its output preload.
+local tile slot to two rows, and packs each explicit preload into its two hardware operands.
 
 ```python
 from examples.gemmini.export import write_gemmini_asm, write_gemmini_c
