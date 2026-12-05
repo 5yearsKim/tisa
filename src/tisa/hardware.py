@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .state_layout import StateFieldType, i8, i32
+from .state import StateFieldType, i8, i32
 
 
 def _check_integer(name, value, minimum):

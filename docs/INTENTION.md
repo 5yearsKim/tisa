@@ -12,7 +12,11 @@ hardware.
 A **goal** specifies what a kernel must compute for all valid values of its
 symbolic dimensions. It defines its inputs, outputs, types, and required
 numerical behavior independently of the compiler or ISA. Two compilers can
-request the same goal, and two accelerators can implement it.
+request the same goal, and two accelerators can implement it. A goal can
+relate several outputs to each other and to the original inputs. The contract
+can also allow several correct results. For example, an argmax goal can accept
+either index when two elements share the maximum. A compiler that requires the
+first index needs that tie rule in its goal.
 For example, an integer matmul goal can require signed 8-bit inputs and a
 signed 32-bit result with specified overflow behavior. Those details determine
 whether the goal matches an operation in a compiler's graph.
@@ -67,7 +71,7 @@ should be able to use existing vendor packages. Both teams should be able to
 test their implementations independently against the same contracts.
 
 1. **Portable goal identity.** An adapter and a vendor package should be able
-   to reference the same versioned goal independently of the target ISA. A
+   to reference the same goal by its qualified name independently of the target ISA. A
    matmul goal can cover `A[M, K] × B[K, N] → C[M, N]` for all positive
    `M`, `K`, and `N` while specifying element types, accumulation width, and
    overflow behavior. A requirement such as “`K` is a multiple of 16” belongs
@@ -105,10 +109,11 @@ test their implementations independently against the same contracts.
    Handwritten and AI-generated schedules should use the same verification
    and ranking interface.
 
-6. **Compatibility and reproducibility.** Goal semantics, ISA semantics,
-   hardware performance profiles, and the kernel ABI should have independent
-   versions. Binaries, proof results, and measurements should record the
-   versions and build or run conditions on which they depend. Revising a DMA
+6. **Compatibility and reproducibility.** Each portable goal name identifies one contract.
+   Changing its meaning requires a distinct name. ISA semantics, hardware
+   performance profiles, and the kernel ABI should have independent versions.
+   Binaries, proof results, and measurements should record the goal name,
+   dependency versions, and build or run conditions. Revising a DMA
    latency estimate should trigger re-ranking. Changing what a DMA instruction
    reads or writes should also trigger re-verification of affected schedules.
 

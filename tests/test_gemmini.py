@@ -11,7 +11,6 @@ from examples.gemmini.schedule import matmul_weight_stationary
 from examples.gemmini.state import ACC, ACCUMULATE, GARBAGE
 from tisa.schedules.definition import Invocation, Loop, Overwrite
 from tisa.simulation import Simulation
-from tisa.state_layout import get_state_fields
 
 
 class GemminiTest(unittest.TestCase):
@@ -95,7 +94,7 @@ class GemminiTest(unittest.TestCase):
                     tisa.check_schedule(broken, shape={"M": 3, "K": 3, "N": 1})
 
     def test_selected_and_retained_weights(self):
-        initial = Simulation(get_state_fields(gemmini.state))
+        initial = Simulation(gemmini.state)
         b1 = [2, 3, 4, 5]
         b2 = [-1, 6, 7, 0]
         initial.banks["spad"][:12] = [1, 0, 0, 1] + b1 + b2
@@ -118,7 +117,7 @@ class GemminiTest(unittest.TestCase):
                 self.assertEqual(execution.banks["weights"], expected)
 
     def test_preload_partial_rows_and_discard(self):
-        execution = Simulation(get_state_fields(gemmini.state))
+        execution = Simulation(gemmini.state)
         instructions = gemmini._instructions
         execution.banks["spad"][:6] = [1, 0, 0, 1, 5, 7]
         # Source row 2 contains [5, 7]. Only the first column is requested.

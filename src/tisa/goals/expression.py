@@ -1,87 +1,21 @@
-"""Executable scalar expressions in a goal's output equation."""
+"""Goal expression traversal and compatibility names for shared nodes."""
 
-import operator
-from dataclasses import dataclass
-
-from ..expressions import signed_i32
+from ..nodes import Binary, Cast, Constant, Element, Name, Sum, element_name
 
 
-def _index(token, indices):
-    return int(token) if token.isdecimal() else indices[token]
+Variable = Name
+Expression = Constant | Name | Element | Binary | Cast | Sum
 
 
-@dataclass(frozen=True)
-class Constant:
-    value: int
-
-    def __str__(self):
-        return str(self.value)
-
-    def evaluate(self, inputs, indices, wrap=signed_i32):
-        return self.value
-
-
-@dataclass(frozen=True)
-class Element:
-    name: str
-    row: str
-    column: str
-
-    def __str__(self):
-        return f"{self.name}[{self.row},{self.column}]"
-
-    def evaluate(self, inputs, indices, wrap=signed_i32):
-        row, col = _index(self.row, indices), _index(self.column, indices)
-        try:
-            return inputs[self.name][row][col]
-        except IndexError:
-            raise ValueError(f"goal reads outside {self.name}[{row},{col}]") from None
-
-
-_OPERATORS = {"+": operator.add, "-": operator.sub, "*": operator.mul}
-
-
-@dataclass(frozen=True)
-class Binary:
-    left: "Expression"
-    op: str
-    right: "Expression"
-
-    def __str__(self):
-        return f"({self.left} {self.op} {self.right})"
-
-    def evaluate(self, inputs, indices, wrap=signed_i32):
-        left = self.left.evaluate(inputs, indices, wrap)
-        right = self.right.evaluate(inputs, indices, wrap)
-        return _OPERATORS[self.op](left, right)
-
-
-@dataclass(frozen=True)
-class Cast:
-    name: str
-    operand: "Expression"
-
-    def __str__(self):
-        return f"{self.name}({self.operand})"
-
-    def evaluate(self, inputs, indices, wrap=signed_i32):
-        value = self.operand.evaluate(inputs, indices, wrap)
-        # All supported input elements already fit in signed i32.
-        return value if isinstance(self.operand, Element) else wrap(value)
-
-
-@dataclass(frozen=True)
-class Sum:
-    index: str
-    upper: str
-    term: "Expression"
-
-    def __str__(self):
-        return f"sum {self.index} in 0..{self.upper} {{ {self.term} }}"
-
-    def evaluate(self, inputs, indices, wrap=signed_i32):
-        return sum(self.term.evaluate(inputs, {**indices, self.index: i}, wrap)
-                   for i in range(_index(self.upper, indices)))
-
-
-Expression = Constant | Element | Binary | Cast | Sum
+def operands(expression):
+    """Walk a captured expression, including subscripts and expanded local aliases."""
+    yield expression
+    match expression:
+        case Element(indices=indices):
+            for index in indices:
+                yield from operands(index)
+        case Binary(left, _, right):
+            yield from operands(left)
+            yield from operands(right)
+        case Cast(_, operand) | Sum(_, _, operand):
+            yield from operands(operand)

@@ -5,22 +5,21 @@ from .dimensions import format_dimension
 
 def format_goal(goal):
     def format_tensor(tensor):
-        shape = ",".join(map(format_dimension, tensor.layout.shape))
+        shape = ",".join(map(format_dimension, tensor.layout.shape)) or "()"
         return f"{tensor.name}: {tensor.layout.dtype}[{shape}]"
 
     dimensions = f"<{', '.join(goal.dimensions)}>" if goal.dimensions else ""
     inputs = ", ".join(map(format_tensor, goal.inputs))
-    lines = [
-        f"goal {goal.name}{dimensions}({inputs}) -> {format_tensor(goal.output)}"
-    ]
+    outputs = ", ".join(map(format_tensor, goal.outputs))
+    lines = [f"goal {goal.name}{dimensions}({inputs}) -> {outputs}"]
     if goal.requirements:
         lines.append("  requires " + " && ".join(goal.requirements))
     if goal.objective:
         lines.append(f"  minimize {goal.objective}")
-    lines.extend((
-        "{",
-        f"  {goal.output.name}[{goal.row},{goal.column}] = {goal.expression}",
-        "}",
-    ))
+    lines.append("{")
+    for keyword, conditions in (("requires", goal.preconditions), ("ensure", goal.postconditions)):
+        for condition in conditions:
+            scope = "".join(f"for {name} in 0..{bound}: " for name, bound in condition.loops)
+            lines.append(f"  {scope}{keyword} {condition.predicate}")
+    lines.append("}")
     return "\n".join(lines)
-

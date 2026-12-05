@@ -5,17 +5,16 @@ from .goals.capture import compile_goal
 from .goals.definition import GoalDefinition
 from .instructions import compile_instruction
 from .schedules.capture import compile_schedule
-from .state_layout import get_state_fields
 from .syntax import validate_identifier
 
 
 class ISA:
     def __init__(self, name, *, state=None):
         self.name = validate_identifier(name)
-        if isinstance(state, type):
-            get_state_fields(state)
-        elif state is not None:
+        if state is not None and not isinstance(state, type):
             raise TypeError("state must be a class decorated with @tisa.state")
+        if state is not None and "__tisa_fields__" not in vars(state):
+            raise TypeError("decorate the state class with @tisa.state")
         self.state = state
         self._instructions = {}
         self._goals = {}
@@ -67,8 +66,8 @@ class ISA:
             contract = schedule.goal
             if contract is goal:
                 candidates.append(schedule)
-            elif goal.identity is not None and contract.identity == goal.identity:
+            elif goal.isa is None and contract.isa is None and contract.name == goal.name:
                 if contract != goal:
-                    raise ValueError(f"conflicting definitions for goal {goal.name!r} version {goal.version}")
+                    raise ValueError(f"conflicting definitions for goal {goal.name!r}")
                 candidates.append(schedule)
         return tuple(candidates)

@@ -6,6 +6,7 @@ import z3
 from z3.z3util import get_vars
 
 from .expressions import signed_i32
+from .goals.evaluation import GoalEvaluation
 from .schedules.evaluation import TileSlot, expand_schedule
 from .simulation import Simulation, signed_limit
 
@@ -27,6 +28,8 @@ def _without_inner_i32_modulo(value):
 
 
 class _SymbolicExecution(Simulation):
+    merge_scalar = staticmethod(z3.If)
+
     def __init__(self, fields):
         super().__init__(fields)
         self.context = z3.Context()
@@ -49,6 +52,13 @@ class _SymbolicExecution(Simulation):
         # Modular arithmetic makes earlier wraps redundant inside +, - and *.
         value = _without_inner_i32_modulo(value)
         return z3.simplify(signed_i32(value), som=True, sort_sums=True)
+
+    @staticmethod
+    def select_value(index, choices):
+        value = choices[-1]
+        for position in reversed(range(len(choices) - 1)):
+            value = z3.If(index == position, choices[position], value)
+        return value
 
     def _counterexample(self, violation):
         violation = z3.simplify(violation)
@@ -92,14 +102,11 @@ class _SymbolicExecution(Simulation):
             return
         for location, wanted, got, diff in violations:
             if z3.is_true(model.eval(diff, model_completion=True)):
-                matrices = {
-                    name: [[_eval(model, value) for value in row] for row in matrix]
-                    for name, matrix in inputs.items()
-                }
+                tensors = {name: _eval(model, value) for name, value in inputs.items()}
                 relevant = _initial_values(model, diff)
                 raise ValueError(
                     f"counterexample at {location}: expected {_eval(model, wanted)}, "
-                    f"got {_eval(model, got)}; inputs={matrices}; initial state={relevant}"
+                    f"got {_eval(model, got)}; inputs={tensors}; initial state={relevant}"
                 )
         raise VerificationInconclusive("verification inconclusive: could not display the counterexample")
 
@@ -109,7 +116,12 @@ def _initial_values(model, expression):
 
 
 def _eval(model, value):
-    return value if type(value) is int else model.eval(value, model_completion=True).as_long()
+    if type(value) in (bool, int):
+        return value
+    if isinstance(value, list):
+        return [_eval(model, item) for item in value]
+    result = model.eval(value, model_completion=True)
+    return z3.is_true(result) if z3.is_bool(result) else result.as_long()
 
 
 def prove(schedule, shape, fields, placements):
@@ -118,13 +130,11 @@ def prove(schedule, shape, fields, placements):
     inputs = {}
     for tensor in goal.inputs:
         region = placements[tensor.name]
-        rows, cols = region.shape
-        bank = execution.initial[region.bank]
-        inputs[tensor.name] = [
-            bank[start:start + cols]
-            for start in range(region.base, region.base + rows * cols, cols)
-        ]
+        inputs[tensor.name] = region.read(execution.initial[region.bank])
 
+    values = GoalEvaluation(execution, inputs)
+    for _, holds in values.preconditions(goal, shape):
+        execution.solver.add(holds)
     clobbers = set()
 
     def allow_overwrite(location):
@@ -146,19 +156,8 @@ def prove(schedule, shape, fields, placements):
         except RuntimeError as error:
             raise VerificationInconclusive(f"instruction {step} ({name}): {error}") from error
 
-    output = placements[goal.output.name]
-    rows, cols = output.shape
-    checks = []
-    for row in range(rows):
-        for column in range(cols):
-            indices = {**shape, goal.row: row, goal.column: column}
-            index = output.base + row * cols + column
-            value = goal.formula.evaluate(inputs, indices, execution.wrap)
-            location = f"{goal.output.name}[{row},{column}]"
-            dtype = goal.output.layout.dtype
-            execution.require_range(value, dtype, f"goal output outside {dtype} at {location}")
-            checks.append((location, value, execution.banks[output.bank][index]))
-            clobbers.add((output.bank, index))
+    clobbers.update(values.read_outputs(goal, placements))
+    checks = list(values.checks(goal, shape))
 
     for bank, index in sorted(execution.written - clobbers):
         checks.append((f"${bank}[{index}]", execution.initial[bank][index],

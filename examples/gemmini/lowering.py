@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from math import prod
 
 from tisa.schedules.evaluation import TileSlot, expand_schedule, place_tensors
-from tisa.state_layout import get_state_fields
 
 from .goal import matmul
 from .instructions import gemmini
@@ -95,7 +94,7 @@ def lower_gemmini(schedule, *, shape):
     """Return a reusable list of commands for one concrete Gemmini matmul."""
     if schedule.isa is not gemmini or schedule.goal is not matmul:
         raise ValueError("expected a schedule for the example Gemmini matmul goal")
-    fields = get_state_fields(gemmini.state)
+    fields = gemmini.state
     placements = place_tensors(schedule, shape, fields)
     if {name: p.bank for name, p in placements.items()} != {
         "A": "dram_i8", "B": "dram_i8", "C": "dram_i32"

@@ -37,6 +37,8 @@ def state(cls):
             validate_identifier(name)
         except ValueError as error:
             raise ValueError(f"{field_name}: {error}") from error
+        if name.startswith("__") and name.endswith("__"):
+            raise ValueError(f"{field_name}: reserved class attribute")
         if not isinstance(layout, StateFieldType):
             raise TypeError(f"{field_name}: expected a TISA state field type")
         if layout.shape is not None:
@@ -44,11 +46,9 @@ def state(cls):
                 raise ValueError(f"{field_name}: expected one to three dimensions")
             if any(type(size) is not int or size <= 0 for size in layout.shape):
                 raise ValueError(f"{field_name}: dimensions must be positive integers")
+    for name, layout in fields.items():
+        setattr(cls, name, layout)
     cls.__tisa_fields__ = MappingProxyType(fields)
+    # GemminiState["spad"] calls the field map's lookup with just the bank name.
+    cls.__class_getitem__ = staticmethod(cls.__tisa_fields__.__getitem__)
     return cls
-
-
-def get_state_fields(state_class):
-    if "__tisa_fields__" not in vars(state_class):
-        raise TypeError("decorate the state class with @tisa.state")
-    return state_class.__tisa_fields__

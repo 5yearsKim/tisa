@@ -8,7 +8,6 @@ from ..dimensions import format_dimension
 from ..expressions import Location
 from ..goals.definition import Tensor
 from ..source import BINARY_OPERATORS, COMPARISONS, FunctionSource
-from ..state_layout import get_state_fields
 from ..syntax import validate_identifier
 from .definition import Invocation, Local, Loop, Overwrite, Placement, ScheduleDefinition
 
@@ -21,12 +20,12 @@ class StateFieldReference:
 def compile_schedule(isa, name, goal, function):
     source = FunctionSource(function)
     parameters = tuple(inspect.signature(function).parameters.values())
-    tensors = (*goal.inputs, goal.output)
+    tensors = (*goal.inputs, *goal.outputs)
     if len(parameters) != len(tensors) or any(
         parameter.name != tensor.name
         or parameter.default is not parameter.empty
         or parameter.kind not in (
-            (parameter.KEYWORD_ONLY,) if tensor is goal.output else
+            (parameter.KEYWORD_ONLY,) if tensor in goal.outputs else
             (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
         )
         for parameter, tensor in zip(parameters, tensors)
@@ -48,7 +47,6 @@ class ScheduleBody:
         self.goal = goal
         self.source = source
         self.state = object()
-        self.fields = get_state_fields(isa.state) if isinstance(isa.state, type) else None
         self.placements = []
         self.placed = set()
         self.requirements = []
@@ -89,9 +87,7 @@ class ScheduleBody:
             if isinstance(owner, Tensor) and node.attr == "shape":
                 return tuple(map(format_dimension, owner.layout.shape))
             if owner is self.state:
-                if self.isa.state is None or (
-                    self.fields is not None and node.attr not in self.fields
-                ):
+                if self.isa.state is None or node.attr not in self.isa.state.__tisa_fields__:
                     raise self.source.error(node, f"undeclared state field {node.attr!r}")
                 return StateFieldReference(validate_identifier(node.attr))
         if isinstance(node, ast.Subscript):
@@ -162,9 +158,9 @@ class ScheduleBody:
             not isinstance(tensor, Tensor) for tensor in tensors
         ):
             raise self.source.error(call, "placement requires tensors and a state field")
-        kind = "output" if tensors[0] is self.goal.output else "input"
+        kind = "output" if tensors[0] in self.goal.outputs else "input"
         for tensor in tensors:
-            if (tensor is self.goal.output) != (kind == "output"):
+            if (tensor in self.goal.outputs) != (kind == "output"):
                 raise self.source.error(call, "place inputs and output separately")
             if tensor.name in self.placed:
                 raise self.source.error(call, f"duplicate placement for {tensor.name!r}")

@@ -49,10 +49,8 @@ class SelectionTest(unittest.TestCase):
                                shape={"M": 1, "K": 1, "N": 1})
         with self.assertRaisesRegex(ValueError, "exactly these goal dimensions"):
             self.sample.select(matmul, shape={"M": 1})
-        self.assertEqual(
-            self.sample.select(replace(matmul, version=2), shape={"M": 1, "K": 1, "N": 1}).candidates,
-            (),
-        )
+        other_goal = replace(matmul, name="vendor.other_matmul")
+        self.assertEqual(self.sample.schedules(other_goal), ())
 
     def test_cheapest_incorrect_candidate_cannot_win(self):
         broken = replace(matmul_tiled, name="broken", body=())

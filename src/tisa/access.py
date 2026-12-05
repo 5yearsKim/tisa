@@ -129,7 +129,7 @@ class InstructionOperands:
             for address in self.access(location).addresses()
         }
 
-    def scalar_assignment(self, expression, destination):
+    def scalar_assignment(self, expression, destination, *, merge=None):
         args = call_arguments(expression, "scalar", 1)
         if args is None:
             return None
@@ -137,7 +137,7 @@ class InstructionOperands:
             destination.rows, destination.columns
         ) != (1, 1):
             raise ValueError("scalar assignment requires a single scalar bank element")
-        return self.scalar(args[0])
+        return scalar(args[0], self.values, read=self._read, merge=merge)
 
     def _read(self, node):
         bank, selector = bank_selection(node)

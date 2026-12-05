@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import tisa
 from examples.sample.goal import M, K, N, matmul
-from examples.sample.instructions import sample
+from examples.sample.instructions import sample, slice_copy
 from examples.sample.schedule import matmul_tiled
 from tisa.emit import format_goal
 from tisa.proof import VerificationInconclusive
@@ -25,8 +25,103 @@ class GoalScheduleTest(unittest.TestCase):
         self.assertEqual([(tensor.name, tensor.layout.shape) for tensor in matmul.inputs],
                          [("A", (M, K)), ("B", (K, N))])
         self.assertEqual((matmul.output.name, matmul.output.layout.shape), ("C", (M, N)))
-        self.assertEqual(matmul.identity, ("tisa.matmul.i8_i32", 1))
+        self.assertEqual(matmul.name, "tisa.matmul.i8_i32")
         self.assertIn("sum k in 0..K", format_goal(matmul))
+
+    def test_vector_to_batched_tensor_and_back(self):
+        @tisa.goal("test.batch")
+        def batch(A: tisa.i8[N], *, C: tisa.i8[1, N, 1]):
+            for j in range(N):
+                for b in range(1):
+                    for k in range(1):
+                        tisa.ensure(C[b, j, k] == A[j])
+
+        @tisa.goal("test.unbatch")
+        def unbatch(A: tisa.i8[1, N, 1], *, C: tisa.i8[N]):
+            for j in range(N):
+                tisa.ensure(C[j] == A[0, j, 0])
+
+        self.assertEqual(batch.output_indices, ("b", "j", "k"))
+        self.assertEqual(unbatch.output_indices, ("j",))
+        self.assertIn("C[b,j,k] == A[j]", format_goal(batch))
+        for goal, values in ((batch, [3, -2, 7]), (unbatch, [[[3], [-2], [7]]])):
+            isa = tisa.ISA("copy", state=sample.state)
+
+            isa.instruction(slice_copy)
+
+            @isa.schedule(implements=goal)
+            def copy_tensor(A, *, C):
+                s = tisa.get_state()
+                tisa.place(A, in_bank=s.buf)
+                tisa.place(C, in_bank=s.buf)
+                isa.slice_copy(tisa.base(C), tisa.base(A), 3)
+
+            shape = {"N": 3}
+            self.assertTrue(tisa.test_schedule(copy_tensor, shape=shape, inputs={"A": values}))
+            self.assertTrue(tisa.check_schedule(copy_tensor, shape=shape))
+            with self.assertRaisesRegex(ValueError, "counterexample at C"):
+                tisa.check_schedule(replace(copy_tensor, body=()), shape=shape)
+        with self.assertRaisesRegex(ValueError, "shape 1 x 3 x 1"):
+            tisa.test_schedule(copy_tensor, shape=shape, inputs={"A": [[[3], [], [7]]]})
+
+    def test_batched_transpose(self):
+        @tisa.goal("test.batch_transpose")
+        def transpose(A: tisa.i8[2, 2, 3], *, C: tisa.i8[2, 3, 2]):
+            for b in range(2):
+                for i in range(2):
+                    for j in range(3):
+                        tisa.ensure(C[b, j, i] == A[b, i, j])
+
+        @tisa.state
+        class Layout:
+            buf: tisa.i8[24]
+
+        isa = tisa.ISA("transpose", state=Layout)
+
+        @isa.instruction
+        def copy(dst: tisa.u16, src: tisa.u16):
+            s = tisa.get_state()
+            tisa.requires(src < 24, dst < 24)
+            s.buf.next[dst] = s.buf[src]
+
+        @isa.schedule(implements=transpose)
+        def transpose_schedule(A, *, C):
+            s = tisa.get_state()
+            tisa.place(A, in_bank=s.buf)
+            tisa.place(C, in_bank=s.buf)
+            for b in range(2):
+                for i in range(2):
+                    for j in range(3):
+                        isa.copy(tisa.base(C) + b * 6 + j * 2 + i,
+                                 tisa.base(A) + b * 6 + i * 3 + j)
+
+        data = [[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [10, 11, 12]]]
+        self.assertTrue(tisa.test_schedule(transpose_schedule, inputs={"A": data}))
+        self.assertTrue(tisa.check_schedule(transpose_schedule))
+
+    def test_scalar_output_reduction(self):
+        @tisa.goal("test.total")
+        def total(A: tisa.i8[1], *, C: tisa.i8[()]):
+            value = sum(A[k] for k in range(1))
+            tisa.ensure(C[()] == value)
+
+        @sample.schedule(implements=total)
+        def copy_one(A, *, C):
+            s = tisa.get_state()
+            tisa.place(A, in_bank=s.buf)
+            tisa.place(C, in_bank=s.buf)
+            sample.slice_copy(tisa.base(C), tisa.base(A), 1)
+
+        self.assertEqual(total.output_indices, ())
+        self.assertTrue(tisa.test_schedule(copy_one, inputs={"A": [-7]}))
+        self.assertTrue(tisa.check_schedule(copy_one))
+
+    def test_reject_wrong_rank(self):
+        with self.assertRaisesRegex(ValueError, "A expects 1 indices"):
+            @tisa.goal("test.wrong_rank")
+            def bad_read(A: tisa.i8[2], *, C: tisa.i8[2]):
+                for i in range(2):
+                    tisa.ensure(C[i] == A[0, i])
 
     def test_verifier_branches_on_configured_register(self):
         @tisa.state
@@ -72,13 +167,19 @@ class GoalScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(VerificationInconclusive, "configured predicate"):
             tisa.check_schedule(replace(configured, body=unconfigured))
 
-    def test_goal_rejects_incomplete_output_loop(self):
-        with self.assertRaisesRegex(ValueError, r"test_goal_schedule.py:\d+: row loop must cover"):
-            @sample.goal
-            def incomplete(A: tisa.i8[2, 2], *, C: tisa.i8[2, 2]):
-                for i in range(1):
-                    for j in range(2):
-                        tisa.ensure(C[i, j] == A[i, j])
+    def test_reject_unreferenced_output_and_precondition_on_result(self):
+        with self.assertRaisesRegex(ValueError, "no postcondition mentions D"):
+            @tisa.goal("test.missing")
+            def missing(A: tisa.i8[2], *, C: tisa.i8[2], D: tisa.i8[2]):
+                for i in range(2):
+                    tisa.ensure(C[i] == A[i])
+
+        with self.assertRaisesRegex(ValueError, "preconditions may only read inputs"):
+            @tisa.goal("test.circular")
+            def circular(A: tisa.i8[2], *, C: tisa.i8[2]):
+                result = C[0]
+                tisa.requires(result == A[0])
+                tisa.ensure(C[0] == result)
 
     def test_schedule_rejects_unknown_instruction(self):
         with self.assertRaisesRegex(ValueError, r"test_goal_schedule.py:\d+: unknown instruction 'zmma'"):
@@ -104,7 +205,7 @@ class GoalScheduleTest(unittest.TestCase):
         ):
             with self.subTest(inputs=inputs), self.assertRaisesRegex(ValueError, message):
                 tisa.test_schedule(matmul_tiled, inputs=inputs, shape=shape)
-        with self.assertRaisesRegex(ValueError, "expected 1, got unwritten"):
+        with self.assertRaisesRegex(ValueError, r"C\[0,0\].*unwritten"):
             tisa.test_schedule(replace(matmul_tiled, body=()), shape=shape,
                                 inputs={"A": [[1]], "B": [[1]]})
 

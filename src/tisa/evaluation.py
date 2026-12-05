@@ -65,12 +65,22 @@ def call_arguments(node, name, count):
     return None
 
 
-def scalar(node, values, bases=None, *, read=None):
+def scalar(node, values, bases=None, *, read=None, merge=None):
     def evaluate(child):
-        return scalar(child, values, bases, read=read)
+        return scalar(child, values, bases, read=read, merge=merge)
+
+    def choose(condition, left, right):
+        if isinstance(condition, bool):
+            return evaluate(left if condition else right)
+        if merge is None:
+            raise RuntimeError("symbolic scalar choice requires a configured predicate")
+        try:
+            return merge(condition, evaluate(left), evaluate(right))
+        except ValueError as error:
+            raise RuntimeError("verification inconclusive: cannot evaluate both symbolic arms") from error
 
     if isinstance(node, Choice):
-        return evaluate(selected(node, evaluate))
+        return choose(comparison(node.condition, evaluate), node.when_true, node.when_false)
     if isinstance(node, Constant):
         return node.value
     if isinstance(node, Name):
@@ -96,10 +106,7 @@ def scalar(node, values, bases=None, *, read=None):
     args = call_arguments(node, "select_eq", 4)
     if args is not None:
         left, right, equal, unequal = args
-        condition = evaluate(left) == evaluate(right)
-        if not isinstance(condition, bool):
-            raise RuntimeError("symbolic select_eq condition is unsupported")
-        return evaluate(equal if condition else unequal)
+        return choose(evaluate(left) == evaluate(right), equal, unequal)
     raise ValueError(f"unsupported scalar expression {str(node)!r}")
 
 

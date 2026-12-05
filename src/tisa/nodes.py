@@ -1,8 +1,13 @@
-"""Structured expressions shared by instruction capture and evaluation."""
+"""Expression nodes for goals, instructions, and schedules."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+
+def element_name(name, coordinates):
+    indices = ",".join(map(str, coordinates)) or "()"
+    return f"{name}[{indices}]"
 
 
 @dataclass(frozen=True)
@@ -22,6 +27,15 @@ class Name:
 
 
 @dataclass(frozen=True)
+class Element:
+    name: str
+    indices: tuple[Expression, ...]
+
+    def __str__(self):
+        return element_name(self.name, self.indices)
+
+
+@dataclass(frozen=True)
 class Binary:
     left: Expression
     op: str
@@ -29,6 +43,25 @@ class Binary:
 
     def __str__(self):
         return f"({self.left} {self.op} {self.right})"
+
+
+@dataclass(frozen=True)
+class Cast:
+    name: str
+    operand: Expression
+
+    def __str__(self):
+        return f"{self.name}({self.operand})"
+
+
+@dataclass(frozen=True)
+class Sum:
+    index: str
+    upper: Constant | Name
+    term: Expression
+
+    def __str__(self):
+        return f"sum {self.index} in 0..{self.upper} {{ {self.term} }}"
 
 
 @dataclass(frozen=True)
@@ -86,4 +119,5 @@ class TileLiteral:
         return str([list(row) for row in self.rows])
 
 
-Expression = Choice | Constant | Name | Binary | Comparison | Call | Slice | BankAccess | TileLiteral
+Expression = (Constant | Name | Binary | Element | Cast | Sum | Comparison | Choice
+              | Call | Slice | BankAccess | TileLiteral)
