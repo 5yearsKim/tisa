@@ -3,12 +3,12 @@
 from collections.abc import Callable
 from types import FunctionType
 
-from ..syntax import validate_identifier
-from .capture import compile_goal
+from ..utils import validate_identifier
+from .compile import compile_goal
 from .definition import GoalDefinition
 
 
-def goal(name: str) -> Callable[[FunctionType], GoalDefinition]:
+def portable_goal(name: str) -> Callable[[FunctionType], GoalDefinition]:
     """Capture a target-independent contract under a qualified name."""
     if not isinstance(name, str) or "." not in name:
         raise ValueError("expected a qualified goal name such as 'vendor.matmul'")

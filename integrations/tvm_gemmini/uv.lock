@@ -235,6 +235,17 @@ wheels = [
 ]
 
 [[package]]
+name = "tisa-adapter"
+version = "0.1.0"
+source = { editable = "../../src/tisa_adapter" }
+dependencies = [
+    { name = "tisa-dsl" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "tisa-dsl", editable = "../../" }]
+
+[[package]]
 name = "tisa-dsl"
 version = "0.1.0"
 source = { editable = "../../" }
@@ -245,16 +256,26 @@ dependencies = [
 [package.metadata]
 requires-dist = [{ name = "z3-solver", specifier = ">=5.4.2.0" }]
 
+[package.metadata.requires-dev]
+dev = [
+    { name = "ruff", specifier = ">=0.17.6" },
+    { name = "tisa-adapter", editable = "../../src/tisa_adapter" },
+]
+
 [[package]]
 name = "tisa-gemmini-example"
 version = "0.1.0"
 source = { editable = "../../examples" }
 dependencies = [
+    { name = "tisa-adapter" },
     { name = "tisa-dsl" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "tisa-dsl", editable = "../../" }]
+requires-dist = [
+    { name = "tisa-adapter", editable = "../../src/tisa_adapter" },
+    { name = "tisa-dsl", editable = "../../" },
+]
 
 [[package]]
 name = "tvm-gemmini-sample"

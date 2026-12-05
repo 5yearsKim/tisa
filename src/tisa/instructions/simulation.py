@@ -5,13 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from math import prod
 
-from .access import ELEMENT_BYTES, Address, InstructionOperands
-from .evaluation import ConditionValue, ScalarValue, call_arguments
-from .expressions import signed_i32
-from .instructions.definition import InstructionDefinition
-from .nodes import BankAccess, Binary, Expression, TileLiteral
-from .schedules.evaluation import Operand
-from .state import StateFieldType
+from ..evaluation import ConditionValue, ScalarValue, call_arguments, signed_i32
+from ..nodes import BankAccess, Binary, Expression, TileLiteral
+from ..schedules.evaluation import Operand
+from ..states.access import ELEMENT_BYTES, Address
+from ..states.definition import StateFieldType
+from .definition import InstructionDefinition
+from .operands import InstructionOperands
 
 
 def signed_limit(dtype: str) -> int:

@@ -11,10 +11,10 @@ from ..evaluation import ConditionValue, ScalarValue
 from ..nodes import Binary, Cast, Constant, Element, Expression, Name, Sum, element_name
 
 if TYPE_CHECKING:
-    from ..access import Address
-    from ..proof import _SymbolicExecution
+    from ..instructions.simulation import Simulation
     from ..schedules.evaluation import NestedTensor, PlacedTensor
-    from ..simulation import Simulation
+    from ..states.access import Address
+    from ..verifier.symbolic_execution import SymbolicExecution
     from .definition import GoalDefinition
 
 
@@ -70,7 +70,7 @@ def evaluate(
 class GoalEvaluation:
     def __init__(
         self,
-        execution: Simulation | _SymbolicExecution,
+        execution: Simulation | SymbolicExecution,
         inputs: Mapping[str, NestedTensor[ScalarValue]],
     ) -> None:
         self.execution = execution

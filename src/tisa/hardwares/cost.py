@@ -8,20 +8,20 @@ from dataclasses import dataclass
 from math import prod
 from typing import TYPE_CHECKING
 
-from .access import ELEMENT_BYTES, Access, Address, InstructionOperands
-from .evaluation import bank_selection, call_arguments
-from .expressions import tile_alternatives
-from .goals.definition import GoalDefinition
-from .hardware import MacArray, Memory
-from .instructions.definition import GuardedWrite, InstructionDefinition
-from .nodes import BankAccess, Binary, Expression, TileLiteral
-from .schedules.definition import ScheduleDefinition
-from .schedules.evaluation import Operand, expand_schedule, place_tensors
-from .selection import SelectionResult, select_schedule
-from .simulation import check_element
+from ..evaluation import bank_selection, call_arguments, tile_alternatives
+from ..goal_achiever import GoalAchiever, SelectionResult
+from ..goals.definition import GoalDefinition
+from ..instructions.definition import GuardedWrite, InstructionDefinition
+from ..instructions.operands import InstructionOperands
+from ..instructions.simulation import check_element
+from ..nodes import BankAccess, Binary, Expression, TileLiteral
+from ..schedules.definition import ScheduleDefinition
+from ..schedules.evaluation import Operand, expand_schedule, place_tensors
+from ..states.access import ELEMENT_BYTES, Access, Address
+from .definition import MacArray, Memory
 
 if TYPE_CHECKING:
-    from .isa import ISA
+    from ..isa import ISA
 
 
 def _ceildiv(numerator: int, denominator: int) -> int:
@@ -169,7 +169,7 @@ class Target:
         max_cycles: int | None = None,
     ) -> SelectionResult:
         """Choose the lowest-cycle verified schedule registered for this goal."""
-        return select_schedule(
+        return GoalAchiever.achieve(
             self,
             goal,
             self.schedules(goal),

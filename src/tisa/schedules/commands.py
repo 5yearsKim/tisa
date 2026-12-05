@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NoReturn
 
 if TYPE_CHECKING:
-    from ..expressions import Location
     from ..goals.definition import Tensor
-    from ..state import StateFieldType
+    from ..states.definition import StateFieldType
+    from ..states.location import Location
 
 
 def place(*tensors: Tensor, in_bank: StateFieldType) -> NoReturn:

@@ -1,9 +1,9 @@
 import unittest
-from unittest.mock import patch
 
 import tisa
 from examples.sample.instructions import sample
-from tisa.simulation import Simulation
+from tisa.instructions.simulation import Simulation
+from tisa.nodes import BankAccess, Binary, Comparison, Constant, Name, TileLiteral
 
 
 class DefinitionTest(unittest.TestCase):
@@ -76,28 +76,27 @@ class DefinitionTest(unittest.TestCase):
             reg: tisa.i32[1]
 
         isa = tisa.ISA("structured", state=Layout)
-        # Instruction capture and execution must work with the text parser disabled.
-        with patch("ast.parse", side_effect=AssertionError("unexpected expression parsing")):
-            @isa.instruction
-            def update(dst: tisa.u32, value: tisa.u32):
-                s = tisa.get_state()
-                offset = tisa.read_scalar(s.reg[0])
-                tisa.requires(dst < 4, value < 100, offset < 4)
-                s.reg.next[0] = tisa.scalar(dst)
-                s.buf.next[dst] = tisa.select_tile(
-                    value == 0, tisa.tile_literal([-7]),
-                    tisa.wrap_i32(s.buf[offset] + tisa.tile_literal([3])),
-                )
 
-            simulation = Simulation(isa.state)
-            simulation.banks["buf"] = [10, 20, 30, 40]
-            simulation.banks["reg"] = [1]
-            definition = isa._instructions["update"]
-            simulation.execute(definition, [2, 1])
-            self.assertEqual(simulation.banks["buf"], [10, 20, 23, 40])
-            self.assertEqual(simulation.banks["reg"], [2])
-            simulation.execute(definition, [0, 0])
-            self.assertEqual(simulation.banks["buf"], [-7, 20, 23, 40])
+        @isa.instruction
+        def update(dst: tisa.u32, value: tisa.u32):
+            s = tisa.get_state()
+            offset = tisa.read_scalar(s.reg[0])
+            tisa.requires(dst < 4, value < 100, offset < 4)
+            s.reg.next[0] = tisa.scalar(dst)
+            s.buf.next[dst] = tisa.select_tile(
+                value == 0, tisa.tile_literal([-7]),
+                tisa.wrap_i32(s.buf[offset] + tisa.tile_literal([3])),
+            )
+
+        simulation = Simulation(isa.state)
+        simulation.banks["buf"] = [10, 20, 30, 40]
+        simulation.banks["reg"] = [1]
+        definition = isa._instructions["update"]
+        simulation.execute(definition, [2, 1])
+        self.assertEqual(simulation.banks["buf"], [10, 20, 23, 40])
+        self.assertEqual(simulation.banks["reg"], [2])
+        simulation.execute(definition, [0, 0])
+        self.assertEqual(simulation.banks["buf"], [-7, 20, 23, 40])
 
     def test_inferred_reads_and_optional_write_bound(self):
         @tisa.state
@@ -149,23 +148,75 @@ class DefinitionTest(unittest.TestCase):
         simulation.execute(isa._instructions["copy"], [1])
         self.assertEqual(simulation.written, {("buf", 1)})
 
-    def test_text_expression_constructors(self):
+    def test_explicit_expression_nodes(self):
         @tisa.state
         class Layout:
             buf: tisa.i32[2]
 
-        isa = tisa.ISA("text_expressions", state=Layout)
+        isa = tisa.ISA("explicit_expressions", state=Layout)
 
         @isa.instruction
         def decrement(a: tisa.u32):
             s = tisa.get_state()
-            tisa.requires(tisa.Predicate(text="a < 2"))
-            s.buf.next[a] = tisa.Tile(text="wrap_i32($buf[a] + [[-2]])")
+            tisa.requires(Comparison(Name("a"), "<", Constant(2)))
+            s.buf.next[a] = tisa.wrap_i32(
+                Binary(BankAccess("buf", Name("a")), "+", TileLiteral(((-2,),)))
+            )
 
         simulation = Simulation(isa.state)
         simulation.execute(isa._instructions["decrement"], [1])
         self.assertEqual(simulation.banks["buf"], [1, -1])
-        self.assertEqual((tisa.Index(text="a") + 1).text, "(a + 1)")
+
+    def test_raw_nodes_and_inferred_bank_indices(self):
+        @tisa.state
+        class Layout:
+            regs: tisa.i32[4]
+            tile: tisa.i8[2, 2]
+
+        isa = tisa.ISA("indices", state=Layout)
+
+        def next_index(index):
+            index += 1
+            return index
+
+        @isa.instruction
+        def copy(i: tisa.u16, j: tisa.u16):
+            s = tisa.get_state()
+            offset = next_index(s.regs[i])
+            tisa.requires(i == j)
+            s.regs.next[offset] = s.regs[i]
+
+        definition = isa._instructions["copy"]
+        self.assertEqual(definition.predicates, [Comparison(Name("i"), "==", Name("j"))])
+        source = BankAccess("regs", Name("i"))
+        self.assertEqual(definition.equations, [
+            (BankAccess("regs", Binary(source, "+", Constant(1))), source)
+        ])
+        simulation = Simulation(isa.state)
+        simulation.banks["regs"] = [2, 0, 0, 0]
+        simulation.execute(definition, [0, 0])
+        self.assertEqual(simulation.banks["regs"], [2, 0, 0, 2])
+
+        for invalid in (BankAccess("tile", Constant(0)), definition.predicates[0], Name("undeclared")):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(TypeError, "integer expression"):
+                @isa.instruction
+                def bad(i: tisa.u16):
+                    s = tisa.get_state()
+                    tisa.requires(i < 4)
+                    s.regs.next[invalid] = s.regs[i]
+
+    def test_direct_nodes_without_instruction_source(self):
+        isa = tisa.ISA("generated", state=sample.state)
+        env = dict(tisa=tisa, Comparison=Comparison, Constant=Constant)
+        exec("def copy(i: tisa.u16):\n"
+             "    s = tisa.get_state()\n"
+             "    tisa.requires(Comparison(i, '<', Constant(2)))\n"
+             "    s.buf.next[i] = s.buf[0]\n", env)
+        isa.instruction(env["copy"])
+        simulation = Simulation(isa.state)
+        simulation.banks["buf"][0] = 5
+        simulation.execute(isa._instructions["copy"], [1])
+        self.assertEqual(simulation.banks["buf"][1], 5)
 
     def test_nested_tile_arithmetic_and_literal_snapshot(self):
         @tisa.state

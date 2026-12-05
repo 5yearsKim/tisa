@@ -8,11 +8,11 @@ from collections.abc import Iterable, Mapping
 from types import FunctionType
 from typing import TYPE_CHECKING
 
-from ..dimensions import Dimension
-from ..nodes import Binary, Cast, Constant, Element, Name, Sum
-from ..source import BINARY_OPERATORS, COMPARISONS, FunctionSource
-from ..state import StateFieldType
-from ..syntax import validate_identifier
+from ..nodes import Binary, Cast, Comparison, Constant, Element, Name, Sum
+from ..parser import ParsedFunction, TisaParser
+from ..parser.operators import ARITHMETIC, COMPARISONS
+from ..states.definition import Dimension, StateFieldType
+from ..utils import validate_identifier
 from .commands import cycles
 from .definition import Condition, GoalDefinition, Tensor
 from .expression import Expression, operands
@@ -21,12 +21,16 @@ if TYPE_CHECKING:
     from ..isa import ISA
 
 
-def compile_goal(isa: ISA | None, name: str, function: FunctionType) -> GoalDefinition:
-    source = FunctionSource(function)
+def compile_goal(
+    isa: ISA | None, name: str, function: FunctionType | ParsedFunction
+) -> GoalDefinition:
+    source = TisaParser.parse(function)
     inputs = []
     outputs = []
     dimensions = {}
-    for parameter in inspect.signature(function, eval_str=True).parameters.values():
+    for parameter in inspect.signature(
+        source.function, eval_str=True
+    ).parameters.values():
         layout = parameter.annotation
         if (
             parameter.kind
@@ -88,7 +92,7 @@ def compile_goal(isa: ISA | None, name: str, function: FunctionType) -> GoalDefi
 class GoalBody:
     def __init__(
         self,
-        source: FunctionSource,
+        source: ParsedFunction,
         tensors: Mapping[str, Tensor],
         dimensions: Mapping[str, None],
         outputs: set[str],
@@ -158,10 +162,10 @@ class GoalBody:
         return Element(name, tuple(self.expression(index) for index in subscripts))
 
     def expression(self, node: ast.expr) -> Expression:
-        if isinstance(node, ast.BinOp) and type(node.op) in BINARY_OPERATORS:
+        if isinstance(node, ast.BinOp) and type(node.op) in ARITHMETIC:
             return Binary(
                 self.expression(node.left),
-                BINARY_OPERATORS[type(node.op)],
+                ARITHMETIC[type(node.op)],
                 self.expression(node.right),
             )
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
@@ -177,7 +181,7 @@ class GoalBody:
         if isinstance(node, ast.Subscript):
             return self.tensor_element(node)
         if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
-            command = self.source.tisa_command(node.func, self.local_names)
+            command = self.source.command(node)
             if command in ("i32", "wrap_i32"):
                 return Cast(command, self.expression(node.args[0]))
             if self.source.is_builtin(node.func, "sum", self.local_names):
@@ -225,10 +229,10 @@ class GoalBody:
             ):
                 if op in (">", ">="):
                     self.requirements.append(
-                        f"{right} {'<' if op == '>' else '<='} {left}"
+                        Comparison(right, "<" if op == ">" else "<=", left)
                     )
                 else:
-                    self.requirements.append(f"{left} {op} {right}")
+                    self.requirements.append(Comparison(left, op, right))
             else:
                 self.preconditions.append(Condition(loops, predicate))
             left = right
@@ -264,7 +268,7 @@ class GoalBody:
                 statement.value, ast.Call
             ):
                 call = statement.value
-                command = self.source.tisa_command(call.func, self.local_names)
+                command = self.source.command(call)
                 if (
                     command in ("requires", "ensure")
                     and call.args
@@ -274,7 +278,7 @@ class GoalBody:
                         self.condition(argument, command, loops)
                     continue
                 if command == "minimize" and len(call.args) == 1 and not call.keywords:
-                    metric = self.source.tisa_command(call.args[0], self.local_names)
+                    metric = self.source.references.get(call.args[0])
                     if loops or self.objective is not None or metric != cycles:
                         raise self.source.error(
                             call, "expected a single top-level minimize(tisa.cycles)"

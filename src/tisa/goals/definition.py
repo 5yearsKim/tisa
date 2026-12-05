@@ -5,8 +5,16 @@ from dataclasses import dataclass
 from itertools import product
 from typing import TYPE_CHECKING
 
-from ..nodes import Binary, Constant, Element, Expression, Name, element_name
-from ..state import StateFieldType
+from ..nodes import (
+    Binary,
+    Comparison,
+    Constant,
+    Element,
+    Expression,
+    Name,
+    element_name,
+)
+from ..states.definition import StateFieldType
 from .evaluation import GoalCheck, GoalEvaluation, element_coordinates, evaluate
 
 if TYPE_CHECKING:
@@ -60,7 +68,7 @@ class GoalDefinition:
     dimensions: tuple[str, ...]
     inputs: tuple[Tensor, ...]
     outputs: tuple[Tensor, ...]
-    requirements: tuple[str, ...]
+    requirements: tuple[Comparison, ...]
     objective: str | None
     postconditions: tuple[Condition, ...]
     preconditions: tuple[Condition, ...]

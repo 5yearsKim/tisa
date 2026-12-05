@@ -5,22 +5,25 @@ from __future__ import annotations
 import ast
 import inspect
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
 from types import FunctionType
 from typing import TYPE_CHECKING
 
-from ..dimensions import format_dimension
-from ..expressions import Location
 from ..goals.definition import GoalDefinition, Tensor
-from ..source import BINARY_OPERATORS, COMPARISONS, FunctionSource
-from ..syntax import validate_identifier
+from ..nodes import BankAccess, Binary, Call, Comparison, Constant, Name
+from ..parser import ParsedFunction, TisaParser
+from ..parser.operators import ARITHMETIC, COMPARISONS
+from ..states.definition import Dimension
+from ..states.location import Location
+from ..utils import validate_identifier
 from .definition import (
     Invocation,
     Local,
     Loop,
     Overwrite,
     Placement,
+    ScalarExpression,
     ScheduleDefinition,
+    StateFieldReference,
     Statement,
 )
 
@@ -28,16 +31,11 @@ if TYPE_CHECKING:
     from ..isa import ISA
 
 
-@dataclass(frozen=True)
-class StateFieldReference:
-    name: str
-
-
 def compile_schedule(
-    isa: ISA, name: str, goal: GoalDefinition, function: FunctionType
+    isa: ISA, name: str, goal: GoalDefinition, function: FunctionType | ParsedFunction
 ) -> ScheduleDefinition:
-    source = FunctionSource(function)
-    parameters = tuple(inspect.signature(function).parameters.values())
+    source = TisaParser.parse(function)
+    parameters = tuple(inspect.signature(source.function).parameters.values())
     tensors = (*goal.inputs, *goal.outputs)
     if len(parameters) != len(tensors) or any(
         parameter.name != tensor.name
@@ -73,7 +71,7 @@ def compile_schedule(
 
 
 class ScheduleBody:
-    def __init__(self, isa: ISA, goal: GoalDefinition, source: FunctionSource) -> None:
+    def __init__(self, isa: ISA, goal: GoalDefinition, source: ParsedFunction) -> None:
         self.isa = isa
         self.goal = goal
         self.source = source
@@ -87,14 +85,14 @@ class ScheduleBody:
             raise self.source.error(
                 call, "expected one or more schedule shape comparisons"
             )
-        dimensions = {name: name for name in self.goal.dimensions}
+        dimensions = {name: Name(name) for name in self.goal.dimensions}
         for condition in call.args:
             if isinstance(condition, ast.Compare) and len(condition.ops) == 1:
                 op = COMPARISONS.get(type(condition.ops[0]))
                 if op is not None:
                     left = self.scalar(condition.left, dimensions)
                     right = self.scalar(condition.comparators[0], dimensions)
-                    self.requirements.append(f"{left} {op} {right}")
+                    self.requirements.append(Comparison(left, op, right))
                     continue
             raise self.source.error(
                 condition, "expected a comparison between shape expressions"
@@ -106,21 +104,24 @@ class ScheduleBody:
                 return names[node.id]
             constant = self.source.names.get(node.id)
             if type(constant) is int:
-                return str(constant)
+                return Constant(constant)
         if isinstance(node, ast.Constant) and type(node.value) is int:
-            return str(node.value)
+            return Constant(node.value)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-            return f"(0 - {self.scalar(node.operand, names)})"
-        if isinstance(node, ast.BinOp) and type(node.op) in BINARY_OPERATORS:
+            return Binary(Constant(0), "-", self.scalar(node.operand, names))
+        if isinstance(node, ast.BinOp) and type(node.op) in ARITHMETIC:
             left = self.scalar(node.left, names)
             right = self.scalar(node.right, names)
-            return f"({left} {BINARY_OPERATORS[type(node.op)]} {right})"
+            return Binary(left, ARITHMETIC[type(node.op)], right)
         if isinstance(node, ast.Tuple):
             return tuple(self.value(item, names) for item in node.elts)
         if isinstance(node, ast.Attribute):
             owner = self.value(node.value, names)
             if isinstance(owner, Tensor) and node.attr == "shape":
-                return tuple(map(format_dimension, owner.layout.shape))
+                return tuple(
+                    Name(size.name) if isinstance(size, Dimension) else Constant(size)
+                    for size in owner.layout.shape
+                )
             if owner is self.state:
                 if (
                     self.isa.state is None
@@ -134,23 +135,22 @@ class ScheduleBody:
             field = self.value(node.value, names)
             if isinstance(field, StateFieldReference):
                 index = self.scalar(node.slice, names)
-                return Location(f"${field.name}[{index}]")
+                return Location(BankAccess(field.name, index))
         if isinstance(node, ast.Call) and not node.keywords:
-            command = self.source.tisa_command(node.func, names)
+            command = self.source.command(node)
             if command == "get_state" and not node.args:
                 return self.state
             if command == "base" and len(node.args) == 1:
                 tensor = self.value(node.args[0], names)
                 if isinstance(tensor, Tensor):
-                    return f"base({tensor.name})"
+                    return Call("base", (Name(tensor.name),))
             if self.source.is_builtin(node.func, "min", names) and len(node.args) == 2:
-                left, right = (self.scalar(arg, names) for arg in node.args)
-                return f"min({left}, {right})"
+                return Call("min", tuple(self.scalar(arg, names) for arg in node.args))
         raise self.source.error(node, "unsupported schedule expression")
 
-    def scalar(self, node: ast.expr, names: Mapping[str, object]) -> str:
+    def scalar(self, node: ast.expr, names: Mapping[str, object]) -> ScalarExpression:
         value = self.value(node, names)
-        if isinstance(value, str):
+        if isinstance(value, ScalarExpression):
             return value
         raise self.source.error(node, "expected a scalar schedule expression")
 
@@ -158,7 +158,7 @@ class ScheduleBody:
         if not isinstance(target, ast.Name):
             raise self.source.error(target, "expected a local name")
         name = validate_identifier(target.id)
-        if name in names or (name in self.goal.dimensions and value != name):
+        if name in names or (name in self.goal.dimensions and value != Name(name)):
             raise self.source.error(target, f"local {name!r} shadows an existing name")
         names[name] = value
         return name
@@ -172,21 +172,21 @@ class ScheduleBody:
             and len(target.elts) == len(value)
         ):
             for element, item in zip(target.elts, value):
-                if isinstance(item, str):
+                if isinstance(item, ScalarExpression):
                     self.bind(element, item, names)
                 else:
                     yield from self.assign(element, item, names)
         elif isinstance(value, Location):
             name = self.bind(target, value, names)
-            if value.text.startswith("$"):
-                names[name] = Location(name)
-                yield Local(name, value.text)
-        elif isinstance(value, str):
+            if isinstance(value.node, BankAccess):
+                names[name] = Location(Name(name))
+                yield Local(name, value.node)
+        elif isinstance(value, ScalarExpression):
             if isinstance(target, ast.Name) and target.id in self.goal.dimensions:
                 self.bind(target, value, names)
             else:
                 name = self.bind(target, value, names)
-                names[name] = name
+                names[name] = Name(name)
                 yield Local(name, value)
         else:
             self.bind(target, value, names)
@@ -243,8 +243,8 @@ class ScheduleBody:
         for argument in call.args:
             value = self.value(argument, names)
             if isinstance(value, Location) and isinstance(argument, ast.Name):
-                value = value.text
-            if not isinstance(value, str):
+                value = value.node
+            if not isinstance(value, ScalarExpression):
                 raise self.source.error(
                     argument, "expected a scalar or local tile alias"
                 )
@@ -262,11 +262,11 @@ class ScheduleBody:
         ):
             raise self.source.error(statement, "expected for index in range(...)")
         bounds = [self.scalar(arg, names) for arg in call.args]
-        start, stop = ("0", bounds[0]) if len(bounds) == 1 else bounds[:2]
+        start, stop = (Constant(0), bounds[0]) if len(bounds) == 1 else bounds[:2]
         step = bounds[2] if len(bounds) == 3 else None
         scope = names.copy()
         name = self.bind(statement.target, None, scope)
-        scope[name] = name
+        scope[name] = Name(name)
         body = self.compile(statement.body, scope, inside_loop=True)
         return Loop(name, start, stop, step, body)
 
@@ -291,7 +291,7 @@ class ScheduleBody:
             ):
                 raise self.source.error(statement, "unsupported schedule statement")
             call = statement.value
-            command = self.source.tisa_command(call.func, names)
+            command = self.source.command(call)
             if command == "requires" and not inside_loop:
                 self.require_shape(call)
             elif command == "place" and not inside_loop:
@@ -305,10 +305,14 @@ class ScheduleBody:
                 locations = []
                 for argument in call.args:
                     value = self.value(argument, names)
-                    if isinstance(value, Location) and isinstance(argument, ast.Name):
-                        locations.append(value.text)
+                    if (
+                        isinstance(value, Location)
+                        and isinstance(argument, ast.Name)
+                        and isinstance(value.node, Name)
+                    ):
+                        locations.append(value.node)
                     elif isinstance(value, StateFieldReference):
-                        locations.append(f"${value.name}")
+                        locations.append(value)
                     else:
                         raise self.source.error(
                             argument, "expected a state field or local tile alias"

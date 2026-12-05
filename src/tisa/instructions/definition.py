@@ -5,8 +5,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from ..expressions import TileChoice
-from ..nodes import BankAccess, Comparison, Expression
+from ..nodes import BankAccess, Expression
 
 if TYPE_CHECKING:
     from ..isa import ISA
@@ -25,8 +24,8 @@ u64 = Width.U64
 
 @dataclass(frozen=True)
 class GuardedWrite:
-    condition: Comparison
-    value: Expression | TileChoice
+    condition: Expression
+    value: Expression
 
 
 @dataclass
@@ -38,7 +37,7 @@ class InstructionDefinition:
     branches: list["InstructionBranch"] = field(default_factory=list)
     reads: list[BankAccess] = field(default_factory=list)
     write_bounds: list[BankAccess] = field(default_factory=list)
-    equations: list[tuple[BankAccess, Expression | TileChoice | GuardedWrite]] = field(
+    equations: list[tuple[BankAccess, Expression | GuardedWrite]] = field(
         default_factory=list
     )
 

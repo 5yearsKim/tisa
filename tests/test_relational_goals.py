@@ -2,7 +2,11 @@ import unittest
 from dataclasses import replace
 
 import tisa
+from tisa.nodes import Constant
 from tisa.schedules.definition import Invocation
+
+
+schedule_verifier = tisa.ScheduleVerifier()
 
 
 N, = tisa.dims("N")
@@ -37,7 +41,7 @@ def add(dst: tisa.u16, src: tisa.u16):
     s.data.next[dst] = tisa.wrap_i32(s.data[dst] + s.data[src])
 
 
-@tisa.goal("test.sum_and_count")
+@tisa.portable_goal("test.sum_and_count")
 def sum_and_count(X: tisa.i32[N], *, total: tisa.i32[()], count: tisa.i32[()]):
     tisa.ensure(total[()] == tisa.wrap_i32(sum(X[j] for j in range(N))))
     tisa.ensure(count[()] == N)
@@ -55,7 +59,7 @@ def accumulate(X, *, total, count):
     isa.store(tisa.base(count), N)
 
 
-@tisa.goal("test.argmax")
+@tisa.portable_goal("test.argmax")
 def argmax(X: tisa.i32[N], *, index: tisa.i32[()]):
     tisa.requires(N > 0)
     i = index[()]
@@ -94,36 +98,39 @@ class RelationalGoalTest(unittest.TestCase):
     def test_sum_and_count(self):
         shape = {"N": 3}
         inputs = {"X": [2**31 - 1, 1, 3]}
-        self.assertTrue(tisa.test_schedule(accumulate, inputs=inputs, shape=shape))
-        self.assertTrue(tisa.check_schedule(accumulate, shape=shape))
+        self.assertTrue(schedule_verifier.test(accumulate, inputs=inputs, shape=shape))
+        self.assertTrue(schedule_verifier.verify(accumulate, shape=shape))
         for schedule in (
             replace(accumulate, body=accumulate.body[:-1]),
-            replace(accumulate, body=(*accumulate.body[:-1], Invocation("store", ("4", "2")))),
+            replace(
+                accumulate,
+                body=(*accumulate.body[:-1], Invocation("store", (Constant(4), Constant(2)))),
+            ),
         ):
             with self.assertRaisesRegex(ValueError, r"count\[\(\)\]"):
-                tisa.test_schedule(schedule, inputs=inputs, shape=shape)
+                schedule_verifier.test(schedule, inputs=inputs, shape=shape)
             with self.assertRaisesRegex(ValueError, r"count\[\(\)\]"):
-                tisa.check_schedule(schedule, shape=shape)
+                schedule_verifier.verify(schedule, shape=shape)
 
     def test_argmax_with_ties(self):
         shape = {"N": 2}
-        for tie in ("0", "1"):
+        for tie in (Constant(0), Constant(1)):
             step, = choose_greater.body
             schedule = replace(choose_greater, body=(replace(step, operands=(*step.operands[:-1], tie)),))
-            self.assertTrue(tisa.check_schedule(schedule, shape=shape))
+            self.assertTrue(schedule_verifier.verify(schedule, shape=shape))
             for pair in ([7, 7], [2, -3], [-4, 1]):
-                self.assertTrue(tisa.test_schedule(schedule, shape=shape, inputs={"X": pair}))
-        choose_last = replace(choose_first, body=(Invocation("store", ("2", "1")),))
+                self.assertTrue(schedule_verifier.test(schedule, shape=shape, inputs={"X": pair}))
+        choose_last = replace(choose_first, body=(Invocation("store", (Constant(2), Constant(1))),))
         for schedule in (choose_first, choose_last):
-            self.assertTrue(tisa.test_schedule(schedule, shape=shape, inputs={"X": [7, 7]}))
+            self.assertTrue(schedule_verifier.test(schedule, shape=shape, inputs={"X": [7, 7]}))
             with self.assertRaisesRegex(ValueError, "counterexample.*>="):
-                tisa.check_schedule(schedule, shape=shape)
+                schedule_verifier.verify(schedule, shape=shape)
         with self.assertRaisesRegex(ValueError, ">="):
-            tisa.test_schedule(choose_first, shape=shape, inputs={"X": [1, 2]})
-        self.assertTrue(tisa.check_schedule(choose_first, shape={"N": 1}))
+            schedule_verifier.test(choose_first, shape=shape, inputs={"X": [1, 2]})
+        self.assertTrue(schedule_verifier.verify(choose_first, shape={"N": 1}))
 
     def test_output_dependent_index_and_independent_scopes(self):
-        @tisa.goal("test.select")
+        @tisa.portable_goal("test.select")
         def select(X: tisa.i32[2], pos: tisa.i32[()], *, index: tisa.i32[()], Y: tisa.i32[2]):
             tisa.requires(0 <= pos[()] < 2)
             i = index[()]
@@ -141,14 +148,17 @@ class RelationalGoalTest(unittest.TestCase):
             for j in range(2):
                 isa.copy(tisa.base(Y) + j, tisa.base(X) + j)
 
-        self.assertTrue(tisa.check_schedule(copy_both))
+        self.assertTrue(schedule_verifier.verify(copy_both))
         for index in (0, 1):
-            self.assertTrue(tisa.test_schedule(copy_both, inputs={"X": [-8, 2], "pos": index}))
+            self.assertTrue(schedule_verifier.test(copy_both, inputs={"X": [-8, 2], "pos": index}))
         with self.assertRaisesRegex(ValueError, "precondition"):
-            tisa.test_schedule(copy_both, inputs={"X": [-8, 2], "pos": -1})
-        bad = replace(copy_both, body=(Invocation("store", ("3", "2")), *copy_both.body[1:]))
+            schedule_verifier.test(copy_both, inputs={"X": [-8, 2], "pos": -1})
+        bad = replace(
+            copy_both,
+            body=(Invocation("store", (Constant(3), Constant(2))), *copy_both.body[1:]),
+        )
         with self.assertRaisesRegex(ValueError, "goal reads outside"):
-            tisa.check_schedule(bad)
+            schedule_verifier.verify(bad)
 
     def test_select_multi_output_schedule_across_banks(self):
         @tisa.state
@@ -158,7 +168,7 @@ class RelationalGoalTest(unittest.TestCase):
 
         mixed = tisa.ISA("mixed", state=MixedState)
 
-        @tisa.goal("test.copy_and_count")
+        @tisa.portable_goal("test.copy_and_count")
         def copy_and_count(X: tisa.i8[2], *, Y: tisa.i8[2], count: tisa.i32[()]):
             for i in range(2):
                 tisa.ensure(Y[i] == X[i])
@@ -185,10 +195,10 @@ class RelationalGoalTest(unittest.TestCase):
 
         target = mixed.map_hardware(Chip, mapping={"bytes": Chip.ram, "words": Chip.ram})
         self.assertIs(target.select(copy_and_count).winner.schedule, copy_with_length)
-        self.assertTrue(tisa.test_schedule(copy_with_length, inputs={"X": [-8, 10]}))
+        self.assertTrue(schedule_verifier.test(copy_with_length, inputs={"X": [-8, 10]}))
 
     def test_unbounded_input_index_is_an_error(self):
-        @tisa.goal("test.pick")
+        @tisa.portable_goal("test.pick")
         def pick(X: tisa.i32[2], pos: tisa.i32[()], *, value: tisa.i32[()]):
             tisa.ensure(value[()] == X[pos[()]])
 
@@ -200,6 +210,6 @@ class RelationalGoalTest(unittest.TestCase):
             isa.copy(tisa.base(value), tisa.base(X))
 
         with self.assertRaisesRegex(ValueError, "goal reads outside"):
-            tisa.test_schedule(pick_first, inputs={"X": [0, 0], "pos": -1})
+            schedule_verifier.test(pick_first, inputs={"X": [0, 0], "pos": -1})
         with self.assertRaisesRegex(ValueError, "goal reads outside.*counterexample"):
-            tisa.check_schedule(pick_first)
+            schedule_verifier.verify(pick_first)

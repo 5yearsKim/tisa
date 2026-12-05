@@ -4,15 +4,15 @@ from collections.abc import Callable, Mapping
 from types import FunctionType
 from typing import TypeVar
 
-from .cost import Target
-from .goals.capture import compile_goal
+from .goals.compile import compile_goal
 from .goals.definition import GoalDefinition
-from .hardware import MacArray, Memory
+from .hardwares import MacArray, Memory
+from .hardwares.cost import Target
 from .instructions import compile_instruction
 from .instructions.definition import InstructionDefinition
-from .schedules.capture import compile_schedule
+from .schedules.compile import compile_schedule
 from .schedules.definition import ScheduleDefinition
-from .syntax import validate_identifier
+from .utils import validate_identifier
 
 InstructionFunction = TypeVar("InstructionFunction", bound=FunctionType)
 

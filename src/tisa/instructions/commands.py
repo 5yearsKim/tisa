@@ -4,19 +4,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..expressions import (
-    Grid,
-    Index,
-    Location,
-    Predicate,
-    Tile,
-    TileChoice,
-    index_node,
-    tile_node,
-)
-from ..nodes import BankAccess, Slice
+from ..nodes import BankAccess, Call, Expression, Slice
+from ..states.location import Grid, Location
 from .control import active_instruction
 from .definition import GuardedWrite
+from .validation import (
+    index_node,
+    is_predicate,
+    tile_node,
+)
 
 if TYPE_CHECKING:
     from ..isa import ISA
@@ -48,21 +44,21 @@ class _StateField:
         self.isa = isa
         self.name = name
 
-    def _location(self, key: Grid | Index | int | slice) -> BankAccess:
-        if active_instruction().isa is not self.isa:
+    def __getitem__(self, key: Grid | Expression | int | slice) -> BankAccess:
+        scope = active_instruction()
+        if scope.isa is not self.isa:
             raise ValueError(f"state field {self.name} belongs to a different ISA")
         if isinstance(key, slice):
             if key.step is not None:
                 raise ValueError("TISA slices do not accept a step")
-            selection = Slice(index_node(key.start), index_node(key.stop))
+            selection = Slice(index_node(key.start, scope), index_node(key.stop, scope))
         elif isinstance(key, Grid):
-            selection = key.node
+            selection = Call(
+                "grid", tuple(index_node(arg, scope) for arg in key.node.arguments)
+            )
         else:
-            selection = index_node(key)
+            selection = index_node(key, scope)
         return BankAccess(self.name, selection)
-
-    def __getitem__(self, key: Grid | Index | int | slice) -> Location:
-        return Location(self._location(key))
 
     @property
     def next(self) -> _NextStateField:
@@ -74,36 +70,44 @@ class _NextStateField:
         self.state_field = state_field
 
     def __setitem__(
-        self, key: Grid | Index | int | slice, value: Tile | TileChoice | GuardedWrite
+        self,
+        key: Grid | Expression | int | slice,
+        value: Location | Expression | GuardedWrite,
     ) -> None:
-        target = self.state_field._location(key)
-        expression = (
-            value if isinstance(value, (TileChoice, GuardedWrite)) else tile_node(value)
-        )
-        active_instruction().equations.append((target, expression))
+        target = self.state_field[key]
+        scope = active_instruction()
+        if isinstance(value, GuardedWrite):
+            if not is_predicate(value.condition, scope):
+                raise TypeError("write_if expects a symbolic comparison")
+            tile_node(value.value, scope)
+            expression = value
+        else:
+            expression = tile_node(value, scope)
+        scope.equations.append((target, expression))
 
 
-def write_if(condition: Predicate, value: Tile | TileChoice) -> GuardedWrite:
+def write_if(condition: Expression, value: Location | Expression) -> GuardedWrite:
     """Guard a .next assignment with a concrete instruction predicate."""
-    if not isinstance(condition, Predicate):
+    if not is_predicate(condition):
         raise TypeError("write_if expects a symbolic comparison")
-    expression = value if isinstance(value, TileChoice) else tile_node(value)
-    return GuardedWrite(condition.node, expression)
+    return GuardedWrite(condition, tile_node(value))
 
 
-def requires(*conditions: Predicate) -> None:
-    if not conditions or not all(isinstance(c, Predicate) for c in conditions):
+def requires(*conditions: Expression) -> None:
+    scope = active_instruction()
+    if not conditions or not all(is_predicate(c, scope) for c in conditions):
         raise TypeError("requires expects symbolic comparisons")
-    active_instruction().predicates.extend(c.node for c in conditions)
+    scope.predicates.extend(conditions)
 
 
-def writes_within(*locations: Location) -> None:
+def writes_within(*locations: Location | BankAccess) -> None:
     """Optionally bound all writes by the union of the given regions."""
     definition = active_instruction()
     if definition.write_bounds:
         raise ValueError("duplicate writes_within declaration")
     if not locations:
         raise ValueError("writes_within requires a state region")
-    if not all(isinstance(loc, Location) for loc in locations):
+    nodes = [loc.node if isinstance(loc, Location) else loc for loc in locations]
+    if not all(isinstance(node, BankAccess) for node in nodes):
         raise TypeError("writes_within expects bank locations")
-    definition.write_bounds = [loc.node for loc in locations]
+    definition.write_bounds = nodes

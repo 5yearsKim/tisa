@@ -1,21 +1,18 @@
-"""Prove a concrete schedule shape against symbolic inputs and bank state."""
+"""Execute instructions over symbolic bank values and report Z3 counterexamples."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from math import prod
 
 import z3
 from z3.z3util import get_vars
 
-from .access import Address
-from .evaluation import ConditionValue, ScalarValue
-from .expressions import signed_i32
-from .goals.evaluation import GoalCheck, GoalEvaluation
-from .schedules.definition import ScheduleDefinition
-from .schedules.evaluation import NestedTensor, PlacedTensor, TileSlot, expand_schedule
-from .simulation import Simulation, signed_limit
-from .state import StateFieldType
+from ..evaluation import ConditionValue, ScalarValue, signed_i32
+from ..goals.evaluation import GoalCheck
+from ..instructions.simulation import Simulation, signed_limit
+from ..schedules.evaluation import NestedTensor
+from ..states.access import Address
+from ..states.definition import StateFieldType
 
 
 class VerificationInconclusive(RuntimeError):
@@ -36,14 +33,16 @@ def _without_inner_i32_modulo(value: z3.ArithRef) -> z3.ArithRef:
     return value
 
 
-class _SymbolicExecution(Simulation):
+class SymbolicExecution(Simulation):
+    """A fresh symbolic bank state and solver for a single proof."""
+
     merge_scalar = staticmethod(z3.If)
 
     def __init__(self, fields: Mapping[str, StateFieldType]) -> None:
         super().__init__(fields)
         self.context = z3.Context()
-        self.solver = z3.Solver(ctx=self.context)
-        self.solver.set(timeout=5_000)
+        self._solver = z3.Solver(ctx=self.context)
+        self._solver.set(timeout=5_000)
         self.initial = {}
         for bank, field in fields.items():
             values = [
@@ -54,7 +53,7 @@ class _SymbolicExecution(Simulation):
             self.banks[bank] = values.copy()
             limit = signed_limit(field.dtype)
             for value in values:
-                self.solver.add(-limit <= value, value < limit)
+                self._solver.add(-limit <= value, value < limit)
 
     @staticmethod
     def wrap(value: ScalarValue) -> ScalarValue:
@@ -75,12 +74,16 @@ class _SymbolicExecution(Simulation):
         violation = z3.simplify(violation)
         if z3.is_false(violation):
             return None
-        status = self.solver.check(violation)
+        status = self._solver.check(violation)
         if status == z3.unknown:
             raise VerificationInconclusive(
-                f"verification inconclusive: {self.solver.reason_unknown()}"
+                f"verification inconclusive: {self._solver.reason_unknown()}"
             )
-        return self.solver.model() if status == z3.sat else None
+        return self._solver.model() if status == z3.sat else None
+
+    def assume(self, condition: ConditionValue) -> None:
+        """Restrict the initial states considered by this proof."""
+        self._solver.add(condition)
 
     def require(self, condition: ConditionValue, message: str) -> None:
         violation = self.negate(condition)
@@ -147,60 +150,3 @@ def _eval(
         return [_eval(model, item) for item in value]
     result = model.eval(value, model_completion=True)
     return z3.is_true(result) if z3.is_bool(result) else result.as_long()
-
-
-def prove(
-    schedule: ScheduleDefinition,
-    shape: Mapping[str, int],
-    fields: Mapping[str, StateFieldType],
-    placements: Mapping[str, PlacedTensor],
-) -> None:
-    execution = _SymbolicExecution(fields)
-    goal = schedule.goal
-    inputs = {}
-    for tensor in goal.inputs:
-        region = placements[tensor.name]
-        inputs[tensor.name] = region.read(execution.initial[region.bank])
-
-    values = GoalEvaluation(execution, inputs)
-    for _, holds in values.preconditions(goal, shape):
-        execution.solver.add(holds)
-    clobbers = set()
-
-    def allow_overwrite(location: str | TileSlot) -> None:
-        if isinstance(location, TileSlot):
-            size = prod(fields[location.bank].shape[-2:])
-            start = location.index * size
-            clobbers.update((location.bank, i) for i in range(start, start + size))
-        else:
-            if location not in fields:
-                raise ValueError(f"unknown overwrite bank {location!r}")
-            clobbers.update(
-                (location, i) for i in range(len(execution.initial[location]))
-            )
-
-    steps = expand_schedule(
-        schedule, shape, fields, placements, on_overwrite=allow_overwrite
-    )
-    for step, (name, operands) in enumerate(steps, 1):
-        try:
-            execution.execute(schedule.isa._instructions[name], operands)
-        except ValueError as error:
-            raise ValueError(f"instruction {step} ({name}): {error}") from error
-        except RuntimeError as error:
-            raise VerificationInconclusive(
-                f"instruction {step} ({name}): {error}"
-            ) from error
-
-    clobbers.update(values.read_outputs(goal, placements))
-    checks = list(values.checks(goal, shape))
-
-    for bank, index in sorted(execution.written - clobbers):
-        checks.append(
-            (
-                f"${bank}[{index}]",
-                execution.initial[bank][index],
-                execution.banks[bank][index],
-            )
-        )
-    execution.compare(checks, inputs)

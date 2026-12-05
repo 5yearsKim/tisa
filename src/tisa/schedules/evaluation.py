@@ -7,16 +7,17 @@ from dataclasses import dataclass
 from math import prod
 from typing import TypeAlias, TypeVar
 
-from ..dimensions import format_dimension
-from ..evaluation import bank_selection, comparison, parse_expression, scalar
+from ..evaluation import comparison, scalar
 from ..goals.definition import GoalDefinition
-from ..state import StateFieldType
+from ..nodes import BankAccess, Name
+from ..states.definition import StateFieldType, format_dimension
 from .definition import (
     Invocation,
     Local,
     Loop,
     Overwrite,
     ScheduleDefinition,
+    StateFieldReference,
     Statement,
 )
 
@@ -64,9 +65,7 @@ def validate_goal_shape(goal: GoalDefinition, shape: Mapping[str, int]) -> None:
     if any(type(size) is not int or size <= 0 for size in shape.values()):
         raise ValueError("shape dimensions must be positive integers")
     for predicate in goal.requirements:
-        if not comparison(
-            parse_expression(predicate), lambda node: scalar(node, shape)
-        ):
+        if not comparison(predicate, lambda node: scalar(node, shape)):
             raise ValueError(f"goal {goal.name!r} requires {predicate}")
 
 
@@ -77,9 +76,7 @@ def place_tensors(
 ) -> dict[str, PlacedTensor]:
     validate_goal_shape(schedule.goal, shape)
     for predicate in schedule.requirements:
-        if not comparison(
-            parse_expression(predicate), lambda node: scalar(node, shape)
-        ):
+        if not comparison(predicate, lambda node: scalar(node, shape)):
             raise ScheduleNotApplicable(
                 f"schedule {schedule.name!r} requires {predicate}"
             )
@@ -134,10 +131,10 @@ def _expand(
 ) -> Iterator[tuple[str, tuple[Operand, ...]]]:
     for statement in statements:
         if isinstance(statement, Local):
-            node = parse_expression(statement.value)
-            if statement.value.startswith("$"):
-                bank, selector = bank_selection(node)
-                index = scalar(selector, values, bases)
+            node = statement.value
+            if isinstance(node, BankAccess):
+                bank = node.bank
+                index = scalar(node.selector, values, bases)
                 layout = fields[bank].shape or ()
                 slots = layout[0] if len(layout) == 3 else 1
                 if len(layout) < 2 or not 0 <= index < slots:
@@ -146,26 +143,25 @@ def _expand(
             else:
                 values[statement.name] = scalar(node, values, bases)
         elif isinstance(statement, Loop):
-            start = scalar(parse_expression(statement.start), values, bases)
-            stop = scalar(parse_expression(statement.stop), values, bases)
+            start = scalar(statement.start, values, bases)
+            stop = scalar(statement.stop, values, bases)
             step = (
-                1
-                if statement.step is None
-                else scalar(parse_expression(statement.step), values, bases)
+                1 if statement.step is None else scalar(statement.step, values, bases)
             )
             for index in range(start, stop, step):
                 scope = {**values, statement.index: index}
                 yield from _expand(statement.body, scope, bases, fields, on_overwrite)
         elif isinstance(statement, Invocation):
             operands = []
-            for text in statement.operands:
-                value = values.get(text)
+            for operand in statement.operands:
+                value = values.get(operand.name) if isinstance(operand, Name) else None
                 if not isinstance(value, TileSlot):
-                    value = scalar(parse_expression(text), values, bases)
+                    value = scalar(operand, values, bases)
                 operands.append(value)
             yield statement.name, tuple(operands)
         elif isinstance(statement, Overwrite) and on_overwrite is not None:
             for location in statement.locations:
-                on_overwrite(
-                    location[1:] if location.startswith("$") else values[location]
-                )
+                if isinstance(location, StateFieldReference):
+                    on_overwrite(location.name)
+                else:
+                    on_overwrite(values[location.name])

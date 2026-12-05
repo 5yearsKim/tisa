@@ -12,12 +12,13 @@ adapter expects compact row-major CPU buffers and a separate output.
 
 ## Bring a vendor SDK
 
-Create a `NativeMatmulBackend` with a unique identifier, a configured TISA
+Depend on the [`tisa-adapter` package](../../src/tisa_adapter) and create
+a `NativeMatmulBackend` with a unique identifier, a configured TISA
 target, and an export callback. The adapter handles TVM pattern matching,
 schedule selection, and packed-call code generation.
 
 ```python
-from tisa.native import NativeMatmulBackend
+from tisa_adapter.native import NativeMatmulBackend
 from tvm_gemmini.backend import emit_kernels, lower, partition_with_report
 
 backend = NativeMatmulBackend("my_accelerator", target, export_matmul)

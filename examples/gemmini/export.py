@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from tisa.syntax import validate_identifier
+from tisa.utils import validate_identifier
 
 from .lowering import (
     Compute, ConfigLoad, ConfigStore, ConfigWS, MoveIn, MoveOut, Pointer, Preload,

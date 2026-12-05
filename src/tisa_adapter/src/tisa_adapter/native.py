@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
 
-from .cost import Target
-from .schedules.definition import ScheduleDefinition
-from .syntax import validate_identifier
+from tisa.hardwares.cost import Target
+from tisa.schedules.definition import ScheduleDefinition
+from tisa.utils import validate_identifier
 
 
 @dataclass(frozen=True)

@@ -1,11 +1,8 @@
 """Physical resources used by the Python cycle estimator."""
 
 from dataclasses import dataclass
-from typing import TypeVar
 
-from .state import StateFieldType, i8, i32
-
-ChipClass = TypeVar("ChipClass", bound=type)
+from ..states.definition import StateFieldType, i8, i32
 
 
 def _check_integer(name: str, value: int, minimum: int) -> None:
@@ -44,18 +41,3 @@ class MacArray:
         if self.input_dtype not in (i8, i32) or self.accumulator_dtype not in (i8, i32):
             raise ValueError("MAC array dtypes must be unshaped tisa.i8 or tisa.i32")
         _check_integer("macs_per_cycle", self.macs_per_cycle, 1)
-
-
-def hardware(cls: ChipClass) -> ChipClass:
-    """Declare a chip using Memory and MacArray class attributes."""
-    if not isinstance(cls, type):
-        raise TypeError("@tisa.hardware expects a class")
-    resources = {
-        resource: name
-        for name, resource in vars(cls).items()
-        if isinstance(resource, (Memory, MacArray))
-    }
-    if not resources:
-        raise ValueError(f"{cls.__name__}: declare at least one hardware resource")
-    cls.__tisa_resources__ = resources
-    return cls
