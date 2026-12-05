@@ -18,7 +18,7 @@ class Tensor:
 
 @dataclass(frozen=True)
 class GoalDefinition:
-    isa: "ISA"
+    isa: "ISA | None"
     name: str
     dimensions: tuple[str, ...]
     inputs: tuple[Tensor, ...]
@@ -28,6 +28,11 @@ class GoalDefinition:
     row: str
     column: str
     formula: Expression
+    version: int | None = None
+
+    @property
+    def identity(self):
+        return (self.name, self.version) if self.version is not None else None
 
     @property
     def expression(self):

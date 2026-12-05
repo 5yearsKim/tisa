@@ -9,9 +9,10 @@ hardware.
 
 ## Goals and schedules
 
-A **goal** specifies what a kernel must compute. It defines its inputs,
-outputs, supported shapes and types, and required numerical behavior. Two
-compilers can request the same goal, and two accelerators can implement it.
+A **goal** specifies what a kernel must compute for all valid values of its
+symbolic dimensions. It defines its inputs, outputs, types, and required
+numerical behavior independently of the compiler or ISA. Two compilers can
+request the same goal, and two accelerators can implement it.
 For example, an integer matmul goal can require signed 8-bit inputs and a
 signed 32-bit result with specified overflow behavior. Those details determine
 whether the goal matches an operation in a compiler's graph.
@@ -121,3 +122,23 @@ For supported cases, check the selected schedule, its verification result,
 and the output of the exported kernel. For unsupported cases, check that the
 compiler executes its fallback and produces the expected result. The second
 adapter should pass these checks using the same vendor packages as the first.
+
+## Development loop
+
+1. Choose a milestone that serves a compiler or vendor workflow. Write down
+   the end-to-end behavior that will demonstrate it.
+2. Implement the smallest complete path through the relevant interfaces. Use
+   an existing target and adapter to exercise it before extending the design.
+3. Test a supported case, a boundary case, and an unsupported case. Check
+   numerical conformance on the target simulator or device when the change
+   affects executable lowering.
+4. Review goal semantics, schedule applicability, failure outcomes, and
+   compatibility against the requirements above. Record any parts of the
+   milestone that still need verification and use them to plan the next pass.
+
+The StableHLO importer requests the shared matmul goal on both example
+targets. The TVM adapter reuses the Gemmini target and links the selected
+kernel into the Chipyard test. The integration checks aligned and partial
+tiles against a scalar reference on Chipyard and checks an out-of-range
+workload through TVM's CPU fallback. The sample ISA currently exercises
+selection and proof through the StableHLO importer.

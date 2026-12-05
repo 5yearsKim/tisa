@@ -12,7 +12,7 @@ from .definition import GoalDefinition, Tensor
 from .expression import Binary, Cast, Constant, Element, Sum
 
 
-def compile_goal(isa, name, function):
+def compile_goal(isa, name, function, *, version=None):
     source = FunctionSource(function)
     inputs = []
     outputs = []
@@ -53,7 +53,7 @@ def compile_goal(isa, name, function):
     requirements, objective, row, column, expression = body.compile()
     return GoalDefinition(
         isa, name, tuple(dimensions), tuple(inputs), outputs[0],
-        tuple(requirements), objective, row, column, expression,
+        tuple(requirements), objective, row, column, expression, version,
     )
 
 

@@ -1,4 +1,4 @@
-"""Build and run the direct Gemmini sample on a Chipyard HTIF simulator."""
+"""Build and run the TVM and TISA Gemmini sample on Chipyard."""
 
 from importlib.resources import as_file, files
 from pathlib import Path
@@ -34,25 +34,28 @@ def compile_kernel(compiler, sdk, params, work):
     return kernel
 
 
-def build_model():
+def build_model(shape, work):
     import tvm
     from tvm import relax
 
-    from .backend import lower, partition
+    from .backend import CODEGEN, emit_kernels, lower, partition
     from .model import make_graph
 
-    mod = partition(make_graph())
-    symbols = [
-        str(func.attrs["global_symbol"])
+    mod = partition(make_graph(*shape))
+    partitions = [
+        func
         for func in mod.functions.values()
-        if isinstance(func, relax.Function) and func.attrs.get("Codegen") == "gemmini"
+        if isinstance(func, relax.Function) and func.attrs.get("Codegen") == CODEGEN
     ]
-    if len(symbols) != 1:
-        raise RuntimeError(f"Expected one Gemmini partition, found {len(symbols)}")
-    symbol = symbols[0]
-    print(f"Offloaded Gemmini matmul: {symbol}", flush=True)
+    if len(partitions) != 1:
+        raise RuntimeError(f"Expected one verified Gemmini partition for {shape}, found {len(partitions)}")
+    partitioned = partitions[0]
+    symbol = str(partitioned.attrs["global_symbol"])
+    schedule = str(partitioned.attrs["tisa_schedule"])
+    print(f"Offloaded Gemmini matmul {shape} using {schedule}", flush=True)
+    kernels = emit_kernels(mod, work)
     executable = relax.build(lower(mod), target=tvm.target.Target(RV64_TARGET))
-    return executable, f"-DGEMMINI_PACKED_MATMUL=__tvm_ffi_{symbol}"
+    return executable, f"-DGEMMINI_PACKED_MATMUL=__tvm_ffi_{symbol}", kernels
 
 
 def run_simulator(simulator, elf, expected, timeout):
@@ -77,18 +80,24 @@ def run(args):
         as_file(NATIVE_SOURCES.joinpath("main.cc")) as driver,
     ):
         work = Path(temp)
-        kernel = compile_kernel(args.cc, args.gemmini_sdk, args.params, work)
         link = [args.cxx, "-specs=htif.specs", *BUILD_FLAGS, "-Wl,--gc-sections"]
         elf = work / "sample.elf"
         if args.kernel_only:
+            kernel = compile_kernel(args.cc, args.gemmini_sdk, args.params, work)
             subprocess.run([*link, kernel, driver, "-o", elf], check=True)
             expected = "Gemmini matmul passed"
         else:
-            executable, define_symbol = build_model()
+            executable, define_symbol, sources = build_model(args.shape, work)
+            kernels = []
+            for source in sources:
+                obj = source.with_suffix(".o")
+                subprocess.run([args.cc, *ARCH_FLAGS, "-c", source, "-o", obj], check=True)
+                kernels.append(obj)
+            dimensions = [f"-DGEMMINI_{dim}={size}" for dim, size in zip("MKN", args.shape, strict=True)]
 
             def link_model(path, objects, options):
                 subprocess.run(
-                    [*link, *options, define_symbol, *objects, kernel, driver, "-o", path],
+                    [*link, *options, define_symbol, *dimensions, *objects, *kernels, driver, "-o", path],
                     check=True,
                 )
 

@@ -1,22 +1,12 @@
 """Capture decorated instruction functions with symbolic operands."""
 
 import inspect
-from contextvars import ContextVar
 
-from ..expressions import Index
-from ..nodes import Name
+from ..expressions import Index, TileChoice
+from ..nodes import BankAccess, Binary, Call, Choice, Comparison, Name, Slice
 from ..syntax import validate_identifier
-from .definition import InstructionDefinition, Width
-
-
-_active = ContextVar("active_instruction")
-
-
-def _get_active_instruction():
-    try:
-        return _active.get()
-    except LookupError:
-        raise RuntimeError("expected an active @isa.instruction definition") from None
+from .control import capture_body, capturing
+from .definition import GuardedWrite, InstructionDefinition, Width
 
 
 def compile_instruction(isa, name, function) -> InstructionDefinition:
@@ -39,18 +29,47 @@ def compile_instruction(isa, name, function) -> InstructionDefinition:
 
     arguments = [Index(Name(operand)) for operand in operands]
     definition = InstructionDefinition(isa, name, operands)
-    token = _active.set(definition)
-    try:
-        if function(*arguments) is not None:
+    with capturing(definition):
+        if capture_body(function, arguments) is not None:
             raise ValueError(f"{name}: define effects with .next assignments")
-    finally:
-        _active.reset(token)
-    if (
-        not definition.predicates
-        or definition.reads is None
-        or definition.writes is None
-    ):
-        raise ValueError(f"{name}: declare requires, reads and writes")
-    if bool(definition.writes) != bool(definition.equations):
-        raise ValueError(f"{name}: writes and next-state equations must agree")
+    if not any(block.predicates for block in definition.blocks()):
+        raise ValueError(f"{name}: declare operand requirements with requires")
+    definition.reads = list(dict.fromkeys(
+        read for block in definition.blocks()
+        for read in instruction_reads(block, block.equations)
+    ))
     return definition
+
+
+def instruction_reads(definition, equations):
+    expressions = list(definition.predicates)
+    expressions.extend(branch.condition for branch in definition.branches)
+    expressions.extend(value.condition for _, value in definition.equations
+                       if isinstance(value, GuardedWrite))
+    expressions.extend(bound.selector for bound in definition.write_bounds)
+    for target, value in equations:
+        expressions.extend((target.selector, value))
+    return list(dict.fromkeys(
+        access for expression in expressions for access in bank_reads(expression)
+    ))
+
+
+def bank_reads(expression):
+    """Yield all possible input locations, including reads used for addressing."""
+    match expression:
+        case BankAccess(selector=selector):
+            yield expression
+            yield from bank_reads(selector)
+        case Binary(left, _, right) | Comparison(left, _, right) | Slice(left, right):
+            yield from bank_reads(left)
+            yield from bank_reads(right)
+        case Call(_, arguments):
+            for argument in arguments:
+                yield from bank_reads(argument)
+        case GuardedWrite(condition, value):
+            yield from bank_reads(condition)
+            yield from bank_reads(value)
+        case TileChoice(condition, when_true, when_false) | Choice(condition, when_true, when_false):
+            yield from bank_reads(condition)
+            yield from bank_reads(when_true)
+            yield from bank_reads(when_false)

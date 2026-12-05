@@ -1,0 +1,63 @@
+"""Select a proven schedule for a concrete workload."""
+
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Literal, Mapping
+
+from .proof import VerificationInconclusive
+from .schedules.definition import ScheduleDefinition
+from .schedules.evaluation import ScheduleNotApplicable, validate_goal_shape
+from .verification import check_schedule
+
+if TYPE_CHECKING:
+    from .cost import CostEstimate
+
+
+@dataclass(frozen=True)
+class CandidateResult:
+    schedule: ScheduleDefinition
+    status: Literal["eligible", "inapplicable", "invalid", "inconclusive", "unpriced", "over_budget"]
+    reason: str | None = None
+    estimate: "CostEstimate | None" = None
+
+
+@dataclass(frozen=True)
+class SelectionResult:
+    shape: Mapping[str, int]
+    winner: CandidateResult | None
+    candidates: tuple[CandidateResult, ...]
+
+
+def select_schedule(target, goal, candidates, *, shape, max_cycles):
+    shape = MappingProxyType({} if shape is None else dict(shape))
+    validate_goal_shape(goal, shape)
+    if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 0):
+        raise ValueError("max_cycles must be a nonnegative integer")
+
+    results = tuple(_evaluate(target, schedule, shape, max_cycles) for schedule in candidates)
+    winner = min(
+        (result for result in results if result.status == "eligible"),
+        key=lambda result: (result.estimate.cycles, result.schedule.name),
+        default=None,
+    )
+    return SelectionResult(shape, winner, results)
+
+
+def _evaluate(target, schedule, shape, max_cycles):
+    try:
+        check_schedule(schedule, shape=shape)
+    except ScheduleNotApplicable as error:
+        return CandidateResult(schedule, "inapplicable", str(error))
+    except VerificationInconclusive as error:
+        return CandidateResult(schedule, "inconclusive", str(error))
+    except ValueError as error:
+        return CandidateResult(schedule, "invalid", str(error))
+
+    try:
+        estimate = target.build(schedule, shape=shape)
+    except ValueError as error:
+        return CandidateResult(schedule, "unpriced", str(error))
+    if max_cycles is not None and estimate.cycles > max_cycles:
+        reason = f"estimated {estimate.cycles} cycles exceeds limit {max_cycles}"
+        return CandidateResult(schedule, "over_budget", reason, estimate)
+    return CandidateResult(schedule, "eligible", estimate=estimate)

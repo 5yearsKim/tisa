@@ -1,10 +1,9 @@
 """Verify tiled matmul and estimate its cost on the sample chip."""
 
-import tisa
-
+from . import schedule as _schedule  # Register the vendor's schedules.
+from .goal import matmul
 from .hardware import ExampleChip as chip
 from .instructions import sample
-from .schedule import matmul_tiled
 
 mapping = {
     "host_i8": chip.dram,
@@ -17,10 +16,12 @@ mapping = {
 
 def main():
     shape = {"M": 3, "K": 3, "N": 3}
-    tisa.check_schedule(matmul_tiled, shape=shape)
-    print("Verified matmul_tiled for M=3,K=3,N=3")
     target = sample.map_hardware(chip, mapping=mapping)
-    result = target.build(matmul_tiled, shape=shape)
+    selection = target.select(matmul, shape=shape)
+    if selection.winner is None:
+        raise RuntimeError(f"no verified sample matmul schedule for {shape}")
+    print(f"Verified {selection.winner.schedule.name} for M=3,K=3,N=3")
+    result = selection.winner.estimate
     print(f"Estimated cycles: {result.cycles}")
     for name, cost in result.by_instruction.items():
         print(f"  {name}: {cost.count} calls, {cost.cycles} cycles")

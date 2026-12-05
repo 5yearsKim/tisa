@@ -6,11 +6,13 @@ from math import prod
 
 from .access import ELEMENT_BYTES, InstructionOperands
 from .evaluation import bank_selection, call_arguments
-from .expressions import TileChoice
+from .expressions import tile_alternatives
 from .hardware import MacArray, Memory
+from .instructions.definition import GuardedWrite
 from .nodes import BankAccess, Binary, TileLiteral
 from .schedules.definition import ScheduleDefinition
 from .schedules.evaluation import expand_schedule, place_tensors
+from .selection import select_schedule
 from .simulation import check_element
 from .state_layout import get_state_fields
 
@@ -70,10 +72,10 @@ class Target:
 
     def _check_array_binding(self, definition, array):
         products = []
-        for target, expression in definition.equations:
-            alternatives = ((expression.when_true, expression.when_false)
-                            if isinstance(expression, TileChoice) else (expression,))
-            for value in alternatives:
+        for target, expression in (eq for block in definition.blocks() for eq in block.equations):
+            if isinstance(expression, GuardedWrite):
+                expression = expression.value
+            for value in tile_alternatives(expression, lambda c: (c.when_true, c.when_false)):
                 operation = _matmul_expression(value)
                 if operation is not None:
                     products.append((target, operation[0]))
@@ -111,15 +113,25 @@ class Target:
             {name: InstructionCost(count, cycles[name]) for name, count in calls.items()},
         )
 
+    def schedules(self, goal):
+        """List the schedules registered for a goal on this target."""
+        return self._isa.schedules(goal)
+
+    def select(self, goal, *, shape=None, max_cycles=None):
+        """Choose the lowest-cycle verified schedule registered for this goal."""
+        return select_schedule(
+            self, goal, self.schedules(goal), shape=shape, max_cycles=max_cycles,
+        )
+
     def _instruction_cycles(self, definition, operands, registers):
         args = InstructionOperands(definition, operands, self._fields, registers.get)
-        args.check_requirements(_require)
-        if not definition.equations:
+        blocks = list(args.active_blocks(definition, _require))
+        if not any(block.equations for block in definition.blocks()):
             raise ValueError("no timing rule for an instruction without equations")
 
         total = 0
         writes = {}
-        for target, expression in definition.equations:
+        for target, expression in (eq for block in blocks for eq in args.active_equations(block)):
             dst = self._access(target, args)
             value = args.equation_value(expression)
             scalar_value = args.scalar_assignment(value, dst)
@@ -143,9 +155,7 @@ class Target:
                         # Costing can keep a value only if it knows both agree.
                         writes[address] = None
 
-        if args.scalar_reads:
-            args.check_scalar_reads(args.footprint(definition.reads))
-            total += sum(self._transfer_cycles(access, write=False) for access in args.scalar_reads)
+        total += sum(self._transfer_cycles(access, write=False) for access in args.scalar_reads)
         for address, value in writes.items():
             if value is None:
                 registers.pop(address, None)

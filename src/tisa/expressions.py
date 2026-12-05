@@ -1,9 +1,10 @@
 """Symbolic Python operators that build structured TISA expressions."""
 
 from dataclasses import dataclass
+from itertools import product
 
 from .evaluation import parse_expression
-from .nodes import Binary, Call, Comparison, Constant, Expression, TileLiteral
+from .nodes import Binary, Call, Choice, Comparison, Constant, Expression, TileLiteral
 
 
 class _Symbol:
@@ -29,6 +30,9 @@ class Index(_Symbol):
 
     __rmul__ = __mul__
 
+    def __and__(self, other):
+        return Index(Binary(self.node, "&", index_node(other)))
+
     def __lt__(self, other):
         return Predicate(Comparison(self.node, "<", index_node(other)))
 
@@ -40,6 +44,9 @@ class Index(_Symbol):
 
     def __ge__(self, other):
         return Predicate(Comparison(index_node(other), "<=", self.node))
+
+    def __ne__(self, other):
+        return Predicate(Comparison(self.node, "!=", index_node(other)))
 
     def __eq__(self, other):
         return Predicate(Comparison(self.node, "==", index_node(other)))
@@ -163,3 +170,19 @@ def read_scalar(location):
 def scalar(value):
     """Use an integer expression as the value of a scalar state assignment."""
     return Tile(Call("scalar", (index_node(value),)))
+
+
+def tile_alternatives(node, branches):
+    """Substitute tile choices, including choices nested inside tile arithmetic."""
+    if isinstance(node, (Choice, TileChoice)):
+        for arm in branches(node):
+            yield from tile_alternatives(arm, branches)
+    elif isinstance(node, Binary):
+        for left, right in product(tile_alternatives(node.left, branches),
+                                   tile_alternatives(node.right, branches)):
+            yield Binary(left, node.op, right)
+    elif isinstance(node, Call) and node.name != "scalar":
+        for arguments in product(*(tile_alternatives(arg, branches) for arg in node.arguments)):
+            yield Call(node.name, arguments)
+    else:
+        yield node

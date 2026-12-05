@@ -6,6 +6,7 @@ from examples.sample.goal import M, K, N, matmul
 from examples.sample.instructions import sample
 from examples.sample.schedule import matmul_tiled
 from tisa.emit import format_goal
+from tisa.proof import VerificationInconclusive
 from tisa.schedules.definition import Invocation, Loop, Overwrite
 
 
@@ -24,8 +25,52 @@ class GoalScheduleTest(unittest.TestCase):
         self.assertEqual([(tensor.name, tensor.layout.shape) for tensor in matmul.inputs],
                          [("A", (M, K)), ("B", (K, N))])
         self.assertEqual((matmul.output.name, matmul.output.layout.shape), ("C", (M, N)))
-        self.assertIn("minimize cycles", format_goal(matmul))
+        self.assertEqual(matmul.identity, ("tisa.matmul.i8_i32", 1))
         self.assertIn("sum k in 0..K", format_goal(matmul))
+
+    def test_verifier_branches_on_configured_register(self):
+        @tisa.state
+        class Layout:
+            data: tisa.i32[2]
+            flag: tisa.i32[1]
+
+        isa = tisa.ISA("branch_proof", state=Layout)
+
+        @isa.instruction
+        def configure(flag: tisa.u16):
+            s = tisa.get_state()
+            tisa.requires(flag <= 1)
+            s.flag.next[0] = tisa.scalar(flag)
+
+        @isa.instruction
+        def copy(src: tisa.u16, dst: tisa.u16):
+            s = tisa.get_state()
+            tisa.requires(src < 2, dst < 2)
+            if tisa.read_scalar(s.flag[0]) == 1:
+                s.data.next[dst] = s.data[src]
+            else:
+                s.data.next[dst] = tisa.scalar(0)
+
+        @isa.goal
+        def identity(A: tisa.i32[1, 1], *, C: tisa.i32[1, 1]):
+            for i in range(1):
+                for j in range(1):
+                    tisa.ensure(C[i, j] == A[i, j])
+
+        @isa.schedule(implements=identity)
+        def configured(A, *, C):
+            s = tisa.get_state()
+            tisa.place(A, in_bank=s.data)
+            tisa.place(C, in_bank=s.data)
+            tisa.may_overwrite(s.flag)
+            isa.configure(1)
+            isa.copy(tisa.base(A), tisa.base(C))
+
+        self.assertTrue(tisa.check_schedule(configured))
+        unconfigured = tuple(step for step in configured.body
+                             if not isinstance(step, Invocation) or step.name != "configure")
+        with self.assertRaisesRegex(VerificationInconclusive, "configured predicate"):
+            tisa.check_schedule(replace(configured, body=unconfigured))
 
     def test_goal_rejects_incomplete_output_loop(self):
         with self.assertRaisesRegex(ValueError, r"test_goal_schedule.py:\d+: row loop must cover"):
@@ -74,16 +119,12 @@ class GoalScheduleTest(unittest.TestCase):
         def copy(src: tisa.u32, dst: tisa.u32):
             s = tisa.get_state()
             tisa.requires(src + 4 <= 8, dst + 4 <= 8)
-            tisa.reads(s.buf[src:src + 4])
-            tisa.writes(s.buf[dst:dst + 4])
             s.buf.next[dst:dst + 4] = s.buf[src:src + 4]
 
         @isa.instruction
         def swap(a: tisa.u32, b: tisa.u32):
             s = tisa.get_state()
             tisa.requires(a < 8, b < 8)
-            tisa.reads(s.buf[a], s.buf[b])
-            tisa.writes(s.buf[a], s.buf[b])
             s.buf.next[a] = s.buf[b]
             s.buf.next[b] = s.buf[a]
 
@@ -129,16 +170,12 @@ class GoalScheduleTest(unittest.TestCase):
         def double(dst: tisa.u32):
             s = tisa.get_state()
             tisa.requires(dst <= 2)
-            tisa.reads(s.buf[0])
-            tisa.writes(s.buf[dst])
             s.buf.next[dst] = s.buf[0] + s.buf[0]
 
         @isa.instruction
         def double_wrapped(dst: tisa.u32):
             s = tisa.get_state()
             tisa.requires(dst <= 2)
-            tisa.reads(s.buf[0])
-            tisa.writes(s.buf[dst])
             s.buf.next[dst] = tisa.wrap_i32(s.buf[0] + s.buf[0])
 
         @isa.goal

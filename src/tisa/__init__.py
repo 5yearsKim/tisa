@@ -17,9 +17,10 @@ from .expressions import (
     tile_literal,
     wrap_i32,
 )
+from .goals.catalog import goal
 from .goals.commands import cycles, ensure, minimize
 from .hardware import MacArray, Memory, hardware
-from .instructions import Width, get_state, reads, requires, u16, u32, u64, writes, writes_within
+from .instructions import Width, get_state, requires, u16, u32, u64, write_if, writes_within
 from .isa import ISA
 from .schedules.commands import base, may_overwrite, place
 from .state_layout import StateFieldType, i8, i32, state
@@ -43,6 +44,7 @@ __all__ = [
     "dims",
     "ensure",
     "get_state",
+    "goal",
     "grid",
     "hardware",
     "i8",
@@ -53,7 +55,6 @@ __all__ = [
     "pad_tile",
     "place",
     "read_scalar",
-    "reads",
     "requires",
     "scalar",
     "select_eq",
@@ -65,6 +66,6 @@ __all__ = [
     "u32",
     "u64",
     "wrap_i32",
-    "writes",
+    "write_if",
     "writes_within",
 ]

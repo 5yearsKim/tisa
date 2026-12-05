@@ -22,13 +22,32 @@ u32 = Width.U32
 u64 = Width.U64
 
 
+@dataclass(frozen=True)
+class GuardedWrite:
+    condition: Comparison
+    value: Expression | TileChoice
+
+
 @dataclass
 class InstructionDefinition:
     isa: "ISA"
     name: str
     operands: dict[str, Width]
-    predicates: list[Comparison] = field(default_factory=list)
-    reads: list[BankAccess] | None = None
-    writes: list[BankAccess] | None = None
-    equations: list[tuple[BankAccess, Expression | TileChoice]] = field(default_factory=list)
-    writes_within: bool = False
+    predicates: list[Expression] = field(default_factory=list)
+    branches: list["InstructionBranch"] = field(default_factory=list)
+    reads: list[BankAccess] = field(default_factory=list)
+    write_bounds: list[BankAccess] = field(default_factory=list)
+    equations: list[tuple[BankAccess, Expression | TileChoice | GuardedWrite]] = field(default_factory=list)
+
+    def blocks(self):
+        yield self
+        for branch in self.branches:
+            yield from branch.when_true.blocks()
+            yield from branch.when_false.blocks()
+
+
+@dataclass
+class InstructionBranch:
+    condition: Expression
+    when_true: InstructionDefinition
+    when_false: InstructionDefinition

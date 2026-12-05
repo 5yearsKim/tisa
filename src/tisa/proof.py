@@ -10,6 +10,10 @@ from .schedules.evaluation import TileSlot, expand_schedule
 from .simulation import Simulation, signed_limit
 
 
+class VerificationInconclusive(RuntimeError):
+    """Verification could not establish or refute the contract."""
+
+
 def _without_inner_i32_modulo(value):
     """Return a congruent expression for use inside an outer i32 wrap."""
     kind = value.decl().kind()
@@ -52,7 +56,7 @@ class _SymbolicExecution(Simulation):
             return None
         status = self.solver.check(violation)
         if status == z3.unknown:
-            raise RuntimeError(f"verification inconclusive: {self.solver.reason_unknown()}")
+            raise VerificationInconclusive(f"verification inconclusive: {self.solver.reason_unknown()}")
         return self.solver.model() if status == z3.sat else None
 
     def require(self, condition, message):
@@ -97,7 +101,7 @@ class _SymbolicExecution(Simulation):
                     f"counterexample at {location}: expected {_eval(model, wanted)}, "
                     f"got {_eval(model, got)}; inputs={matrices}; initial state={relevant}"
                 )
-        raise RuntimeError("verification inconclusive: could not display the counterexample")
+        raise VerificationInconclusive("verification inconclusive: could not display the counterexample")
 
 
 def _initial_values(model, expression):
@@ -137,8 +141,10 @@ def prove(schedule, shape, fields, placements):
     for step, (name, operands) in enumerate(steps, 1):
         try:
             execution.execute(schedule.isa._instructions[name], operands)
-        except (ValueError, RuntimeError) as error:
-            raise type(error)(f"instruction {step} ({name}): {error}") from error
+        except ValueError as error:
+            raise ValueError(f"instruction {step} ({name}): {error}") from error
+        except RuntimeError as error:
+            raise VerificationInconclusive(f"instruction {step} ({name}): {error}") from error
 
     output = placements[goal.output.name]
     rows, cols = output.shape

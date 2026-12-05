@@ -52,3 +52,4 @@ class ScheduleDefinition:
     name: str
     placements: tuple[Placement, ...]
     body: tuple[Statement, ...]
+    requirements: tuple[str, ...] = ()

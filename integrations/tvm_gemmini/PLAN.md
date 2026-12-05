@@ -1,5 +1,8 @@
 # Direct TVM → Gemmini sample
 
+This plan describes the original SDK experiment. The current integration
+selects and exports kernels through TISA. [Integration README](README.md)
+
 Build a standalone sample in this directory that compiles a TVM Relax graph, offloads one signed integer matmul to Gemmini, and checks the result on the Chipyard simulator. TVM compiles the following ReLU for the Rocket CPU. The sample depends on Apache TVM, the Gemmini software headers, a RISC-V toolchain, and Chipyard. It has no TISA build or runtime dependency.
 
 ## First workload

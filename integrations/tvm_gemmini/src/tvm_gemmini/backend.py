@@ -1,46 +1,187 @@
-"""Offload one 2-by-2 int8 matmul tile to Gemmini."""
+"""TVM Relax BYOC adapter for TISA's native integer matmul ABI."""
 
 from importlib.resources import files
+from pathlib import Path
 from string import Template
 
-from tvm import relax, tirx
+from tisa.goals.matmul import matmul
+from tisa.syntax import validate_identifier
+from tvm import ir, relax, tirx
 from tvm.relax.backend.patterns import make_matmul_pattern
 from tvm_ffi import get_global_func, register_global_func
 
 
-def _is_tile(info, dtype):
-    return (
-        isinstance(info, relax.TensorType)
-        and info.dtype is not None
-        and str(info.dtype.dtype) == dtype
-        and isinstance(info.shape, relax.ShapeExpr)
-        and len(info.shape.values) == 2
-        and all(isinstance(dim, tirx.IntImm) and int(dim) == 2 for dim in info.shape.values)
-        and (info.vdevice is None or info.vdevice.target.kind.name == "llvm")
-    )
+CODEGEN = "tisa_matmul"
 
 
-def _supports(context):
-    expr = context.annotated_expr
-    lhs, rhs = expr["lhs"], expr["rhs"]
-    return (
-        not lhs.same_as(rhs)
-        and _is_tile(lhs.ty, "int8")
-        and _is_tile(rhs.ty, "int8")
-        and _is_tile(expr["root"].ty, "int32")
-    )
+def _resolve_backend(backend):
+    if backend is not None:
+        return backend
+    from gemmini.target import make_backend
+
+    return make_backend()
 
 
-def partition(mod):
+def _matrix_shape(info, dtype):
+    if not isinstance(info, relax.TensorType):
+        return "expected a tensor"
+    if info.dtype is None or str(info.dtype.dtype) != dtype:
+        return f"expected {dtype} elements"
+    if info.vdevice is not None and info.vdevice.target.kind.name != "llvm":
+        return "expected a CPU tensor"
+    if not isinstance(info.shape, relax.ShapeExpr) or not all(
+        isinstance(dim, tirx.IntImm) for dim in info.shape.values
+    ):
+        return "requires static dimensions"
+    if len(info.shape.values) != 2 or any(int(dim) <= 0 for dim in info.shape.values):
+        return "expected a nonempty rank-two matrix"
+    return tuple(map(int, info.shape.values))
+
+
+def _dimensions(lhs, rhs, output):
+    a, b, c = (_matrix_shape(lhs, "int8"), _matrix_shape(rhs, "int8"),
+               _matrix_shape(output, "int32"))
+    for label, shape in (("left input", a), ("right input", b), ("output", c)):
+        if isinstance(shape, str):
+            return f"{label} {shape}"
+    if a[1] != b[0] or c != (a[0], b[1]):
+        return "incompatible matmul dimensions"
+    return a[0], a[1], b[1]
+
+
+def _function_dimensions(function):
+    if len(function.params) == 2:
+        lhs, rhs = function.params
+        dims = _dimensions(lhs.ty, rhs.ty, function.ret_ty)
+        if not isinstance(dims, str):
+            return dims
+    raise ValueError("expected a static signed i8 matmul with an i32 result")
+
+
+def _shape(dims):
+    return dict(zip(("M", "K", "N"), dims, strict=True))
+
+
+def _is_partition(function):
+    return (isinstance(function, relax.Function) and function.attrs is not None
+            and function.attrs.get("Codegen") == CODEGEN)
+
+
+def _kernel(function):
+    dims = _function_dimensions(function)
+    backend = validate_identifier(str(function.attrs["tisa_backend"]))
+    schedule = validate_identifier(str(function.attrs["tisa_schedule"]))
+    dimensions = "_".join(map(str, dims))
+    return f"tisa_{backend}_{schedule}_{dimensions}", schedule, dims
+
+
+def _partition(mod, backend, decisions=None):
+    selections = {}
+
+    def supports(context):
+        expr = context.annotated_expr
+        lhs, rhs, root = expr["lhs"], expr["rhs"], expr["root"]
+        dims = _dimensions(lhs.ty, rhs.ty, root.ty)
+        if isinstance(dims, str) or lhs.same_as(rhs):
+            if decisions is not None:
+                reason = dims if isinstance(dims, str) else "both inputs refer to the same value"
+                decisions[root] = {"status": "fallback", "reason": reason}
+            return False
+
+        if dims not in selections:
+            selections[dims] = backend.target.select(matmul, shape=_shape(dims))
+        result = selections[dims]
+        winner = result.winner
+        if decisions is not None:
+            decisions[root] = {
+                "status": "offloaded" if winner else "fallback",
+                "shape": _shape(dims),
+                "schedule": winner.schedule.name if winner else None,
+                "reason": None if winner else "no verified and priced schedule",
+                "candidates": [
+                    {
+                        "schedule": item.schedule.name,
+                        "status": item.status,
+                        "reason": item.reason,
+                        "cycles": item.estimate.cycles if item.estimate else None,
+                    }
+                    for item in result.candidates
+                ],
+            }
+        return winner is not None
+
     pattern, annotations = make_matmul_pattern()
-    return relax.transform.FuseOpsByPattern(
-        [("gemmini.matmul", pattern, annotations, _supports)],
+    mod = relax.transform.FuseOpsByPattern(
+        [(f"{CODEGEN}.matmul", pattern, annotations, supports)],
         bind_constants=False,
         annotate_codegen=True,
     )(mod)
+    for global_var, function in list(mod.functions.items()):
+        if _is_partition(function) and function.attrs.get("tisa_backend") is None:
+            selection = selections[_function_dimensions(function)]
+            function = function.with_attr("tisa_schedule", selection.winner.schedule.name)
+            mod.update_func(global_var, function.with_attr("tisa_backend", backend.name))
+    return mod
 
 
-@register_global_func("relax.ext.gemmini")
+def partition(mod, *, backend=None):
+    """Offload static signed i8 matmuls with eligible TISA schedules."""
+    return _partition(mod, _resolve_backend(backend))
+
+
+def partition_with_report(mod, *, backend=None):
+    """Partition the module and report the outcome of each Relax matmul."""
+    backend = _resolve_backend(backend)
+    calls = []
+    matmul_op = ir.Op.get("relax.matmul")
+    for global_var, function in mod.functions.items():
+        if not isinstance(function, relax.Function) or _is_partition(function):
+            continue
+        function_calls = []
+
+        def visit(expr):
+            if isinstance(expr, relax.Call) and expr.op.same_as(matmul_op):
+                function_calls.append(expr)
+
+        relax.analysis.post_order_visit(function.body, visit)
+        calls.extend((str(global_var.name_hint), i, call)
+                     for i, call in enumerate(function_calls, 1))
+
+    decisions = {}
+    partitioned = _partition(mod, backend, decisions)
+    report = []
+    for function, index, call in calls:
+        decision = decisions.get(call)
+        if decision is None:
+            decision = {"status": "fallback", "reason": "not matched by the TVM BYOC pattern"}
+        report.append({"function": function, "matmul": index, "backend": backend.name, **decision})
+    return partitioned, report
+
+
+def emit_kernels(mod, directory, *, backend=None):
+    """Export the vendor's link inputs for a partitioned module."""
+    backend = _resolve_backend(backend)
+    directory = Path(directory)
+    schedules = {schedule.name: schedule for schedule in backend.target.schedules(matmul)}
+    artifacts = {}
+    for function in mod.functions.values():
+        if not _is_partition(function):
+            continue
+        expected_backend = str(function.attrs["tisa_backend"])
+        if expected_backend != backend.name:
+            raise ValueError(f"partition expects backend {expected_backend!r}")
+        symbol, schedule, dims = _kernel(function)
+        if symbol not in artifacts:
+            if schedule not in schedules:
+                raise ValueError(f"backend {backend.name!r} has no schedule {schedule!r}")
+            paths = backend.export(schedules[schedule], _shape(dims), directory, symbol)
+            if not paths or any(not path.is_file() for path in paths):
+                raise ValueError(f"backend {backend.name!r} did not export link inputs for {symbol}")
+            artifacts[symbol] = paths
+    return tuple(dict.fromkeys(path for paths in artifacts.values() for path in paths))
+
+
+@register_global_func(f"relax.ext.{CODEGEN}")
 def _compile(functions, _options, _constant_names):
     template = Template(
         files(__package__).joinpath("native", "packed_matmul.cc.in").read_text(encoding="utf-8")
@@ -48,10 +189,10 @@ def _compile(functions, _options, _constant_names):
     c_module = get_global_func("runtime.CSourceModuleCreate")
     modules = []
     for function in functions:
-        symbol = str(function.attrs["global_symbol"])
-        if not symbol.isascii() or not symbol.isidentifier():
-            raise ValueError(f"Invalid Gemmini function symbol {symbol!r}")
-        modules.append(c_module(template.substitute(symbol=symbol), "cc", [symbol], []))
+        symbol = validate_identifier(str(function.attrs["global_symbol"]))
+        kernel, _, (m, k, n) = _kernel(function)
+        source = template.substitute(symbol=symbol, kernel=kernel, m=m, k=k, n=n)
+        modules.append(c_module(source, "cc", [symbol], []))
     return modules
 
 

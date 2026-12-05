@@ -42,6 +42,16 @@ class Comparison:
 
 
 @dataclass(frozen=True)
+class Choice:
+    condition: Expression
+    when_true: Expression
+    when_false: Expression
+
+    def __str__(self):
+        return f"({self.when_true} if {self.condition} else {self.when_false})"
+
+
+@dataclass(frozen=True)
 class Call:
     name: str
     arguments: tuple[Expression, ...]
@@ -76,4 +86,4 @@ class TileLiteral:
         return str([list(row) for row in self.rows])
 
 
-Expression = Constant | Name | Binary | Comparison | Call | Slice | BankAccess | TileLiteral
+Expression = Choice | Constant | Name | Binary | Comparison | Call | Slice | BankAccess | TileLiteral

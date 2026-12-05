@@ -1,10 +1,16 @@
-# Gemmini 2×2 accumulator timing bug
+# Gemmini 2×2 execution hazards
 
-On Gemmini revision `b82d49cc`, the original matmul kernel for `M=2, K=4, N=2`
-hit an accumulator assertion in simulation. The kernel computes a partial sum
-from the first tile, then adds the second tile’s result. The hardware can start
-that update before it finishes saving the first sum.
+Gemmini revision `b82d49cc` can stall in weight-stationary mode on a 2×2
+array. The execute controller's short-row path sets a minimum of four rows.
+The 2×2 mesh can process two rows per request. The same configuration can
+also start an accumulating write before the previous tile's writes commit.
 
-Historical benchmarks used a local patch that
-made the second update wait. To inspect the patch from the repository root, run
-`git show 978351f:examples/gemmini/hardware/chipyard-dim2.patch`.
+The [execute-controller patch](chipyard-dim2.patch) limits the short-row
+optimization to arrays that can run it and waits for pending accumulator
+writes before starting a DIM=2 accumulation. For a Chipyard checkout
+alongside this repository, run from the repository root before building.
+
+```sh
+fix="$(realpath examples/gemmini/hardware/chipyard-dim2.patch)"
+git -C ../chipyard/generators/gemmini apply "$fix"
+```

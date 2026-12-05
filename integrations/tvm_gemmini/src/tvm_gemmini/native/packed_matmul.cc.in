@@ -1,7 +1,7 @@
 #include <stdint.h>
 #include <tvm/ffi/c_api.h>
 
-extern "C" void gemmini_matmul_2x2(const int8_t* a, const int8_t* b, int32_t* c);
+extern "C" void ${kernel}(const int8_t* a, const int8_t* b, int32_t* c);
 
 static const DLTensor* get_tensor(const TVMFFIAny& arg) {
   if (arg.type_index == kTVMFFITensor && arg.v_obj != nullptr) {
@@ -13,13 +13,13 @@ static const DLTensor* get_tensor(const TVMFFIAny& arg) {
   return nullptr;
 }
 
-static uintptr_t buffer_address(const TVMFFIAny& arg, int bits) {
+static uintptr_t buffer_address(const TVMFFIAny& arg, int bits, int rows, int cols) {
   const DLTensor* tensor = get_tensor(arg);
   if (tensor == nullptr || tensor->data == nullptr || tensor->device.device_type != kDLCPU ||
       tensor->ndim != 2 || tensor->dtype.code != kDLInt || tensor->dtype.bits != bits ||
-      tensor->dtype.lanes != 1 || tensor->shape == nullptr || tensor->shape[0] != 2 ||
-      tensor->shape[1] != 2 ||
-      (tensor->strides != nullptr && (tensor->strides[0] != 2 || tensor->strides[1] != 1))) {
+      tensor->dtype.lanes != 1 || tensor->shape == nullptr || tensor->shape[0] != rows ||
+      tensor->shape[1] != cols ||
+      (tensor->strides != nullptr && (tensor->strides[0] != cols || tensor->strides[1] != 1))) {
     return 0;
   }
   const uintptr_t base = reinterpret_cast<uintptr_t>(tensor->data);
@@ -28,31 +28,33 @@ static uintptr_t buffer_address(const TVMFFIAny& arg, int bits) {
   }
   const uintptr_t address = base + tensor->byte_offset;
   const uintptr_t element_bytes = bits / 8;
-  if (address % element_bytes != 0 || 4 * element_bytes > UINTPTR_MAX - address) {
+  if (address % element_bytes != 0 || rows * cols * element_bytes > UINTPTR_MAX - address) {
     return 0;
   }
   return address;
 }
 
-static bool overlaps_output(uintptr_t input, uintptr_t output) {
-  return input < output + 4 * sizeof(int32_t) && output < input + 4 * sizeof(int8_t);
+static bool overlaps_output(uintptr_t input, uintptr_t input_bytes, uintptr_t output) {
+  return input < output + ${m} * ${n} * sizeof(int32_t) && output < input + input_bytes;
 }
 
 extern "C" TVM_FFI_DLL_EXPORT int __tvm_ffi_${symbol}(
     void*, const TVMFFIAny* args, int32_t num_args, TVMFFIAny*) {
   if (args == nullptr || num_args != 3) {
-    TVMFFIErrorSetRaisedFromCStr("ValueError", "Gemmini matmul expects two inputs and one output");
+    TVMFFIErrorSetRaisedFromCStr("ValueError", "TISA matmul expects two inputs and one output");
     return -1;
   }
-  const uintptr_t a = buffer_address(args[0], 8);
-  const uintptr_t b = buffer_address(args[1], 8);
-  const uintptr_t c = buffer_address(args[2], 32);
-  if (a == 0 || b == 0 || c == 0 || overlaps_output(a, c) || overlaps_output(b, c)) {
+  const uintptr_t a = buffer_address(args[0], 8, ${m}, ${k});
+  const uintptr_t b = buffer_address(args[1], 8, ${k}, ${n});
+  const uintptr_t c = buffer_address(args[2], 32, ${m}, ${n});
+  if (a == 0 || b == 0 || c == 0 ||
+      overlaps_output(a, ${m} * ${k} * sizeof(int8_t), c) ||
+      overlaps_output(b, ${k} * ${n} * sizeof(int8_t), c)) {
     TVMFFIErrorSetRaisedFromCStr(
-        "ValueError", "Gemmini requires compact, aligned 2x2 CPU tensors and a separate output");
+        "ValueError", "TISA matmul requires compact, aligned CPU tensors of the selected shape and a separate output");
     return -1;
   }
-  gemmini_matmul_2x2(reinterpret_cast<const int8_t*>(a), reinterpret_cast<const int8_t*>(b),
+  ${kernel}(reinterpret_cast<const int8_t*>(a), reinterpret_cast<const int8_t*>(b),
                      reinterpret_cast<int32_t*>(c));
   return 0;
 }

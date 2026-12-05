@@ -21,15 +21,26 @@ class PlacedTensor:
     shape: tuple[int, int]
 
 
-def place_tensors(schedule, shape, fields):
-    if shape.keys() != set(schedule.goal.dimensions):
-        expected = ", ".join(schedule.goal.dimensions)
+class ScheduleNotApplicable(ValueError):
+    """The requested shape falls outside a schedule's supported range."""
+
+
+def validate_goal_shape(goal, shape):
+    if shape.keys() != set(goal.dimensions):
+        expected = ", ".join(goal.dimensions)
         raise ValueError(f"shape must provide exactly these goal dimensions: {expected}")
     if any(type(size) is not int or size <= 0 for size in shape.values()):
         raise ValueError("shape dimensions must be positive integers")
-    for predicate in schedule.goal.requirements:
+    for predicate in goal.requirements:
         if not comparison(parse_expression(predicate), lambda node: scalar(node, shape)):
-            raise ValueError(f"goal {schedule.goal.name!r} requires {predicate}")
+            raise ValueError(f"goal {goal.name!r} requires {predicate}")
+
+
+def place_tensors(schedule, shape, fields):
+    validate_goal_shape(schedule.goal, shape)
+    for predicate in schedule.requirements:
+        if not comparison(parse_expression(predicate), lambda node: scalar(node, shape)):
+            raise ScheduleNotApplicable(f"schedule {schedule.name!r} requires {predicate}")
 
     tensors = {tensor.name: tensor for tensor in (*schedule.goal.inputs, schedule.goal.output)}
     ends = {}
@@ -47,7 +58,7 @@ def place_tensors(schedule, shape, fields):
             placements[name] = PlacedTensor(bank, base, dimensions)
             ends[bank] = base + prod(dimensions)
             if ends[bank] > layout.shape[0]:
-                raise ValueError(f"tensor {name!r} exceeds the capacity of bank {bank!r}")
+                raise ScheduleNotApplicable(f"tensor {name!r} exceeds the capacity of bank {bank!r}")
     return placements
 
 
