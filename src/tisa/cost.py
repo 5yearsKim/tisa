@@ -1,22 +1,30 @@
 """Estimate serial schedule latency from Python instruction equations."""
 
+from __future__ import annotations
+
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from math import prod
+from typing import TYPE_CHECKING
 
-from .access import ELEMENT_BYTES, InstructionOperands
+from .access import ELEMENT_BYTES, Access, Address, InstructionOperands
 from .evaluation import bank_selection, call_arguments
 from .expressions import tile_alternatives
+from .goals.definition import GoalDefinition
 from .hardware import MacArray, Memory
-from .instructions.definition import GuardedWrite
-from .nodes import BankAccess, Binary, TileLiteral
+from .instructions.definition import GuardedWrite, InstructionDefinition
+from .nodes import BankAccess, Binary, Expression, TileLiteral
 from .schedules.definition import ScheduleDefinition
-from .schedules.evaluation import expand_schedule, place_tensors
-from .selection import select_schedule
+from .schedules.evaluation import Operand, expand_schedule, place_tensors
+from .selection import SelectionResult, select_schedule
 from .simulation import check_element
 
+if TYPE_CHECKING:
+    from .isa import ISA
 
-def _ceildiv(numerator, denominator):
+
+def _ceildiv(numerator: int, denominator: int) -> int:
     return (numerator + denominator - 1) // denominator
 
 
@@ -35,12 +43,16 @@ class CostEstimate:
 class Target:
     """An ISA with logical banks and instructions bound to chip resources."""
 
-    def __init__(self, isa, chip, mapping):
+    def __init__(
+        self, isa: ISA, chip: type, mapping: Mapping[str, Memory | MacArray]
+    ) -> None:
         self._isa = isa
         if not isinstance(isa.state, type):
             raise ValueError("hardware costing requires a Python @tisa.state layout")
         self._fields = isa.state.__tisa_fields__
-        resources = vars(chip).get("__tisa_resources__") if isinstance(chip, type) else None
+        resources = (
+            vars(chip).get("__tisa_resources__") if isinstance(chip, type) else None
+        )
         if resources is None:
             raise TypeError("decorate the chip class with @tisa.hardware")
 
@@ -48,14 +60,19 @@ class Target:
         self._arrays = {}
         reserved = Counter()
         for name, resource in mapping.items():
-            if not isinstance(resource, (Memory, MacArray)) or resource not in resources:
+            if (
+                not isinstance(resource, (Memory, MacArray))
+                or resource not in resources
+            ):
                 raise ValueError(f"{name!r} must map to a resource on {chip.__name__}")
             if isinstance(resource, Memory):
                 if name not in self._fields:
                     raise ValueError(f"{name!r} is not a state bank on {isa.name}")
                 self._memories[name] = resource
                 layout = self._fields[name]
-                reserved[resource] += prod(layout.shape or ()) * ELEMENT_BYTES[layout.dtype]
+                reserved[resource] += (
+                    prod(layout.shape or ()) * ELEMENT_BYTES[layout.dtype]
+                )
             else:
                 definition = isa._instructions.get(name)
                 if definition is None:
@@ -69,28 +86,47 @@ class Target:
                     f"capacity is {memory.capacity_bytes}"
                 )
 
-    def _check_array_binding(self, definition, array):
+    def _check_array_binding(
+        self, definition: InstructionDefinition, array: MacArray
+    ) -> None:
         products = []
-        for target, expression in (eq for block in definition.blocks() for eq in block.equations):
+        for target, expression in (
+            eq for block in definition.blocks() for eq in block.equations
+        ):
             if isinstance(expression, GuardedWrite):
                 expression = expression.value
-            for value in tile_alternatives(expression, lambda c: (c.when_true, c.when_false)):
+            for value in tile_alternatives(
+                expression, lambda c: (c.when_true, c.when_false)
+            ):
                 operation = _matmul_expression(value)
                 if operation is not None:
                     products.append((target, operation[0]))
         if not products:
-            raise ValueError(f"{definition.name!r} has no supported matrix operation to bind")
+            raise ValueError(
+                f"{definition.name!r} has no supported matrix operation to bind"
+            )
         expected = (
-            array.input_dtype.dtype, array.input_dtype.dtype, array.accumulator_dtype.dtype,
+            array.input_dtype.dtype,
+            array.input_dtype.dtype,
+            array.accumulator_dtype.dtype,
         )
         for dst, inputs in products:
-            actual = tuple(self._fields[bank_selection(view)[0]].dtype for view in (*inputs, dst))
+            actual = tuple(
+                self._fields[bank_selection(view)[0]].dtype for view in (*inputs, dst)
+            )
             if actual != expected:
-                raise ValueError(f"{definition.name!r} tile dtypes do not match the mapped MAC array")
+                raise ValueError(
+                    f"{definition.name!r} tile dtypes do not match the mapped MAC array"
+                )
 
-    def build(self, schedule, *, shape=None):
+    def build(
+        self, schedule: ScheduleDefinition, *, shape: Mapping[str, int] | None = None
+    ) -> CostEstimate:
         """Estimate cycles for a schedule and concrete dimensions."""
-        if not isinstance(schedule, ScheduleDefinition) or schedule.isa is not self._isa:
+        if (
+            not isinstance(schedule, ScheduleDefinition)
+            or schedule.isa is not self._isa
+        ):
             raise ValueError("expected a schedule on this target's ISA")
         shape = {} if shape is None else dict(shape)
         calls = Counter()
@@ -99,30 +135,54 @@ class Target:
         placements = place_tensors(schedule, shape, self._fields)
         for placement in placements.values():
             if placement.bank not in self._memories:
-                raise ValueError(f"no memory mapped for placement bank {placement.bank!r}")
-        for name, operands in expand_schedule(schedule, shape, self._fields, placements):
+                raise ValueError(
+                    f"no memory mapped for placement bank {placement.bank!r}"
+                )
+        for name, operands in expand_schedule(
+            schedule, shape, self._fields, placements
+        ):
             try:
-                cost = self._instruction_cycles(self._isa._instructions[name], operands, registers)
+                cost = self._instruction_cycles(
+                    self._isa._instructions[name], operands, registers
+                )
             except ValueError as error:
                 raise ValueError(f"{name}: {error}") from error
             calls[name] += 1
             cycles[name] += cost
         return CostEstimate(
             sum(cycles.values()),
-            {name: InstructionCost(count, cycles[name]) for name, count in calls.items()},
+            {
+                name: InstructionCost(count, cycles[name])
+                for name, count in calls.items()
+            },
         )
 
-    def schedules(self, goal):
+    def schedules(self, goal: GoalDefinition) -> tuple[ScheduleDefinition, ...]:
         """List the schedules registered for a goal on this target."""
         return self._isa.schedules(goal)
 
-    def select(self, goal, *, shape=None, max_cycles=None):
+    def select(
+        self,
+        goal: GoalDefinition,
+        *,
+        shape: Mapping[str, int] | None = None,
+        max_cycles: int | None = None,
+    ) -> SelectionResult:
         """Choose the lowest-cycle verified schedule registered for this goal."""
         return select_schedule(
-            self, goal, self.schedules(goal), shape=shape, max_cycles=max_cycles,
+            self,
+            goal,
+            self.schedules(goal),
+            shape=shape,
+            max_cycles=max_cycles,
         )
 
-    def _instruction_cycles(self, definition, operands, registers):
+    def _instruction_cycles(
+        self,
+        definition: InstructionDefinition,
+        operands: Iterable[Operand],
+        registers: dict[Address, int],
+    ) -> int:
         args = InstructionOperands(definition, operands, self._fields, registers.get)
         blocks = list(args.active_blocks(definition, _require))
         if not any(block.equations for block in definition.blocks()):
@@ -130,7 +190,9 @@ class Target:
 
         total = 0
         writes = {}
-        for target, expression in (eq for block in blocks for eq in args.active_equations(block)):
+        for target, expression in (
+            eq for block in blocks for eq in args.active_equations(block)
+        ):
             dst = self._access(target, args)
             value = args.equation_value(expression)
             scalar_value = args.scalar_assignment(value, dst)
@@ -154,7 +216,9 @@ class Target:
                         # Costing can keep a value only if it knows both agree.
                         writes[address] = None
 
-        total += sum(self._transfer_cycles(access, write=False) for access in args.scalar_reads)
+        total += sum(
+            self._transfer_cycles(access, write=False) for access in args.scalar_reads
+        )
         for address, value in writes.items():
             if value is None:
                 registers.pop(address, None)
@@ -162,7 +226,9 @@ class Target:
                 registers[address] = value
         return total
 
-    def _copy_cycles(self, value, dst, operands):
+    def _copy_cycles(
+        self, value: Expression, dst: Access, operands: InstructionOperands
+    ) -> int:
         resize = None
         for kind in ("pad_tile", "crop_tile"):
             args = call_arguments(value, kind, 3)
@@ -182,10 +248,20 @@ class Target:
         elif resize == "crop_tile" and (src.rows < rows or src.columns < columns):
             raise ValueError("cropping cannot grow a tile")
         if src.dtype != dst.dtype or (rows, columns) != (dst.rows, dst.columns):
-            raise ValueError("copy dimensions and element type must match the destination")
-        return self._transfer_cycles(src, write=False) + self._transfer_cycles(dst, write=True)
+            raise ValueError(
+                "copy dimensions and element type must match the destination"
+            )
+        return self._transfer_cycles(src, write=False) + self._transfer_cycles(
+            dst, write=True
+        )
 
-    def _matmul_cycles(self, instruction, value, dst, operands):
+    def _matmul_cycles(
+        self,
+        instruction: str,
+        value: Expression,
+        dst: Access,
+        operands: InstructionOperands,
+    ) -> int | None:
         operation = _matmul_expression(value)
         if operation is None:
             return None
@@ -196,47 +272,54 @@ class Target:
         left, right = (self._access(arg, operands) for arg in args)
         if acc is not None and self._access(acc, operands) != dst:
             raise ValueError("accumulation must read the destination tile")
-        if left.columns != right.rows or (left.rows, right.columns) != (dst.rows, dst.columns):
+        if left.columns != right.rows or (left.rows, right.columns) != (
+            dst.rows,
+            dst.columns,
+        ):
             raise ValueError("incompatible matrix tile dimensions")
         return _ceildiv(left.rows * left.columns * right.columns, array.macs_per_cycle)
 
-    def _access(self, node, operands):
+    def _access(self, node: Expression, operands: InstructionOperands) -> Access:
         bank, _ = bank_selection(node)
         self._memory(bank)
         return operands.access(node)
 
-    def _memory(self, bank):
+    def _memory(self, bank: str) -> Memory:
         if bank not in self._memories:
             raise ValueError(f"no memory mapped for bank {bank!r}")
         return self._memories[bank]
 
-    def _transfer_cycles(self, access, *, write):
+    def _transfer_cycles(self, access: Access, *, write: bool) -> int:
         memory = self._memory(access.bank)
         row_bytes = access.columns * ELEMENT_BYTES[access.dtype]
         if not row_bytes:
             return 0
         bandwidth = memory.bandwidth_bytes_per_cycle
         if bandwidth is None:
-            raise ValueError(f"memory mapped to {access.bank!r} has no transfer bandwidth")
+            raise ValueError(
+                f"memory mapped to {access.bank!r} has no transfer bandwidth"
+            )
         latency = memory.write_latency_cycles if write else memory.read_latency_cycles
         if access.stride == row_bytes:
             return latency + _ceildiv(access.rows * row_bytes, bandwidth)
         return access.rows * (latency + _ceildiv(row_bytes, bandwidth))
 
 
-def _require(condition, message):
+def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
 
 
-def _literal_shape(node):
+def _literal_shape(node: Expression) -> tuple[int, int] | None:
     if not isinstance(node, TileLiteral):
         return None
     # The instruction DSL already validates that tile literals are rectangular.
     return len(node.rows), len(node.rows[0])
 
 
-def _matmul_expression(value):
+def _matmul_expression(
+    value: Expression,
+) -> tuple[tuple[Expression, ...], Expression | None] | None:
     wrap = call_arguments(value, "wrap_i32", 1)
     if wrap is not None:
         value = wrap[0]

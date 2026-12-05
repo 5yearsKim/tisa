@@ -21,7 +21,9 @@ class NativeMatmulBackend:
 
     name: str
     target: Target
-    export: Callable[[ScheduleDefinition, Mapping[str, int], Path, str], tuple[Path, ...]]
+    export: Callable[
+        [ScheduleDefinition, Mapping[str, int], Path, str], tuple[Path, ...]
+    ]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         validate_identifier(self.name)

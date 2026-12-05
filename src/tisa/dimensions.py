@@ -10,7 +10,7 @@ class Dimension:
     name: str
 
 
-def format_dimension(size):
+def format_dimension(size: int | Dimension) -> str:
     return size.name if isinstance(size, Dimension) else str(size)
 
 

@@ -1,20 +1,40 @@
 """Capture decorated instruction functions with symbolic operands."""
 
+from __future__ import annotations
+
 import inspect
+from collections.abc import Iterable, Iterator
+from types import FunctionType
+from typing import TYPE_CHECKING
 
 from ..expressions import Index, TileChoice
-from ..nodes import BankAccess, Binary, Call, Choice, Comparison, Name, Slice
+from ..nodes import (
+    BankAccess,
+    Binary,
+    Call,
+    Choice,
+    Comparison,
+    Expression,
+    Name,
+    Slice,
+)
 from ..syntax import validate_identifier
 from .control import capture_body, capturing
 from .definition import GuardedWrite, InstructionDefinition, Width
 
+if TYPE_CHECKING:
+    from ..isa import ISA
 
-def compile_instruction(isa, name, function) -> InstructionDefinition:
+
+def compile_instruction(
+    isa: ISA, name: str, function: FunctionType
+) -> InstructionDefinition:
     operands = {}
     parameters = inspect.signature(function, eval_str=True).parameters
     for parameter in parameters.values():
         if (
-            parameter.kind not in (
+            parameter.kind
+            not in (
                 inspect.Parameter.POSITIONAL_ONLY,
                 inspect.Parameter.POSITIONAL_OR_KEYWORD,
             )
@@ -34,27 +54,40 @@ def compile_instruction(isa, name, function) -> InstructionDefinition:
             raise ValueError(f"{name}: define effects with .next assignments")
     if not any(block.predicates for block in definition.blocks()):
         raise ValueError(f"{name}: declare operand requirements with requires")
-    definition.reads = list(dict.fromkeys(
-        read for block in definition.blocks()
-        for read in instruction_reads(block, block.equations)
-    ))
+    definition.reads = list(
+        dict.fromkeys(
+            read
+            for block in definition.blocks()
+            for read in instruction_reads(block, block.equations)
+        )
+    )
     return definition
 
 
-def instruction_reads(definition, equations):
+def instruction_reads(
+    definition: InstructionDefinition,
+    equations: Iterable[tuple[BankAccess, Expression | TileChoice | GuardedWrite]],
+) -> list[BankAccess]:
     expressions = list(definition.predicates)
     expressions.extend(branch.condition for branch in definition.branches)
-    expressions.extend(value.condition for _, value in definition.equations
-                       if isinstance(value, GuardedWrite))
+    expressions.extend(
+        value.condition
+        for _, value in definition.equations
+        if isinstance(value, GuardedWrite)
+    )
     expressions.extend(bound.selector for bound in definition.write_bounds)
     for target, value in equations:
         expressions.extend((target.selector, value))
-    return list(dict.fromkeys(
-        access for expression in expressions for access in bank_reads(expression)
-    ))
+    return list(
+        dict.fromkeys(
+            access for expression in expressions for access in bank_reads(expression)
+        )
+    )
 
 
-def bank_reads(expression):
+def bank_reads(
+    expression: Expression | TileChoice | GuardedWrite,
+) -> Iterator[BankAccess]:
     """Yield all possible input locations, including reads used for addressing."""
     match expression:
         case BankAccess(selector=selector):
@@ -69,7 +102,9 @@ def bank_reads(expression):
         case GuardedWrite(condition, value):
             yield from bank_reads(condition)
             yield from bank_reads(value)
-        case TileChoice(condition, when_true, when_false) | Choice(condition, when_true, when_false):
+        case TileChoice(condition, when_true, when_false) | Choice(
+            condition, when_true, when_false
+        ):
             yield from bank_reads(condition)
             yield from bank_reads(when_true)
             yield from bank_reads(when_false)

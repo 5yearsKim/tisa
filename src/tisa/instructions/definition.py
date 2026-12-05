@@ -1,5 +1,6 @@
 """Instruction definitions and operand widths."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -37,9 +38,11 @@ class InstructionDefinition:
     branches: list["InstructionBranch"] = field(default_factory=list)
     reads: list[BankAccess] = field(default_factory=list)
     write_bounds: list[BankAccess] = field(default_factory=list)
-    equations: list[tuple[BankAccess, Expression | TileChoice | GuardedWrite]] = field(default_factory=list)
+    equations: list[tuple[BankAccess, Expression | TileChoice | GuardedWrite]] = field(
+        default_factory=list
+    )
 
-    def blocks(self):
+    def blocks(self) -> Iterator["InstructionDefinition"]:
         yield self
         for branch in self.branches:
             yield from branch.when_true.blocks()

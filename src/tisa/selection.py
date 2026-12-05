@@ -1,22 +1,28 @@
 """Select a proven schedule for a concrete workload."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Mapping
 
+from .goals.definition import GoalDefinition
 from .proof import VerificationInconclusive
 from .schedules.definition import ScheduleDefinition
 from .schedules.evaluation import ScheduleNotApplicable, validate_goal_shape
 from .verification import check_schedule
 
 if TYPE_CHECKING:
-    from .cost import CostEstimate
+    from .cost import CostEstimate, Target
 
 
 @dataclass(frozen=True)
 class CandidateResult:
     schedule: ScheduleDefinition
-    status: Literal["eligible", "inapplicable", "invalid", "inconclusive", "unpriced", "over_budget"]
+    status: Literal[
+        "eligible", "inapplicable", "invalid", "inconclusive", "unpriced", "over_budget"
+    ]
     reason: str | None = None
     estimate: "CostEstimate | None" = None
 
@@ -28,13 +34,22 @@ class SelectionResult:
     candidates: tuple[CandidateResult, ...]
 
 
-def select_schedule(target, goal, candidates, *, shape, max_cycles):
+def select_schedule(
+    target: Target,
+    goal: GoalDefinition,
+    candidates: Iterable[ScheduleDefinition],
+    *,
+    shape: Mapping[str, int] | None,
+    max_cycles: int | None,
+) -> SelectionResult:
     shape = MappingProxyType({} if shape is None else dict(shape))
     validate_goal_shape(goal, shape)
     if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 0):
         raise ValueError("max_cycles must be a nonnegative integer")
 
-    results = tuple(_evaluate(target, schedule, shape, max_cycles) for schedule in candidates)
+    results = tuple(
+        _evaluate(target, schedule, shape, max_cycles) for schedule in candidates
+    )
     winner = min(
         (result for result in results if result.status == "eligible"),
         key=lambda result: (result.estimate.cycles, result.schedule.name),
@@ -43,7 +58,12 @@ def select_schedule(target, goal, candidates, *, shape, max_cycles):
     return SelectionResult(shape, winner, results)
 
 
-def _evaluate(target, schedule, shape, max_cycles):
+def _evaluate(
+    target: Target,
+    schedule: ScheduleDefinition,
+    shape: Mapping[str, int],
+    max_cycles: int | None,
+) -> CandidateResult:
     try:
         check_schedule(schedule, shape=shape)
     except ScheduleNotApplicable as error:

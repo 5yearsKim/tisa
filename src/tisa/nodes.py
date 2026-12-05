@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 
-def element_name(name, coordinates):
+def element_name(name: str, coordinates: Iterable[object]) -> str:
     indices = ",".join(map(str, coordinates)) or "()"
     return f"{name}[{indices}]"
 
@@ -14,7 +15,7 @@ def element_name(name, coordinates):
 class Constant:
     value: int
 
-    def __str__(self):
+    def __str__(self) -> str:
         return str(self.value)
 
 
@@ -22,7 +23,7 @@ class Constant:
 class Name:
     name: str
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.name
 
 
@@ -31,7 +32,7 @@ class Element:
     name: str
     indices: tuple[Expression, ...]
 
-    def __str__(self):
+    def __str__(self) -> str:
         return element_name(self.name, self.indices)
 
 
@@ -41,7 +42,7 @@ class Binary:
     op: str
     right: Expression
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"({self.left} {self.op} {self.right})"
 
 
@@ -50,7 +51,7 @@ class Cast:
     name: str
     operand: Expression
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.name}({self.operand})"
 
 
@@ -60,7 +61,7 @@ class Sum:
     upper: Constant | Name
     term: Expression
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"sum {self.index} in 0..{self.upper} {{ {self.term} }}"
 
 
@@ -70,7 +71,7 @@ class Comparison:
     op: str
     right: Expression
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.left} {self.op} {self.right}"
 
 
@@ -80,7 +81,7 @@ class Choice:
     when_true: Expression
     when_false: Expression
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"({self.when_true} if {self.condition} else {self.when_false})"
 
 
@@ -89,7 +90,7 @@ class Call:
     name: str
     arguments: tuple[Expression, ...]
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.name}({', '.join(map(str, self.arguments))})"
 
 
@@ -98,7 +99,7 @@ class Slice:
     start: Expression
     stop: Expression
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.start} : {self.stop}"
 
 
@@ -107,7 +108,7 @@ class BankAccess:
     bank: str
     selector: Expression
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"${self.bank}[{self.selector}]"
 
 
@@ -115,9 +116,21 @@ class BankAccess:
 class TileLiteral:
     rows: tuple[tuple[int, ...], ...]
 
-    def __str__(self):
+    def __str__(self) -> str:
         return str([list(row) for row in self.rows])
 
 
-Expression = (Constant | Name | Binary | Element | Cast | Sum | Comparison | Choice
-              | Call | Slice | BankAccess | TileLiteral)
+Expression = (
+    Constant
+    | Name
+    | Binary
+    | Element
+    | Cast
+    | Sum
+    | Comparison
+    | Choice
+    | Call
+    | Slice
+    | BankAccess
+    | TileLiteral
+)
