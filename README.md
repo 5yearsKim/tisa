@@ -66,6 +66,22 @@ uv run python -m unittest discover -s tests -v
 
 ## Instruction definitions
 
+Goals, schedules, and instructions share one parser. Its `ParsedFunction` holds
+the Python AST and identifies TISA commands. Call `parsed.command(call)` to get
+the DSL command name, or `None` for an ordinary Python call.
+
+```python
+import tisa
+from tisa.parser import TisaParser
+
+def check(i):
+    tisa.requires(i < 4)
+
+parsed = TisaParser.parse(check)
+call = parsed.node.body[0].value
+assert parsed.command(call) == "requires"
+```
+
 Define instructions with `@isa.instruction`. The decorator captures the definition with
 symbolic operands and records its equations and branches.
 
@@ -115,7 +131,11 @@ the selected branch's requirements and writes apply. A local used after the
 branch needs a value on every path. The expression form
 `a if condition else b` works too.
 
-Branch capture uses the source of the decorated instruction. Write branch
+Instruction capture translates Python operators such as `i + 1` and `i == j`
+into expression nodes using the source of the instruction and its symbolic helpers.
+For generated definitions without source, construct nodes such as
+`Binary(i, "+", Constant(1))` and `Comparison(i, "<", Constant(4))` from
+`tisa.nodes` directly. Write branch
 bodies using local values and TISA state operations. Python helpers execute
 during capture, as do loops over concrete ranges. Both symbolic arms are
 captured, so keep Python side effects outside them. A symbolic branch must
@@ -126,7 +146,7 @@ condition that resolves from operands or configured registers.
 
 ## Goals and schedules
 
-Define a portable goal with `@tisa.goal("vendor.operation")`.
+Define a portable goal with `@tisa.portable_goal("vendor.operation")`.
 Declare inputs before `*` and one or more named outputs after it. Each tensor
 has its own shape and signed element type. A scalar uses `tisa.i32[()]`
 and is read as `index[()]`.
@@ -145,7 +165,7 @@ import tisa
 
 N, = tisa.dims("N")
 
-@tisa.goal("example.argmax")
+@tisa.portable_goal("example.argmax")
 def argmax(X: tisa.i32[N], *, index: tisa.i32[()]):
     i = index[()]
     tisa.ensure(0 <= i < N)
@@ -163,27 +183,29 @@ The sample ISA and Gemmini implement the shared matmul goal using
 `@isa.schedule(implements=matmul)`. Put target-specific shape restrictions
 in top-level `tisa.requires(...)` comparisons inside the schedule, using the
 goal's dimension names. The decorators translate the Python source so loop
-bounds can remain symbolic. [Shared goal](src/tisa/goals/matmul.py) ·
+bounds can remain symbolic. [Shared goal](src/tisa/goals/library/matmul.py) ·
 [Gemmini schedules](examples/gemmini/schedule.py)
 
-Use `tisa.check_schedule` to prove that a schedule meets its goal for every
-valid input and initial bank state at the supplied shape. The checker uses
-`z3-solver` directly, returns `True` on proof, raises `ValueError` for invalid
-operations or a counterexample, and raises `RuntimeError` if Z3 is inconclusive.
-Each solver query has a five-second timeout. `tisa.check` also runs this proof.
+Create a `tisa.ScheduleVerifier` and pass the schedule and its concrete shape
+to each call. `verify` uses Z3 to prove that the schedule meets its goal for
+every valid input and initial bank state at that shape. It returns `True` on
+proof, raises `ValueError` for invalid operations or a counterexample, and
+raises `RuntimeError` if Z3 is inconclusive. Each solver query has a
+five-second timeout.
 
 ```python
 import tisa
 from examples.sample.schedule import matmul_tiled
 
-tisa.check_schedule(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
+schedule_verifier = tisa.ScheduleVerifier()
+schedule_verifier.verify(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 ```
 
-Use `tisa.test_schedule` to run one concrete case with supplied signed integer
-tensors. Other bank elements start at one.
+Use the same verifier to test a concrete case with supplied signed integer
+tensors. Each test starts the other bank elements at one.
 
 ```python
-tisa.test_schedule(
+schedule_verifier.test(
     matmul_tiled,
     shape={"M": 1, "K": 2, "N": 1},
     inputs={"A": [[2, 3]], "B": [[4], [5]]},
@@ -200,14 +222,16 @@ cycle budget. The result includes the shape, each candidate's outcome, and
 
 ```python
 from examples.gemmini.run import chip, gemmini, mapping
-from tisa.goals.matmul import matmul
+from tisa.goals.library.matmul import matmul_i8_i32
 
 target = gemmini.map_hardware(chip, mapping=mapping)
-selection = target.select(matmul, shape={"M": 3, "K": 3, "N": 3})
+selection = target.select(matmul_i8_i32, shape={"M": 3, "K": 3, "N": 3})
 if selection.winner is not None:
     print(selection.winner.schedule.name, selection.winner.estimate.cycles)
 ```
 
+To rank an explicit set of candidates, import `GoalAchiever` from
+`tisa.goal_achiever` and call `GoalAchiever.achieve(target, goal, candidates, shape=shape)`.
 Use `target.build` to estimate a specific schedule independently of verification.
 
 Declare memories and MAC arrays in a `@tisa.hardware` class. Bind state bank
@@ -224,7 +248,7 @@ The Python estimator expands the schedule for the given shape and derives
 memory traffic and MAC counts from instruction equations. It sums instruction
 cycles serially, merges contiguous rows into one memory transaction, and charges
 separate transactions for strided rows. The array's MAC rate includes local
-operand delivery and accumulator updates. Use `tisa.check` for goal verification.
+operand delivery and accumulator updates. Use `ScheduleVerifier.verify` for goal verification.
 
 ```bash
 uv run python -m examples.sample.run

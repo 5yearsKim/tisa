@@ -1,0 +1,13 @@
+[project]
+name = "tisa-adapter"
+version = "0.1.0"
+description = "Vendor interface for exporting native TISA matmul kernels"
+requires-python = ">=3.11"
+dependencies = ["tisa-dsl==0.1.0"]
+
+[tool.uv.sources]
+tisa-dsl = { path = "../..", editable = true }
+
+[build-system]
+requires = ["uv_build>=0.11,<0.13"]
+build-backend = "uv_build"

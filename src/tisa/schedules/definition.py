@@ -4,9 +4,18 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..goals.definition import GoalDefinition
+from ..nodes import BankAccess, Binary, Call, Comparison, Constant, Name
 
 if TYPE_CHECKING:
     from ..isa import ISA
+
+
+ScalarExpression = Constant | Name | Binary | Call
+
+
+@dataclass(frozen=True)
+class StateFieldReference:
+    name: str
 
 
 @dataclass(frozen=True)
@@ -19,26 +28,26 @@ class Placement:
 @dataclass(frozen=True)
 class Local:
     name: str
-    value: str
+    value: ScalarExpression | BankAccess
 
 
 @dataclass(frozen=True)
 class Invocation:
     name: str
-    operands: tuple[str, ...]
+    operands: tuple[ScalarExpression, ...]
 
 
 @dataclass(frozen=True)
 class Overwrite:
-    locations: tuple[str, ...]
+    locations: tuple[StateFieldReference | Name, ...]
 
 
 @dataclass(frozen=True)
 class Loop:
     index: str
-    start: str
-    stop: str
-    step: str | None
+    start: ScalarExpression
+    stop: ScalarExpression
+    step: ScalarExpression | None
     body: "tuple[Statement, ...]"
 
 
@@ -52,4 +61,4 @@ class ScheduleDefinition:
     name: str
     placements: tuple[Placement, ...]
     body: tuple[Statement, ...]
-    requirements: tuple[str, ...] = ()
+    requirements: tuple[Comparison, ...] = ()

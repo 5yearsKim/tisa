@@ -9,8 +9,12 @@ from examples.gemmini.lowering import Compute, MoveIn, MoveOut, Pointer, Preload
 from examples.gemmini.run import chip, gemmini, mapping
 from examples.gemmini.schedule import matmul_weight_stationary
 from examples.gemmini.state import ACC, ACCUMULATE, GARBAGE
-from tisa.schedules.definition import Invocation, Loop, Overwrite
-from tisa.simulation import Simulation
+from tisa.instructions.simulation import Simulation
+from tisa.nodes import Call, Constant, Name
+from tisa.schedules.definition import Invocation, Loop, Overwrite, StateFieldReference
+
+
+schedule_verifier = tisa.ScheduleVerifier()
 
 
 class GemminiTest(unittest.TestCase):
@@ -27,11 +31,11 @@ class GemminiTest(unittest.TestCase):
     def test_export_uses_preload_fields_at_issue(self):
         # Load a full B tile, stage only its last row, then load A.
         instructions = (
-            Invocation("config_mvin", ("2", "0")),
-            Invocation("mvin", ("base(B)", "1", "2", "2", "0")),
-            Invocation("matmul_preload", ("3", "1", "2", str(ACC + 1), "1", "1")),
-            Invocation("mvin", ("base(A)", "0", "1", "1", "0")),
-            Invocation("matmul_compute_preloaded", ("0", "1")),
+            Invocation("config_mvin", (Constant(2), Constant(0))),
+            Invocation("mvin", (Call("base", (Name("B"),)), *map(Constant, (1, 2, 2, 0)))),
+            Invocation("matmul_preload", tuple(map(Constant, (3, 1, 2, ACC + 1, 1, 1)))),
+            Invocation("mvin", (Call("base", (Name("A"),)), *map(Constant, (0, 1, 1, 0)))),
+            Invocation("matmul_compute_preloaded", (Constant(0), Constant(1))),
         )
         schedule = replace(matmul_weight_stationary, body=instructions)
         commands = lower_gemmini(schedule, shape={"M": 2, "K": 2, "N": 2})
@@ -55,7 +59,7 @@ class GemminiTest(unittest.TestCase):
 
     def test_partial_tiles_and_weight_reuse(self):
         shape = {"M": 3, "K": 3, "N": 3}
-        self.assertTrue(tisa.check_schedule(matmul_weight_stationary, shape=shape))
+        self.assertTrue(schedule_verifier.verify(matmul_weight_stationary, shape=shape))
         target = gemmini.map_hardware(chip, mapping=mapping)
         estimate = target.build(matmul_weight_stationary, shape=shape)
         self.assertEqual(estimate.cycles, 225)
@@ -73,7 +77,7 @@ class GemminiTest(unittest.TestCase):
 
     def test_mvin_requires_configured_channel_strides(self):
         shape = {"M": 3, "K": 2, "N": 4}
-        self.assertTrue(tisa.check_schedule(matmul_weight_stationary, shape=shape))
+        self.assertTrue(schedule_verifier.verify(matmul_weight_stationary, shape=shape))
         target = gemmini.map_hardware(chip, mapping=mapping)
         self.assertEqual(target.build(matmul_weight_stationary, shape=shape)
                          .by_instruction["config_mvin"].count, 2)
@@ -81,7 +85,7 @@ class GemminiTest(unittest.TestCase):
         body = self._without_instruction(matmul_weight_stationary.body, "config_mvin")
         broken = replace(matmul_weight_stationary, body=body)
         with self.assertRaisesRegex(ValueError, r"mvin.*counterexample.*load_stride\[1\]"):
-            tisa.check_schedule(broken, shape=shape)
+            schedule_verifier.verify(broken, shape=shape)
         with self.assertRaisesRegex(ValueError, r"mvin.*no known value for register load_stride\[1\]"):
             target.build(broken, shape=shape)
 
@@ -91,7 +95,7 @@ class GemminiTest(unittest.TestCase):
                 body = self._without_instruction(matmul_weight_stationary.body, name)
                 broken = replace(matmul_weight_stationary, body=body)
                 with self.assertRaisesRegex(ValueError, "counterexample"):
-                    tisa.check_schedule(broken, shape={"M": 3, "K": 3, "N": 1})
+                    schedule_verifier.verify(broken, shape={"M": 3, "K": 3, "N": 1})
 
     def test_selected_and_retained_weights(self):
         initial = Simulation(gemmini.state)
@@ -138,26 +142,29 @@ class GemminiTest(unittest.TestCase):
         shape = {"M": 1, "K": 1, "N": 1}
         for command in ("matmul_compute_preloaded", "matmul_compute_accumulated"):
             def single_tile(dst_addr):
+                banks = (
+                    "load_stride", "spad", "preload_weights", "weights", "acc",
+                    "output_row", "output_rows", "output_cols", "output_mode", "accumulate",
+                )
                 body = (
-                    Overwrite(("$load_stride", "$spad", "$preload_weights", "$weights", "$acc",
-                               "$output_row", "$output_rows", "$output_cols", "$output_mode", "$accumulate")),
-                    Invocation("config_mvin", ("1", "0")),
-                    Invocation("mvin", ("base(A)", "0", "1", "1", "0")),
-                    Invocation("mvin", ("base(B)", "1", "1", "1", "0")),
-                    Invocation("matmul_preload", ("2", "1", "1", str(GARBAGE), "1", "1")),
-                    Invocation("matmul_compute_preloaded", ("0", "1")),
-                    Invocation("matmul_preload", ("2", "1", "1", str(dst_addr), "1", "1")),
-                    Invocation(command, ("0", "1")),
-                    Invocation("mvout", ("0", "4", "0", "1", "1")),
+                    Overwrite(tuple(map(StateFieldReference, banks))),
+                    Invocation("config_mvin", (Constant(1), Constant(0))),
+                    Invocation("mvin", (Call("base", (Name("A"),)), *map(Constant, (0, 1, 1, 0)))),
+                    Invocation("mvin", (Call("base", (Name("B"),)), *map(Constant, (1, 1, 1, 0)))),
+                    Invocation("matmul_preload", tuple(map(Constant, (2, 1, 1, GARBAGE, 1, 1)))),
+                    Invocation("matmul_compute_preloaded", (Constant(0), Constant(1))),
+                    Invocation("matmul_preload", tuple(map(Constant, (2, 1, 1, dst_addr, 1, 1)))),
+                    Invocation(command, (Constant(0), Constant(1))),
+                    Invocation("mvout", tuple(map(Constant, (0, 4, 0, 1, 1)))),
                 )
                 return replace(matmul_weight_stationary, body=body)
 
             with self.subTest(command=command):
-                self.assertTrue(tisa.check_schedule(single_tile(ACC), shape=shape))
+                self.assertTrue(schedule_verifier.verify(single_tile(ACC), shape=shape))
                 with self.assertRaisesRegex(ValueError, r"counterexample at C\[0,0\].*acc\[0\]"):
-                    tisa.check_schedule(single_tile(ACC | ACCUMULATE), shape=shape)
+                    schedule_verifier.verify(single_tile(ACC | ACCUMULATE), shape=shape)
                 with self.assertRaisesRegex(ValueError, r"matmul_preload.*operands must satisfy"):
-                    tisa.check_schedule(single_tile(ACC + 8), shape=shape)
+                    schedule_verifier.verify(single_tile(ACC + 8), shape=shape)
 
     @staticmethod
     def _without_instruction(body, name):

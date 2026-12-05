@@ -1,5 +1,5 @@
 """Shared matrix multiplication goal used by Gemmini."""
 
-from tisa.goals.matmul import K, M, N, matmul
+from tisa.goals.library.matmul import K, M, N, matmul_i8_i32 as matmul
 
 __all__ = ["K", "M", "N", "matmul"]

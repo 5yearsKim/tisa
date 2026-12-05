@@ -4,8 +4,8 @@ from importlib.resources import files
 from pathlib import Path
 from string import Template
 
-from tisa.goals.matmul import matmul
-from tisa.syntax import validate_identifier
+from tisa.goals.library.matmul import matmul_i8_i32
+from tisa.utils import validate_identifier
 from tvm import ir, relax, tirx
 from tvm.relax.backend.patterns import make_matmul_pattern
 from tvm_ffi import get_global_func, register_global_func
@@ -89,7 +89,7 @@ def _partition(mod, backend, decisions=None):
             return False
 
         if dims not in selections:
-            selections[dims] = backend.target.select(matmul, shape=_shape(dims))
+            selections[dims] = backend.target.select(matmul_i8_i32, shape=_shape(dims))
         result = selections[dims]
         winner = result.winner
         if decisions is not None:
@@ -162,7 +162,7 @@ def emit_kernels(mod, directory, *, backend=None):
     """Export the vendor's link inputs for a partitioned module."""
     backend = _resolve_backend(backend)
     directory = Path(directory)
-    schedules = {schedule.name: schedule for schedule in backend.target.schedules(matmul)}
+    schedules = {schedule.name: schedule for schedule in backend.target.schedules(matmul_i8_i32)}
     artifacts = {}
     for function in mod.functions.values():
         if not _is_partition(function):

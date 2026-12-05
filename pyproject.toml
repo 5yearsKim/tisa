@@ -28,4 +28,8 @@ ignore = [
 [dependency-groups]
 dev = [
     "ruff>=0.17.6",
+    "tisa-adapter==0.1.0",
 ]
+
+[tool.uv.sources]
+tisa-adapter = { path = "src/tisa_adapter", editable = true }

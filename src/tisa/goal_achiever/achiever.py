@@ -7,14 +7,13 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Mapping
 
-from .goals.definition import GoalDefinition
-from .proof import VerificationInconclusive
-from .schedules.definition import ScheduleDefinition
-from .schedules.evaluation import ScheduleNotApplicable, validate_goal_shape
-from .verification import check_schedule
+from ..goals.definition import GoalDefinition
+from ..schedules.definition import ScheduleDefinition
+from ..schedules.evaluation import ScheduleNotApplicable, validate_goal_shape
+from ..verifier import ScheduleVerifier, VerificationInconclusive
 
 if TYPE_CHECKING:
-    from .cost import CostEstimate, Target
+    from ..hardwares.cost import CostEstimate, Target
 
 
 @dataclass(frozen=True)
@@ -34,28 +33,32 @@ class SelectionResult:
     candidates: tuple[CandidateResult, ...]
 
 
-def select_schedule(
-    target: Target,
-    goal: GoalDefinition,
-    candidates: Iterable[ScheduleDefinition],
-    *,
-    shape: Mapping[str, int] | None,
-    max_cycles: int | None,
-) -> SelectionResult:
-    shape = MappingProxyType({} if shape is None else dict(shape))
-    validate_goal_shape(goal, shape)
-    if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 0):
-        raise ValueError("max_cycles must be a nonnegative integer")
+class GoalAchiever:
+    """Choose a verified schedule for a goal on a concrete target."""
 
-    results = tuple(
-        _evaluate(target, schedule, shape, max_cycles) for schedule in candidates
-    )
-    winner = min(
-        (result for result in results if result.status == "eligible"),
-        key=lambda result: (result.estimate.cycles, result.schedule.name),
-        default=None,
-    )
-    return SelectionResult(shape, winner, results)
+    @staticmethod
+    def achieve(
+        target: Target,
+        goal: GoalDefinition,
+        candidates: Iterable[ScheduleDefinition],
+        *,
+        shape: Mapping[str, int] | None = None,
+        max_cycles: int | None = None,
+    ) -> SelectionResult:
+        shape = MappingProxyType({} if shape is None else dict(shape))
+        validate_goal_shape(goal, shape)
+        if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 0):
+            raise ValueError("max_cycles must be a nonnegative integer")
+
+        results = tuple(
+            _evaluate(target, schedule, shape, max_cycles) for schedule in candidates
+        )
+        winner = min(
+            (result for result in results if result.status == "eligible"),
+            key=lambda result: (result.estimate.cycles, result.schedule.name),
+            default=None,
+        )
+        return SelectionResult(shape, winner, results)
 
 
 def _evaluate(
@@ -65,7 +68,7 @@ def _evaluate(
     max_cycles: int | None,
 ) -> CandidateResult:
     try:
-        check_schedule(schedule, shape=shape)
+        ScheduleVerifier().verify(schedule, shape=shape)
     except ScheduleNotApplicable as error:
         return CandidateResult(schedule, "inapplicable", str(error))
     except VerificationInconclusive as error:

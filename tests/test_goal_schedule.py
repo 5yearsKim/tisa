@@ -5,9 +5,13 @@ import tisa
 from examples.sample.goal import M, K, N, matmul
 from examples.sample.instructions import sample, slice_copy
 from examples.sample.schedule import matmul_tiled
-from tisa.emit import format_goal
-from tisa.proof import VerificationInconclusive
+from tisa.goals.utils import format_goal
+from tisa.nodes import Constant
 from tisa.schedules.definition import Invocation, Loop, Overwrite
+from tisa.verifier import VerificationInconclusive
+
+
+schedule_verifier = tisa.ScheduleVerifier()
 
 
 def remove_zero(statements):
@@ -29,21 +33,23 @@ class GoalScheduleTest(unittest.TestCase):
         self.assertIn("sum k in 0..K", format_goal(matmul))
 
     def test_vector_to_batched_tensor_and_back(self):
-        @tisa.goal("test.batch")
+        @tisa.portable_goal("test.batch")
         def batch(A: tisa.i8[N], *, C: tisa.i8[1, N, 1]):
             for j in range(N):
                 for b in range(1):
                     for k in range(1):
                         tisa.ensure(C[b, j, k] == A[j])
 
-        @tisa.goal("test.unbatch")
+        @tisa.portable_goal("test.unbatch")
         def unbatch(A: tisa.i8[1, N, 1], *, C: tisa.i8[N]):
+            tisa.requires(N >= 2)
             for j in range(N):
                 tisa.ensure(C[j] == A[0, j, 0])
 
         self.assertEqual(batch.output_indices, ("b", "j", "k"))
         self.assertEqual(unbatch.output_indices, ("j",))
         self.assertIn("C[b,j,k] == A[j]", format_goal(batch))
+        self.assertIn("requires 2 <= N", format_goal(unbatch))
         for goal, values in ((batch, [3, -2, 7]), (unbatch, [[[3], [-2], [7]]])):
             isa = tisa.ISA("copy", state=sample.state)
 
@@ -57,15 +63,17 @@ class GoalScheduleTest(unittest.TestCase):
                 isa.slice_copy(tisa.base(C), tisa.base(A), 3)
 
             shape = {"N": 3}
-            self.assertTrue(tisa.test_schedule(copy_tensor, shape=shape, inputs={"A": values}))
-            self.assertTrue(tisa.check_schedule(copy_tensor, shape=shape))
+            self.assertTrue(schedule_verifier.test(copy_tensor, shape=shape, inputs={"A": values}))
+            self.assertTrue(schedule_verifier.verify(copy_tensor, shape=shape))
             with self.assertRaisesRegex(ValueError, "counterexample at C"):
-                tisa.check_schedule(replace(copy_tensor, body=()), shape=shape)
+                schedule_verifier.verify(replace(copy_tensor, body=()), shape=shape)
         with self.assertRaisesRegex(ValueError, "shape 1 x 3 x 1"):
-            tisa.test_schedule(copy_tensor, shape=shape, inputs={"A": [[[3], [], [7]]]})
+            schedule_verifier.test(copy_tensor, shape=shape, inputs={"A": [[[3], [], [7]]]})
+        with self.assertRaisesRegex(ValueError, "requires 2 <= N"):
+            schedule_verifier.verify(copy_tensor, shape={"N": 1})
 
     def test_batched_transpose(self):
-        @tisa.goal("test.batch_transpose")
+        @tisa.portable_goal("test.batch_transpose")
         def transpose(A: tisa.i8[2, 2, 3], *, C: tisa.i8[2, 3, 2]):
             for b in range(2):
                 for i in range(2):
@@ -96,11 +104,11 @@ class GoalScheduleTest(unittest.TestCase):
                                  tisa.base(A) + b * 6 + i * 3 + j)
 
         data = [[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [10, 11, 12]]]
-        self.assertTrue(tisa.test_schedule(transpose_schedule, inputs={"A": data}))
-        self.assertTrue(tisa.check_schedule(transpose_schedule))
+        self.assertTrue(schedule_verifier.test(transpose_schedule, inputs={"A": data}))
+        self.assertTrue(schedule_verifier.verify(transpose_schedule))
 
     def test_scalar_output_reduction(self):
-        @tisa.goal("test.total")
+        @tisa.portable_goal("test.total")
         def total(A: tisa.i8[1], *, C: tisa.i8[()]):
             value = sum(A[k] for k in range(1))
             tisa.ensure(C[()] == value)
@@ -113,12 +121,12 @@ class GoalScheduleTest(unittest.TestCase):
             sample.slice_copy(tisa.base(C), tisa.base(A), 1)
 
         self.assertEqual(total.output_indices, ())
-        self.assertTrue(tisa.test_schedule(copy_one, inputs={"A": [-7]}))
-        self.assertTrue(tisa.check_schedule(copy_one))
+        self.assertTrue(schedule_verifier.test(copy_one, inputs={"A": [-7]}))
+        self.assertTrue(schedule_verifier.verify(copy_one))
 
     def test_reject_wrong_rank(self):
         with self.assertRaisesRegex(ValueError, "A expects 1 indices"):
-            @tisa.goal("test.wrong_rank")
+            @tisa.portable_goal("test.wrong_rank")
             def bad_read(A: tisa.i8[2], *, C: tisa.i8[2]):
                 for i in range(2):
                     tisa.ensure(C[i] == A[0, i])
@@ -161,21 +169,21 @@ class GoalScheduleTest(unittest.TestCase):
             isa.configure(1)
             isa.copy(tisa.base(A), tisa.base(C))
 
-        self.assertTrue(tisa.check_schedule(configured))
+        self.assertTrue(schedule_verifier.verify(configured))
         unconfigured = tuple(step for step in configured.body
                              if not isinstance(step, Invocation) or step.name != "configure")
         with self.assertRaisesRegex(VerificationInconclusive, "configured predicate"):
-            tisa.check_schedule(replace(configured, body=unconfigured))
+            schedule_verifier.verify(replace(configured, body=unconfigured))
 
     def test_reject_unreferenced_output_and_precondition_on_result(self):
         with self.assertRaisesRegex(ValueError, "no postcondition mentions D"):
-            @tisa.goal("test.missing")
+            @tisa.portable_goal("test.missing")
             def missing(A: tisa.i8[2], *, C: tisa.i8[2], D: tisa.i8[2]):
                 for i in range(2):
                     tisa.ensure(C[i] == A[i])
 
         with self.assertRaisesRegex(ValueError, "preconditions may only read inputs"):
-            @tisa.goal("test.circular")
+            @tisa.portable_goal("test.circular")
             def circular(A: tisa.i8[2], *, C: tisa.i8[2]):
                 result = C[0]
                 tisa.requires(result == A[0])
@@ -191,10 +199,10 @@ class GoalScheduleTest(unittest.TestCase):
         shape = {"M": 3, "K": 3, "N": 3}
         inputs = {"A": [[1, -2, 3], [4, 0, 6], [-7, 8, 9]],
                   "B": [[2, -3, 0], [1, 2, 4], [0, -2, 2]]}
-        self.assertTrue(tisa.test_schedule(matmul_tiled, inputs=inputs, shape=shape))
+        self.assertTrue(schedule_verifier.test(matmul_tiled, inputs=inputs, shape=shape))
         broken = replace(matmul_tiled, body=remove_zero(matmul_tiled.body))
         with self.assertRaisesRegex(ValueError, r"C\[0,0\]: expected 0, got 1"):
-            tisa.test_schedule(broken, inputs=inputs, shape=shape)
+            schedule_verifier.test(broken, inputs=inputs, shape=shape)
 
     def test_concrete_schedule_inputs_and_unwritten_output(self):
         shape = {"M": 1, "K": 1, "N": 1}
@@ -204,9 +212,9 @@ class GoalScheduleTest(unittest.TestCase):
             ({"A": [[128]], "B": [[1]]}, "outside i8"),
         ):
             with self.subTest(inputs=inputs), self.assertRaisesRegex(ValueError, message):
-                tisa.test_schedule(matmul_tiled, inputs=inputs, shape=shape)
+                schedule_verifier.test(matmul_tiled, inputs=inputs, shape=shape)
         with self.assertRaisesRegex(ValueError, r"C\[0,0\].*unwritten"):
-            tisa.test_schedule(replace(matmul_tiled, body=()), shape=shape,
+            schedule_verifier.test(replace(matmul_tiled, body=()), shape=shape,
                                 inputs={"A": [[1]], "B": [[1]]})
 
     def test_simultaneous_writes_to_shared_tensor_bank(self):
@@ -243,22 +251,22 @@ class GoalScheduleTest(unittest.TestCase):
             isa.copy(tisa.base(A), tisa.base(C))
             isa.swap(tisa.base(C) + 1, tisa.base(C) + 2)
 
-        self.assertTrue(tisa.test_schedule(transpose_copy, inputs={"A": [[1, 2], [3, 4]]}))
+        self.assertTrue(schedule_verifier.test(transpose_copy, inputs={"A": [[1, 2], [3, 4]]}))
 
-        self.assertTrue(tisa.check_schedule(transpose_copy))
+        self.assertTrue(schedule_verifier.verify(transpose_copy))
 
     def test_symbolic_partial_tiles_and_old_accumulator(self):
-        self.assertTrue(tisa.check_schedule(matmul_tiled, shape={"M": 3, "K": 3, "N": 3}))
+        self.assertTrue(schedule_verifier.verify(matmul_tiled, shape={"M": 3, "K": 3, "N": 3}))
         shape = {"M": 2, "K": 2, "N": 2}
-        self.assertTrue(tisa.check(matmul_tiled, shape=shape))
+        self.assertTrue(schedule_verifier.verify(matmul_tiled, shape=shape))
         broken = replace(matmul_tiled, body=remove_zero(matmul_tiled.body))
         with self.assertRaisesRegex(ValueError, r"counterexample at C\[.*acc\["):
-            tisa.check_schedule(broken, shape=shape)
+            schedule_verifier.verify(broken, shape=shape)
 
     def test_symbolic_preserves_state_outside_overwrite_regions(self):
         body = tuple(stmt for stmt in matmul_tiled.body if not isinstance(stmt, Overwrite))
         with self.assertRaisesRegex(ValueError, r"counterexample at \$"):
-            tisa.check_schedule(replace(matmul_tiled, body=body), shape={"M": 1, "K": 1, "N": 1})
+            schedule_verifier.verify(replace(matmul_tiled, body=body), shape={"M": 1, "K": 1, "N": 1})
 
     def test_symbolic_write_overflow_and_out_of_bounds(self):
         @tisa.state
@@ -292,10 +300,10 @@ class GoalScheduleTest(unittest.TestCase):
             tisa.place(C, in_bank=s.buf)
             isa.double_wrapped(tisa.base(C))
 
-        self.assertTrue(tisa.check_schedule(wrapped))
+        self.assertTrue(schedule_verifier.verify(wrapped))
         for invocation, message in (
-            (Invocation("double", ("1",)), "double.*value outside i32.*counterexample"),
-            (Invocation("double_wrapped", ("2",)), "double_wrapped.*index exceeds bank"),
+            (Invocation("double", (Constant(1),)), "double.*value outside i32.*counterexample"),
+            (Invocation("double_wrapped", (Constant(2),)), "double_wrapped.*index exceeds bank"),
         ):
             with self.subTest(invocation=invocation), self.assertRaisesRegex(ValueError, message):
-                tisa.check_schedule(replace(wrapped, body=(invocation,)))
+                schedule_verifier.verify(replace(wrapped, body=(invocation,)))

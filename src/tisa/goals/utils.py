@@ -1,7 +1,7 @@
 """Format goal contracts for inspection."""
 
-from .dimensions import format_dimension
-from .goals.definition import GoalDefinition, Tensor
+from ..states.definition import format_dimension
+from .definition import GoalDefinition, Tensor
 
 
 def format_goal(goal: GoalDefinition) -> str:
@@ -14,7 +14,7 @@ def format_goal(goal: GoalDefinition) -> str:
     outputs = ", ".join(map(format_tensor, goal.outputs))
     lines = [f"goal {goal.name}{dimensions}({inputs}) -> {outputs}"]
     if goal.requirements:
-        lines.append("  requires " + " && ".join(goal.requirements))
+        lines.append("  requires " + " && ".join(map(str, goal.requirements)))
     if goal.objective:
         lines.append(f"  minimize {goal.objective}")
     lines.append("{")

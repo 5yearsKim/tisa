@@ -85,6 +85,19 @@ class Choice:
         return f"({self.when_true} if {self.condition} else {self.when_false})"
 
 
+class TileChoice(Choice):
+    """An explicit tile selection, rendered in instruction syntax."""
+
+    @property
+    def text(self) -> str:
+        return str(self)
+
+    def __str__(self) -> str:
+        return (
+            f"if {self.condition} {{ {self.when_true} }} else {{ {self.when_false} }}"
+        )
+
+
 @dataclass(frozen=True)
 class Call:
     name: str

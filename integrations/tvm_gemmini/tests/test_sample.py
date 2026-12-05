@@ -7,7 +7,7 @@ from gemmini.target import make_target
 import numpy as np
 import pytest
 import tvm
-from tisa.native import NativeMatmulBackend
+from tisa_adapter.native import NativeMatmulBackend
 from tvm import relax, tirx
 
 from tvm_gemmini.backend import CODEGEN, emit_kernels, lower, partition, partition_with_report

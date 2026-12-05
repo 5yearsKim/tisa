@@ -1,6 +1,6 @@
 """Bind the Gemmini ISA and registered schedules to the example chip."""
 
-from tisa.native import NativeMatmulBackend
+from tisa_adapter.native import NativeMatmulBackend
 
 from . import schedule as _schedule  # Register the vendor's schedules.
 from .export import write_gemmini_asm

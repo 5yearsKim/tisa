@@ -7,6 +7,7 @@ from examples.sample.hardware import ExampleChip as chip
 from examples.sample.instructions import sample
 from examples.sample.run import mapping
 from examples.sample.schedule import matmul_tiled
+from tisa.nodes import Constant
 from tisa.schedules.definition import Invocation
 
 
@@ -34,7 +35,8 @@ class CostTest(unittest.TestCase):
             self.assertEqual(target._instruction_cycles(sample._instructions["zero"], [0], {}), 1)
 
     def test_tiled_schedule(self):
-        result = make_target().build(matmul_tiled, shape=SHAPE)
+        with patch("ast.parse", side_effect=AssertionError("unexpected expression parsing")):
+            result = make_target().build(matmul_tiled, shape=SHAPE)
         self.assertEqual(result.cycles, 1226)
         self.assertEqual(
             {name: (cost.count, cost.cycles) for name, cost in result.by_instruction.items()},
@@ -55,7 +57,7 @@ class CostTest(unittest.TestCase):
         target = make_target(dram=replace(chip.dram, bandwidth_bytes_per_cycle=1))
         for stride, rows, columns, expected in ((2, 2, 2, 45), (3, 2, 2, 85), (3, 1, 1, 42)):
             with self.subTest(stride=stride, rows=rows, columns=columns):
-                call = Invocation("load", ("0", "0", str(stride), str(rows), str(columns)))
+                call = Invocation("load", tuple(map(Constant, (0, 0, stride, rows, columns))))
                 schedule = replace(matmul_tiled, body=(call,))
                 self.assertEqual(target.build(schedule, shape=SHAPE).cycles, expected)
 

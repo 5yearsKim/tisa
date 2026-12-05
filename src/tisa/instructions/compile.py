@@ -7,7 +7,6 @@ from collections.abc import Iterable, Iterator
 from types import FunctionType
 from typing import TYPE_CHECKING
 
-from ..expressions import Index, TileChoice
 from ..nodes import (
     BankAccess,
     Binary,
@@ -18,7 +17,8 @@ from ..nodes import (
     Name,
     Slice,
 )
-from ..syntax import validate_identifier
+from ..parser import ParsedFunction
+from ..utils import validate_identifier
 from .control import capture_body, capturing
 from .definition import GuardedWrite, InstructionDefinition, Width
 
@@ -27,10 +27,13 @@ if TYPE_CHECKING:
 
 
 def compile_instruction(
-    isa: ISA, name: str, function: FunctionType
+    isa: ISA, name: str, function: FunctionType | ParsedFunction
 ) -> InstructionDefinition:
     operands = {}
-    parameters = inspect.signature(function, eval_str=True).parameters
+    signature_owner = (
+        function.function if isinstance(function, ParsedFunction) else function
+    )
+    parameters = inspect.signature(signature_owner, eval_str=True).parameters
     for parameter in parameters.values():
         if (
             parameter.kind
@@ -47,7 +50,7 @@ def compile_instruction(
         operand = validate_identifier(parameter.name)
         operands[operand] = parameter.annotation
 
-    arguments = [Index(Name(operand)) for operand in operands]
+    arguments = [Name(operand) for operand in operands]
     definition = InstructionDefinition(isa, name, operands)
     with capturing(definition):
         if capture_body(function, arguments) is not None:
@@ -66,7 +69,7 @@ def compile_instruction(
 
 def instruction_reads(
     definition: InstructionDefinition,
-    equations: Iterable[tuple[BankAccess, Expression | TileChoice | GuardedWrite]],
+    equations: Iterable[tuple[BankAccess, Expression | GuardedWrite]],
 ) -> list[BankAccess]:
     expressions = list(definition.predicates)
     expressions.extend(branch.condition for branch in definition.branches)
@@ -86,7 +89,7 @@ def instruction_reads(
 
 
 def bank_reads(
-    expression: Expression | TileChoice | GuardedWrite,
+    expression: Expression | GuardedWrite,
 ) -> Iterator[BankAccess]:
     """Yield all possible input locations, including reads used for addressing."""
     match expression:
@@ -102,9 +105,7 @@ def bank_reads(
         case GuardedWrite(condition, value):
             yield from bank_reads(condition)
             yield from bank_reads(value)
-        case TileChoice(condition, when_true, when_false) | Choice(
-            condition, when_true, when_false
-        ):
+        case Choice(condition, when_true, when_false):
             yield from bank_reads(condition)
             yield from bank_reads(when_true)
             yield from bank_reads(when_false)

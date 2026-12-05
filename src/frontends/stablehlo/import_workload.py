@@ -15,8 +15,8 @@ from jaxlib.mlir._mlir_libs import register_jax_dialects
 from jaxlib.mlir.dialects import stablehlo
 
 if TYPE_CHECKING:
-    from tisa.cost import Target
-    from tisa.selection import SelectionResult
+    from tisa.goal_achiever import SelectionResult
+    from tisa.hardwares.cost import Target
 
 
 @dataclass(frozen=True)
@@ -223,7 +223,7 @@ def select_matmul(
     Returns None for unsupported workloads. A selection with no winner reports
     why the target could not supply a kernel for an otherwise supported workload.
     """
-    from tisa.goals.matmul import matmul
+    from tisa.goals.library.matmul import matmul_i8_i32
 
     try:
         workload = import_contraction(source)
@@ -233,4 +233,6 @@ def select_matmul(
         return None
     m, k = workload.lhs_shape
     _, n = workload.rhs_shape
-    return target.select(matmul, shape={"M": m, "K": k, "N": n}, max_cycles=max_cycles)
+    return target.select(
+        matmul_i8_i32, shape={"M": m, "K": k, "N": n}, max_cycles=max_cycles
+    )

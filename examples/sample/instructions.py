@@ -31,7 +31,7 @@ def zero(c: u32):
 @sample.instruction
 def load(dst: u32, offset: u32, stride: u32, rows: u16, cols: u16):
     s = tisa.get_state()
-    end = offset + tisa.select_eq(rows, 1, 0, stride) + cols
+    end = offset + (0 if rows == 1 else stride) + cols
     tisa.requires(dst < 2, 0 < rows, rows <= 2, 0 < cols, cols <= 2,
                   cols <= stride, end <= 64)
     s.spad.next[dst] = tisa.pad_tile(s.host_i8[tisa.grid(offset, rows, cols, stride)], 2, 2)
@@ -40,7 +40,7 @@ def load(dst: u32, offset: u32, stride: u32, rows: u16, cols: u16):
 @sample.instruction
 def store(src: u32, offset: u32, stride: u32, rows: u16, cols: u16):
     s = tisa.get_state()
-    end = offset + tisa.select_eq(rows, 1, 0, stride) + cols
+    end = offset + (0 if rows == 1 else stride) + cols
     tisa.requires(src < 2, 0 < rows, rows <= 2, 0 < cols, cols <= 2,
                   cols <= stride, end <= 64)
     tisa.writes_within(s.host_i32[0:64])

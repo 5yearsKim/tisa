@@ -1,12 +1,10 @@
-"""Evaluate structured expressions and parse textual schedule expressions."""
+"""Evaluate structured expressions."""
 
 from __future__ import annotations
 
-import ast
 import operator
-import re
-from collections.abc import Callable, Mapping
-from functools import lru_cache
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from itertools import product
 from typing import TYPE_CHECKING
 
 from z3 import ArithRef, BoolRef
@@ -20,12 +18,9 @@ from .nodes import (
     Constant,
     Expression,
     Name,
-    Slice,
-    TileLiteral,
 )
 
 if TYPE_CHECKING:
-    from .expressions import TileChoice
     from .instructions.definition import InstructionBranch, InstructionDefinition
 
 
@@ -43,68 +38,6 @@ _COMPARISONS = {
     ">": operator.gt,
     ">=": operator.ge,
 }
-_AST_OPERATORS = {
-    ast.Add: "+",
-    ast.Sub: "-",
-    ast.Mult: "*",
-    ast.BitAnd: "&",
-    ast.Lt: "<",
-    ast.LtE: "<=",
-    ast.Eq: "==",
-    ast.NotEq: "!=",
-    ast.Gt: ">",
-    ast.GtE: ">=",
-}
-_BANK = re.compile(r"\$([a-zA-Z_][a-zA-Z_0-9]*)'?")
-
-
-@lru_cache(maxsize=1024)
-def parse_expression(text: str) -> Expression:
-    """Parse textual schedules or explicitly constructed legacy expressions."""
-    return _from_ast(ast.parse(_BANK.sub(r"__banks.\1", text), mode="eval").body)
-
-
-def _from_ast(node: ast.expr | None) -> Expression:
-    if isinstance(node, ast.Constant) and type(node.value) is int:
-        return Constant(node.value)
-    if isinstance(node, ast.Name):
-        return Name(node.id)
-    if isinstance(node, ast.BinOp) and type(node.op) in _AST_OPERATORS:
-        return Binary(
-            _from_ast(node.left), _AST_OPERATORS[type(node.op)], _from_ast(node.right)
-        )
-    if (
-        isinstance(node, ast.Compare)
-        and len(node.ops) == 1
-        and type(node.ops[0]) in _AST_OPERATORS
-    ):
-        return Comparison(
-            _from_ast(node.left),
-            _AST_OPERATORS[type(node.ops[0])],
-            _from_ast(node.comparators[0]),
-        )
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and not node.keywords
-    ):
-        return Call(node.func.id, tuple(map(_from_ast, node.args)))
-    if (
-        isinstance(node, ast.Subscript)
-        and isinstance(node.value, ast.Attribute)
-        and (
-            isinstance(node.value.value, ast.Name) and node.value.value.id == "__banks"
-        )
-    ):
-        return BankAccess(node.value.attr, _from_ast(node.slice))
-    if isinstance(node, ast.Slice) and node.step is None:
-        return Slice(_from_ast(node.lower), _from_ast(node.upper))
-    if isinstance(node, ast.List):
-        rows = ast.literal_eval(node)
-        return TileLiteral(tuple(tuple(row) for row in rows))
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-        return Binary(Constant(0), "-", _from_ast(node.operand))
-    raise ValueError(f"unsupported expression {ast.unparse(node)!r}")
 
 
 def bank_selection(node: Expression) -> tuple[str, Expression]:
@@ -121,6 +54,11 @@ def call_arguments(
     return None
 
 
+def signed_i32(value: ScalarValue) -> ScalarValue:
+    """Wrap an integer to the signed 32-bit range."""
+    return ((value + (1 << 31)) % (1 << 32)) - (1 << 31)
+
+
 def scalar(
     node: Expression,
     values: Mapping[str, object],
@@ -132,24 +70,19 @@ def scalar(
     def evaluate(child: Expression) -> ScalarValue:
         return scalar(child, values, bases, read=read, merge=merge)
 
-    def choose(
-        condition: ConditionValue, left: Expression, right: Expression
-    ) -> ScalarValue:
+    if isinstance(node, Choice):
+        condition = comparison(node.condition, evaluate)
         if isinstance(condition, bool):
-            return evaluate(left if condition else right)
+            return evaluate(node.when_true if condition else node.when_false)
         if merge is None:
             raise RuntimeError("symbolic scalar choice requires a configured predicate")
         try:
-            return merge(condition, evaluate(left), evaluate(right))
+            return merge(condition, evaluate(node.when_true), evaluate(node.when_false))
         except ValueError as error:
             raise RuntimeError(
                 "verification inconclusive: cannot evaluate both symbolic arms"
             ) from error
 
-    if isinstance(node, Choice):
-        return choose(
-            comparison(node.condition, evaluate), node.when_true, node.when_false
-        )
     if isinstance(node, Constant):
         return node.value
     if isinstance(node, Name):
@@ -172,15 +105,11 @@ def scalar(
     args = call_arguments(node, "base", 1)
     if args is not None and bases is not None and isinstance(args[0], Name):
         return bases[args[0].name]
-    args = call_arguments(node, "select_eq", 4)
-    if args is not None:
-        left, right, equal, unequal = args
-        return choose(evaluate(left) == evaluate(right), equal, unequal)
     raise ValueError(f"unsupported scalar expression {str(node)!r}")
 
 
 def selected(
-    choice: Choice | TileChoice | InstructionBranch,
+    choice: Choice | InstructionBranch,
     evaluate: Callable[[Expression], ScalarValue],
 ) -> Expression | InstructionDefinition:
     condition = comparison(choice.condition, evaluate)
@@ -199,3 +128,26 @@ def comparison(
     if not isinstance(node, Comparison):
         raise ValueError("expected a scalar comparison")
     return _COMPARISONS[node.op](evaluate(node.left), evaluate(node.right))
+
+
+def tile_alternatives(
+    node: Expression,
+    branches: Callable[[Choice], Iterable[Expression]],
+) -> Iterator[Expression]:
+    """Substitute tile choices, including choices nested inside tile arithmetic."""
+    if isinstance(node, Choice):
+        for arm in branches(node):
+            yield from tile_alternatives(arm, branches)
+    elif isinstance(node, Binary):
+        for left, right in product(
+            tile_alternatives(node.left, branches),
+            tile_alternatives(node.right, branches),
+        ):
+            yield Binary(left, node.op, right)
+    elif isinstance(node, Call) and node.name != "scalar":
+        for arguments in product(
+            *(tile_alternatives(arg, branches) for arg in node.arguments)
+        ):
+            yield Call(node.name, arguments)
+    else:
+        yield node
