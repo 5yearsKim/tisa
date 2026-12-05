@@ -13,3 +13,19 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "tisa"
+
+[tool.ruff]
+include = ["src/**/*.py"]
+
+[tool.ruff.lint]
+select = ["ANN", "I"]
+
+# too strict/noisy for projects
+ignore = [
+    "ANN401",  # Allow typing.Any
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.6",
+]

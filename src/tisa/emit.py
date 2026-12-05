@@ -1,10 +1,11 @@
 """Format goal contracts for inspection."""
 
 from .dimensions import format_dimension
+from .goals.definition import GoalDefinition, Tensor
 
 
-def format_goal(goal):
-    def format_tensor(tensor):
+def format_goal(goal: GoalDefinition) -> str:
+    def format_tensor(tensor: Tensor) -> str:
         shape = ",".join(map(format_dimension, tensor.layout.shape)) or "()"
         return f"{tensor.name}: {tensor.layout.dtype}[{shape}]"
 
@@ -17,9 +18,14 @@ def format_goal(goal):
     if goal.objective:
         lines.append(f"  minimize {goal.objective}")
     lines.append("{")
-    for keyword, conditions in (("requires", goal.preconditions), ("ensure", goal.postconditions)):
+    for keyword, conditions in (
+        ("requires", goal.preconditions),
+        ("ensure", goal.postconditions),
+    ):
         for condition in conditions:
-            scope = "".join(f"for {name} in 0..{bound}: " for name, bound in condition.loops)
+            scope = "".join(
+                f"for {name} in 0..{bound}: " for name, bound in condition.loops
+            )
             lines.append(f"  {scope}{keyword} {condition.predicate}")
     lines.append("}")
     return "\n".join(lines)

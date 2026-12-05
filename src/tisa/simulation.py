@@ -1,18 +1,24 @@
 """Execute instruction equations over concrete or symbolic bank values."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
 from math import prod
 
-from .access import ELEMENT_BYTES, InstructionOperands
-from .evaluation import call_arguments
+from .access import ELEMENT_BYTES, Address, InstructionOperands
+from .evaluation import ConditionValue, ScalarValue, call_arguments
 from .expressions import signed_i32
-from .nodes import BankAccess, Binary, TileLiteral
+from .instructions.definition import InstructionDefinition
+from .nodes import BankAccess, Binary, Expression, TileLiteral
+from .schedules.evaluation import Operand
+from .state import StateFieldType
 
 
-def signed_limit(dtype):
+def signed_limit(dtype: str) -> int:
     return 1 << (8 * ELEMENT_BYTES[dtype] - 1)
 
 
-def check_element(value, dtype):
+def check_element(value: ScalarValue, dtype: str) -> int:
     limit = signed_limit(dtype)
     if type(value) is not int or not -limit <= value < limit:
         raise ValueError(f"{value!r} is outside {dtype}")
@@ -23,32 +29,51 @@ class Simulation:
     wrap = staticmethod(signed_i32)
     merge_scalar = None
 
-    def __init__(self, fields):
+    def __init__(self, fields: Mapping[str, StateFieldType] | type) -> None:
         self.fields = fields.__tisa_fields__ if isinstance(fields, type) else fields
         # A concrete nonzero initial state exposes accidental reliance on cleared tiles.
-        self.banks = {name: [1] * prod(field.shape or ()) for name, field in self.fields.items()}
+        self.banks = {
+            name: [1] * prod(field.shape or ()) for name, field in self.fields.items()
+        }
         self.written = set()
 
-    def execute(self, definition, operands):
+    def execute(
+        self, definition: InstructionDefinition, operands: Iterable[Operand]
+    ) -> None:
         args = InstructionOperands(definition, operands, self.fields, self._read_value)
         blocks = list(args.active_blocks(definition, self.require))
         bounds = [block.write_bounds for block in blocks if block.write_bounds]
-        writable = set.intersection(*(args.footprint(group) for group in bounds)) if bounds else None
+        writable = (
+            set.intersection(*(args.footprint(group) for group in bounds))
+            if bounds
+            else None
+        )
         pending = {}
-        for target, expression in (eq for block in blocks for eq in args.active_equations(block)):
+        for target, expression in (
+            eq for block in blocks for eq in args.active_equations(block)
+        ):
             dst = args.access(target)
             value = args.equation_value(expression)
             scalar_value = args.scalar_assignment(value, dst, merge=self.merge_scalar)
-            tile = [[scalar_value]] if scalar_value is not None else self._tile(value, args)
+            tile = (
+                [[scalar_value]]
+                if scalar_value is not None
+                else self._tile(value, args)
+            )
             if len(tile) != dst.rows or any(len(row) != dst.columns for row in tile):
                 raise ValueError("result shape differs from destination")
             for start, row in zip(dst.row_starts(), tile):
                 for column, value in enumerate(row):
                     address = (dst.bank, start + column)
                     if writable is not None and address not in writable:
-                        raise ValueError(f"write outside declared footprint at {address}")
+                        raise ValueError(
+                            f"write outside declared footprint at {address}"
+                        )
                     if address in pending:
-                        self.require(pending[address] == value, f"conflicting writes to {address}")
+                        self.require(
+                            pending[address] == value,
+                            f"conflicting writes to {address}",
+                        )
                     self._check_write(value, dst.dtype, address)
                     pending[address] = value
 
@@ -57,52 +82,66 @@ class Simulation:
             self.banks[bank][index] = value
         self.written.update(pending)
 
-    def _read_value(self, address):
+    def _read_value(self, address: Address) -> ScalarValue:
         bank, index = address
         return self.banks[bank][index]
 
-    def require(self, condition, message):
+    def require(self, condition: ConditionValue, message: str) -> None:
         if not condition:
             raise ValueError(message)
 
-    def _check_write(self, value, dtype, address):
+    def _check_write(self, value: ScalarValue, dtype: str, address: Address) -> None:
         check_element(value, dtype)
 
-    def _tile(self, node, operands):
+    def _tile(
+        self, node: Expression, operands: InstructionOperands
+    ) -> list[list[ScalarValue]]:
         if isinstance(node, BankAccess):
             access = operands.access(node)
             bank = self.banks[access.bank]
-            return [bank[start:start + access.columns] for start in access.row_starts()]
+            return [
+                bank[start : start + access.columns] for start in access.row_starts()
+            ]
         if isinstance(node, TileLiteral):
             # tile_literal validates the rectangular integer literal during capture.
             return [list(row) for row in node.rows]
         if isinstance(node, Binary) and node.op == "+":
             left = self._tile(node.left, operands)
             right = self._tile(node.right, operands)
-            return [[a + b for a, b in zip(x, y, strict=True)]
-                    for x, y in zip(left, right, strict=True)]
+            return [
+                [a + b for a, b in zip(x, y, strict=True)]
+                for x, y in zip(left, right, strict=True)
+            ]
         args = call_arguments(node, "matmul_int", 2)
         if args is not None:
             left, right = (self._tile(arg, operands) for arg in args)
             if not right or any(len(row) != len(right) for row in left):
                 raise ValueError("incompatible matrix tile dimensions")
             columns = tuple(zip(*right, strict=True))
-            return [[sum(a * b for a, b in zip(row, col)) for col in columns] for row in left]
+            return [
+                [sum(a * b for a, b in zip(row, col)) for col in columns]
+                for row in left
+            ]
         args = call_arguments(node, "wrap_i32", 1)
         if args is not None:
-            return [[self.wrap(x) for x in row]
-                    for row in self._tile(args[0], operands)]
+            return [
+                [self.wrap(x) for x in row] for row in self._tile(args[0], operands)
+            ]
         for operation in ("crop_tile", "pad_tile"):
             args = call_arguments(node, operation, 3)
             if args is not None:
                 tile = self._tile(args[0], operands)
-                rows, cols = (operands.integer(call_arguments(arg, "scalar", 1)[0])
-                              for arg in args[1:])
+                rows, cols = (
+                    operands.integer(call_arguments(arg, "scalar", 1)[0])
+                    for arg in args[1:]
+                )
                 return _resize(tile, rows, cols, operation)
         raise ValueError(f"unsupported tile expression {str(node)!r}")
 
 
-def _resize(tile, rows, cols, operation):
+def _resize(
+    tile: list[list[ScalarValue]], rows: int, cols: int, operation: str
+) -> list[list[ScalarValue]]:
     height, width = len(tile), len(tile[0])
     if rows <= 0 or cols <= 0:
         raise ValueError("tile dimensions must be positive")

@@ -1,15 +1,31 @@
 """Lower Python schedule bodies to ordered statements."""
 
+from __future__ import annotations
+
 import ast
 import inspect
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from types import FunctionType
+from typing import TYPE_CHECKING
 
 from ..dimensions import format_dimension
 from ..expressions import Location
-from ..goals.definition import Tensor
+from ..goals.definition import GoalDefinition, Tensor
 from ..source import BINARY_OPERATORS, COMPARISONS, FunctionSource
 from ..syntax import validate_identifier
-from .definition import Invocation, Local, Loop, Overwrite, Placement, ScheduleDefinition
+from .definition import (
+    Invocation,
+    Local,
+    Loop,
+    Overwrite,
+    Placement,
+    ScheduleDefinition,
+    Statement,
+)
+
+if TYPE_CHECKING:
+    from ..isa import ISA
 
 
 @dataclass(frozen=True)
@@ -17,32 +33,47 @@ class StateFieldReference:
     name: str
 
 
-def compile_schedule(isa, name, goal, function):
+def compile_schedule(
+    isa: ISA, name: str, goal: GoalDefinition, function: FunctionType
+) -> ScheduleDefinition:
     source = FunctionSource(function)
     parameters = tuple(inspect.signature(function).parameters.values())
     tensors = (*goal.inputs, *goal.outputs)
     if len(parameters) != len(tensors) or any(
         parameter.name != tensor.name
         or parameter.default is not parameter.empty
-        or parameter.kind not in (
-            (parameter.KEYWORD_ONLY,) if tensor in goal.outputs else
-            (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+        or parameter.kind
+        not in (
+            (parameter.KEYWORD_ONLY,)
+            if tensor in goal.outputs
+            else (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
         )
         for parameter, tensor in zip(parameters, tensors)
     ):
-        raise source.error(source.node, "schedule parameters must match the goal signature")
+        raise source.error(
+            source.node, "schedule parameters must match the goal signature"
+        )
     body = ScheduleBody(isa, goal, source)
-    statements = body.compile(source.node.body, {tensor.name: tensor for tensor in tensors})
+    statements = body.compile(
+        source.node.body, {tensor.name: tensor for tensor in tensors}
+    )
     missing = {tensor.name for tensor in tensors} - body.placed
     if missing:
-        raise source.error(source.node, f"missing placement for {', '.join(sorted(missing))}")
+        raise source.error(
+            source.node, f"missing placement for {', '.join(sorted(missing))}"
+        )
     return ScheduleDefinition(
-        isa, goal, name, tuple(body.placements), statements, tuple(body.requirements),
+        isa,
+        goal,
+        name,
+        tuple(body.placements),
+        statements,
+        tuple(body.requirements),
     )
 
 
 class ScheduleBody:
-    def __init__(self, isa, goal, source):
+    def __init__(self, isa: ISA, goal: GoalDefinition, source: FunctionSource) -> None:
         self.isa = isa
         self.goal = goal
         self.source = source
@@ -51,9 +82,11 @@ class ScheduleBody:
         self.placed = set()
         self.requirements = []
 
-    def require_shape(self, call):
+    def require_shape(self, call: ast.Call) -> None:
         if not call.args or call.keywords:
-            raise self.source.error(call, "expected one or more schedule shape comparisons")
+            raise self.source.error(
+                call, "expected one or more schedule shape comparisons"
+            )
         dimensions = {name: name for name in self.goal.dimensions}
         for condition in call.args:
             if isinstance(condition, ast.Compare) and len(condition.ops) == 1:
@@ -63,9 +96,11 @@ class ScheduleBody:
                     right = self.scalar(condition.comparators[0], dimensions)
                     self.requirements.append(f"{left} {op} {right}")
                     continue
-            raise self.source.error(condition, "expected a comparison between shape expressions")
+            raise self.source.error(
+                condition, "expected a comparison between shape expressions"
+            )
 
-    def value(self, node, names):
+    def value(self, node: ast.expr, names: Mapping[str, object]) -> object:
         if isinstance(node, ast.Name):
             if node.id in names:
                 return names[node.id]
@@ -87,8 +122,13 @@ class ScheduleBody:
             if isinstance(owner, Tensor) and node.attr == "shape":
                 return tuple(map(format_dimension, owner.layout.shape))
             if owner is self.state:
-                if self.isa.state is None or node.attr not in self.isa.state.__tisa_fields__:
-                    raise self.source.error(node, f"undeclared state field {node.attr!r}")
+                if (
+                    self.isa.state is None
+                    or node.attr not in self.isa.state.__tisa_fields__
+                ):
+                    raise self.source.error(
+                        node, f"undeclared state field {node.attr!r}"
+                    )
                 return StateFieldReference(validate_identifier(node.attr))
         if isinstance(node, ast.Subscript):
             field = self.value(node.value, names)
@@ -108,13 +148,13 @@ class ScheduleBody:
                 return f"min({left}, {right})"
         raise self.source.error(node, "unsupported schedule expression")
 
-    def scalar(self, node, names):
+    def scalar(self, node: ast.expr, names: Mapping[str, object]) -> str:
         value = self.value(node, names)
         if isinstance(value, str):
             return value
         raise self.source.error(node, "expected a scalar schedule expression")
 
-    def bind(self, target, value, names):
+    def bind(self, target: ast.expr, value: object, names: dict[str, object]) -> str:
         if not isinstance(target, ast.Name):
             raise self.source.error(target, "expected a local name")
         name = validate_identifier(target.id)
@@ -123,7 +163,9 @@ class ScheduleBody:
         names[name] = value
         return name
 
-    def assign(self, target, value, names):
+    def assign(
+        self, target: ast.expr, value: object, names: dict[str, object]
+    ) -> Iterator[Local]:
         if (
             isinstance(target, ast.Tuple)
             and isinstance(value, tuple)
@@ -149,26 +191,36 @@ class ScheduleBody:
         else:
             self.bind(target, value, names)
 
-    def placement(self, call, names):
-        if not call.args or len(call.keywords) != 1 or call.keywords[0].arg != "in_bank":
-            raise self.source.error(call, "expected place(tensor, ..., in_bank=state.field)")
+    def placement(self, call: ast.Call, names: Mapping[str, object]) -> None:
+        if (
+            not call.args
+            or len(call.keywords) != 1
+            or call.keywords[0].arg != "in_bank"
+        ):
+            raise self.source.error(
+                call, "expected place(tensor, ..., in_bank=state.field)"
+            )
         field = self.value(call.keywords[0].value, names)
         tensors = tuple(self.value(argument, names) for argument in call.args)
         if not isinstance(field, StateFieldReference) or any(
             not isinstance(tensor, Tensor) for tensor in tensors
         ):
-            raise self.source.error(call, "placement requires tensors and a state field")
+            raise self.source.error(
+                call, "placement requires tensors and a state field"
+            )
         kind = "output" if tensors[0] in self.goal.outputs else "input"
         for tensor in tensors:
             if (tensor in self.goal.outputs) != (kind == "output"):
                 raise self.source.error(call, "place inputs and output separately")
             if tensor.name in self.placed:
-                raise self.source.error(call, f"duplicate placement for {tensor.name!r}")
+                raise self.source.error(
+                    call, f"duplicate placement for {tensor.name!r}"
+                )
             self.placed.add(tensor.name)
         tensor_names = tuple(tensor.name for tensor in tensors)
         self.placements.append(Placement(kind, tensor_names, field.name))
 
-    def invoke(self, call, names):
+    def invoke(self, call: ast.Call, names: Mapping[str, object]) -> Invocation:
         receiver = call.func
         if (
             not isinstance(receiver, ast.Attribute)
@@ -176,7 +228,9 @@ class ScheduleBody:
             or receiver.value.id in names
             or self.source.names.get(receiver.value.id) is not self.isa
         ):
-            raise self.source.error(call, "expected a call to an instruction on this ISA")
+            raise self.source.error(
+                call, "expected a call to an instruction on this ISA"
+            )
         name = receiver.attr
         definition = self.isa._instructions.get(name)
         if definition is None:
@@ -191,16 +245,20 @@ class ScheduleBody:
             if isinstance(value, Location) and isinstance(argument, ast.Name):
                 value = value.text
             if not isinstance(value, str):
-                raise self.source.error(argument, "expected a scalar or local tile alias")
+                raise self.source.error(
+                    argument, "expected a scalar or local tile alias"
+                )
             operands.append(value)
         return Invocation(name, tuple(operands))
 
-    def loop(self, statement, names):
+    def loop(self, statement: ast.For, names: dict[str, object]) -> Loop:
         call = statement.iter
         if (
-            statement.orelse or not isinstance(call, ast.Call)
+            statement.orelse
+            or not isinstance(call, ast.Call)
             or not self.source.is_builtin(call.func, "range", names)
-            or call.keywords or not 1 <= len(call.args) <= 3
+            or call.keywords
+            or not 1 <= len(call.args) <= 3
         ):
             raise self.source.error(statement, "expected for index in range(...)")
         bounds = [self.scalar(arg, names) for arg in call.args]
@@ -212,7 +270,13 @@ class ScheduleBody:
         body = self.compile(statement.body, scope, inside_loop=True)
         return Loop(name, start, stop, step, body)
 
-    def compile(self, statements, names, *, inside_loop=False):
+    def compile(
+        self,
+        statements: Iterable[ast.stmt],
+        names: dict[str, object],
+        *,
+        inside_loop: bool = False,
+    ) -> tuple[Statement, ...]:
         lowered = []
         for statement in statements:
             if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
@@ -222,7 +286,9 @@ class ScheduleBody:
             if isinstance(statement, ast.For):
                 lowered.append(self.loop(statement, names))
                 continue
-            if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+            if not isinstance(statement, ast.Expr) or not isinstance(
+                statement.value, ast.Call
+            ):
                 raise self.source.error(statement, "unsupported schedule statement")
             call = statement.value
             command = self.source.tisa_command(call.func, names)
@@ -230,7 +296,12 @@ class ScheduleBody:
                 self.require_shape(call)
             elif command == "place" and not inside_loop:
                 self.placement(call, names)
-            elif command == "may_overwrite" and not inside_loop and call.args and not call.keywords:
+            elif (
+                command == "may_overwrite"
+                and not inside_loop
+                and call.args
+                and not call.keywords
+            ):
                 locations = []
                 for argument in call.args:
                     value = self.value(argument, names)

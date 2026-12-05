@@ -1,11 +1,27 @@
 """Place tensors and expand captured schedules for concrete goal dimensions."""
 
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from math import prod
+from typing import TypeAlias, TypeVar
 
 from ..dimensions import format_dimension
 from ..evaluation import bank_selection, comparison, parse_expression, scalar
-from .definition import Invocation, Local, Loop, Overwrite
+from ..goals.definition import GoalDefinition
+from ..state import StateFieldType
+from .definition import (
+    Invocation,
+    Local,
+    Loop,
+    Overwrite,
+    ScheduleDefinition,
+    Statement,
+)
+
+ElementT = TypeVar("ElementT")
+NestedTensor: TypeAlias = ElementT | list["NestedTensor[ElementT]"]
 
 
 @dataclass(frozen=True)
@@ -14,17 +30,20 @@ class TileSlot:
     index: int
 
 
+Operand = int | TileSlot
+
+
 @dataclass(frozen=True)
 class PlacedTensor:
     bank: str
     base: int
     shape: tuple[int, ...]
 
-    def read(self, bank):
+    def read(self, bank: Sequence[ElementT]) -> NestedTensor[ElementT]:
         """Read this contiguous placement as a nested tensor, or a scalar."""
-        values = iter(bank[self.base:self.base + prod(self.shape)])
+        values = iter(bank[self.base : self.base + prod(self.shape)])
 
-        def unpack(axis):
+        def unpack(axis: int) -> NestedTensor[ElementT]:
             if axis == len(self.shape):
                 return next(values)
             return [unpack(axis + 1) for _ in range(self.shape[axis])]
@@ -36,24 +55,39 @@ class ScheduleNotApplicable(ValueError):
     """The requested shape falls outside a schedule's supported range."""
 
 
-def validate_goal_shape(goal, shape):
+def validate_goal_shape(goal: GoalDefinition, shape: Mapping[str, int]) -> None:
     if shape.keys() != set(goal.dimensions):
         expected = ", ".join(goal.dimensions)
-        raise ValueError(f"shape must provide exactly these goal dimensions: {expected}")
+        raise ValueError(
+            f"shape must provide exactly these goal dimensions: {expected}"
+        )
     if any(type(size) is not int or size <= 0 for size in shape.values()):
         raise ValueError("shape dimensions must be positive integers")
     for predicate in goal.requirements:
-        if not comparison(parse_expression(predicate), lambda node: scalar(node, shape)):
+        if not comparison(
+            parse_expression(predicate), lambda node: scalar(node, shape)
+        ):
             raise ValueError(f"goal {goal.name!r} requires {predicate}")
 
 
-def place_tensors(schedule, shape, fields):
+def place_tensors(
+    schedule: ScheduleDefinition,
+    shape: Mapping[str, int],
+    fields: Mapping[str, StateFieldType],
+) -> dict[str, PlacedTensor]:
     validate_goal_shape(schedule.goal, shape)
     for predicate in schedule.requirements:
-        if not comparison(parse_expression(predicate), lambda node: scalar(node, shape)):
-            raise ScheduleNotApplicable(f"schedule {schedule.name!r} requires {predicate}")
+        if not comparison(
+            parse_expression(predicate), lambda node: scalar(node, shape)
+        ):
+            raise ScheduleNotApplicable(
+                f"schedule {schedule.name!r} requires {predicate}"
+            )
 
-    tensors = {tensor.name: tensor for tensor in (*schedule.goal.inputs, *schedule.goal.outputs)}
+    tensors = {
+        tensor.name: tensor
+        for tensor in (*schedule.goal.inputs, *schedule.goal.outputs)
+    }
     ends = {}
     placements = {}
     for placement in schedule.placements:
@@ -62,23 +96,42 @@ def place_tensors(schedule, shape, fields):
         for name in placement.tensors:
             tensor = tensors[name]
             if layout.dtype != tensor.layout.dtype or len(layout.shape or ()) != 1:
-                raise ValueError(f"tensor {name!r} requires a flat {tensor.layout.dtype} bank")
+                raise ValueError(
+                    f"tensor {name!r} requires a flat {tensor.layout.dtype} bank"
+                )
             base = ends.get(bank, 0)
-            dimensions = tuple(dim if type(dim) is int else shape[format_dimension(dim)]
-                               for dim in tensor.layout.shape)
+            dimensions = tuple(
+                dim if type(dim) is int else shape[format_dimension(dim)]
+                for dim in tensor.layout.shape
+            )
             placements[name] = PlacedTensor(bank, base, dimensions)
             ends[bank] = base + prod(dimensions)
             if ends[bank] > layout.shape[0]:
-                raise ScheduleNotApplicable(f"tensor {name!r} exceeds the capacity of bank {bank!r}")
+                raise ScheduleNotApplicable(
+                    f"tensor {name!r} exceeds the capacity of bank {bank!r}"
+                )
     return placements
 
 
-def expand_schedule(schedule, shape, fields, placements, *, on_overwrite=None):
+def expand_schedule(
+    schedule: ScheduleDefinition,
+    shape: Mapping[str, int],
+    fields: Mapping[str, StateFieldType],
+    placements: Mapping[str, PlacedTensor],
+    *,
+    on_overwrite: Callable[[str | TileSlot], None] | None = None,
+) -> Iterator[tuple[str, tuple[Operand, ...]]]:
     bases = {name: placement.base for name, placement in placements.items()}
     yield from _expand(schedule.body, dict(shape), bases, fields, on_overwrite)
 
 
-def _expand(statements, values, bases, fields, on_overwrite):
+def _expand(
+    statements: Iterable[Statement],
+    values: dict[str, Operand],
+    bases: Mapping[str, int],
+    fields: Mapping[str, StateFieldType],
+    on_overwrite: Callable[[str | TileSlot], None] | None,
+) -> Iterator[tuple[str, tuple[Operand, ...]]]:
     for statement in statements:
         if isinstance(statement, Local):
             node = parse_expression(statement.value)
@@ -95,8 +148,10 @@ def _expand(statements, values, bases, fields, on_overwrite):
         elif isinstance(statement, Loop):
             start = scalar(parse_expression(statement.start), values, bases)
             stop = scalar(parse_expression(statement.stop), values, bases)
-            step = 1 if statement.step is None else scalar(
-                parse_expression(statement.step), values, bases
+            step = (
+                1
+                if statement.step is None
+                else scalar(parse_expression(statement.step), values, bases)
             )
             for index in range(start, stop, step):
                 scope = {**values, statement.index: index}
@@ -111,4 +166,6 @@ def _expand(statements, values, bases, fields, on_overwrite):
             yield statement.name, tuple(operands)
         elif isinstance(statement, Overwrite) and on_overwrite is not None:
             for location in statement.locations:
-                on_overwrite(location[1:] if location.startswith("$") else values[location])
+                on_overwrite(
+                    location[1:] if location.startswith("$") else values[location]
+                )

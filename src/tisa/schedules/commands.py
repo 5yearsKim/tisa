@@ -1,13 +1,22 @@
 """Commands used to describe schedule placement and storage effects."""
 
+from __future__ import annotations
 
-def place(*tensors, in_bank):
+from typing import TYPE_CHECKING, NoReturn
+
+if TYPE_CHECKING:
+    from ..expressions import Location
+    from ..goals.definition import Tensor
+    from ..state import StateFieldType
+
+
+def place(*tensors: Tensor, in_bank: StateFieldType) -> NoReturn:
     raise RuntimeError("place is available inside @isa.schedule definitions")
 
 
-def may_overwrite(*locations):
+def may_overwrite(*locations: Location | StateFieldType) -> NoReturn:
     raise RuntimeError("may_overwrite is available inside @isa.schedule definitions")
 
 
-def base(tensor):
+def base(tensor: Tensor) -> NoReturn:
     raise RuntimeError("base is available inside @isa.schedule definitions")

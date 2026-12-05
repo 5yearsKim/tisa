@@ -2,7 +2,6 @@
 
 import tisa
 
-
 M, K, N = tisa.dims("M K N")
 
 
@@ -12,7 +11,7 @@ def matmul(
     B: tisa.i8[K, N],
     *,
     C: tisa.i32[M, N],
-):
+) -> None:
     for i in range(M):
         for j in range(N):
             dot = sum(tisa.i32(A[i, k]) * tisa.i32(B[k, j]) for k in range(K))

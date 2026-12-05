@@ -1,23 +1,48 @@
 """Evaluate a goal over entry inputs and the outputs of one execution."""
 
-import operator
-from itertools import product
+from __future__ import annotations
 
-from ..nodes import Binary, Cast, Constant, Element, Name, Sum, element_name
+import operator
+from collections.abc import Iterator, Mapping
+from itertools import product
+from typing import TYPE_CHECKING
+
+from ..evaluation import ConditionValue, ScalarValue
+from ..nodes import Binary, Cast, Constant, Element, Expression, Name, Sum, element_name
+
+if TYPE_CHECKING:
+    from ..access import Address
+    from ..proof import _SymbolicExecution
+    from ..schedules.evaluation import NestedTensor, PlacedTensor
+    from ..simulation import Simulation
+    from .definition import GoalDefinition
+
+
+GoalCheck = tuple[str, ScalarValue | ConditionValue, ScalarValue | ConditionValue]
 
 
 _OPERATORS = {
-    "+": operator.add, "-": operator.sub, "*": operator.mul,
-    "<": operator.lt, "<=": operator.le, "==": operator.eq,
-    "!=": operator.ne, ">=": operator.ge, ">": operator.gt,
+    "+": operator.add,
+    "-": operator.sub,
+    "*": operator.mul,
+    "<": operator.lt,
+    "<=": operator.le,
+    "==": operator.eq,
+    "!=": operator.ne,
+    ">=": operator.ge,
+    ">": operator.gt,
 }
 
 
-def element_coordinates(element, values, indices):
+def element_coordinates(
+    element: Element, values: GoalEvaluation, indices: Mapping[str, int]
+) -> tuple[ScalarValue, ...]:
     return tuple(evaluate(index, values, indices) for index in element.indices)
 
 
-def evaluate(node, values, indices):
+def evaluate(
+    node: Expression, values: GoalEvaluation | None, indices: Mapping[str, int]
+) -> ScalarValue | ConditionValue:
     """Evaluate a scalar goal expression with the current tensor and index bindings."""
     match node:
         case Constant(value):
@@ -27,45 +52,66 @@ def evaluate(node, values, indices):
         case Element():
             return values.read(node.name, element_coordinates(node, values, indices))
         case Binary(left, op, right):
-            return _OPERATORS[op](evaluate(left, values, indices), evaluate(right, values, indices))
+            return _OPERATORS[op](
+                evaluate(left, values, indices), evaluate(right, values, indices)
+            )
         case Cast(_, operand):
             value = evaluate(operand, values, indices)
             # All supported tensor elements already fit in signed i32.
             return value if isinstance(operand, Element) else values.wrap(value)
         case Sum(index, upper, term):
             stop = evaluate(upper, values, indices)
-            return sum(evaluate(term, values, {**indices, index: i}) for i in range(stop))
+            return sum(
+                evaluate(term, values, {**indices, index: i}) for i in range(stop)
+            )
     raise TypeError(f"unsupported goal expression {type(node).__name__}")
 
 
 class GoalEvaluation:
-    def __init__(self, execution, inputs):
+    def __init__(
+        self,
+        execution: Simulation | _SymbolicExecution,
+        inputs: Mapping[str, NestedTensor[ScalarValue]],
+    ) -> None:
         self.execution = execution
         self.tensors = dict(inputs)
         self.wrap = execution.wrap
 
-    def read(self, name, coordinates):
-        def gather(elements, axis):
+    def read(self, name: str, coordinates: tuple[ScalarValue, ...]) -> ScalarValue:
+        def gather(
+            elements: NestedTensor[ScalarValue], axis: int
+        ) -> NestedTensor[ScalarValue]:
             if axis == len(coordinates):
                 return elements
             index = coordinates[axis]
             if type(index) is int:
                 if not 0 <= index < len(elements):
-                    raise ValueError(f"goal reads outside {element_name(name, coordinates)}")
+                    raise ValueError(
+                        f"goal reads outside {element_name(name, coordinates)}"
+                    )
                 return gather(elements[index], axis + 1)
-            self.execution.require((index >= 0) & (index < len(elements)),
-                                   f"goal reads outside {element_name(name, coordinates)}")
+            self.execution.require(
+                (index >= 0) & (index < len(elements)),
+                f"goal reads outside {element_name(name, coordinates)}",
+            )
             choices = [gather(child, axis + 1) for child in elements]
             return self.execution.select_value(index, choices)
 
         return gather(self.tensors[name], 0)
 
-    def preconditions(self, goal, shape):
+    def preconditions(
+        self, goal: GoalDefinition, shape: Mapping[str, int]
+    ) -> Iterator[tuple[str, ConditionValue]]:
         for condition in goal.preconditions:
             for indices in condition.bindings(shape):
-                yield str(condition.predicate), evaluate(condition.predicate, self, indices)
+                yield (
+                    str(condition.predicate),
+                    evaluate(condition.predicate, self, indices),
+                )
 
-    def read_outputs(self, goal, placements):
+    def read_outputs(
+        self, goal: GoalDefinition, placements: Mapping[str, PlacedTensor]
+    ) -> set[Address]:
         addresses = set()
         for tensor in goal.outputs:
             region = placements[tensor.name]
@@ -74,11 +120,15 @@ class GoalEvaluation:
             for index, position in enumerate(coordinates, region.base):
                 address = region.bank, index
                 if address not in self.execution.written:
-                    raise ValueError(f"counterexample at {element_name(tensor.name, position)}: "
-                                     "schedule left output unwritten")
+                    raise ValueError(
+                        f"counterexample at {element_name(tensor.name, position)}: "
+                        "schedule left output unwritten"
+                    )
                 addresses.add(address)
         return addresses
 
-    def checks(self, goal, shape):
+    def checks(
+        self, goal: GoalDefinition, shape: Mapping[str, int]
+    ) -> Iterator[GoalCheck]:
         for condition in goal.postconditions:
             yield from condition.checks(self, shape)

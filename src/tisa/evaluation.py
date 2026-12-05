@@ -1,46 +1,100 @@
 """Evaluate structured expressions and parse textual schedule expressions."""
 
+from __future__ import annotations
+
 import ast
 import operator
 import re
+from collections.abc import Callable, Mapping
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
-from .nodes import BankAccess, Binary, Call, Choice, Comparison, Constant, Name, Slice, TileLiteral
+from z3 import ArithRef, BoolRef
+
+from .nodes import (
+    BankAccess,
+    Binary,
+    Call,
+    Choice,
+    Comparison,
+    Constant,
+    Expression,
+    Name,
+    Slice,
+    TileLiteral,
+)
+
+if TYPE_CHECKING:
+    from .expressions import TileChoice
+    from .instructions.definition import InstructionBranch, InstructionDefinition
+
+
+ScalarValue = int | ArithRef
+ConditionValue = bool | BoolRef
+MergeScalar = Callable[[ConditionValue, ScalarValue, ScalarValue], ScalarValue]
 
 
 _ARITHMETIC = {"+": operator.add, "-": operator.sub, "*": operator.mul}
 _COMPARISONS = {
-    "<": operator.lt, "<=": operator.le, "==": operator.eq,
-    "!=": operator.ne, ">": operator.gt, ">=": operator.ge,
+    "<": operator.lt,
+    "<=": operator.le,
+    "==": operator.eq,
+    "!=": operator.ne,
+    ">": operator.gt,
+    ">=": operator.ge,
 }
 _AST_OPERATORS = {
-    ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.BitAnd: "&",
-    ast.Lt: "<", ast.LtE: "<=", ast.Eq: "==",
-    ast.NotEq: "!=", ast.Gt: ">", ast.GtE: ">=",
+    ast.Add: "+",
+    ast.Sub: "-",
+    ast.Mult: "*",
+    ast.BitAnd: "&",
+    ast.Lt: "<",
+    ast.LtE: "<=",
+    ast.Eq: "==",
+    ast.NotEq: "!=",
+    ast.Gt: ">",
+    ast.GtE: ">=",
 }
 _BANK = re.compile(r"\$([a-zA-Z_][a-zA-Z_0-9]*)'?")
 
 
 @lru_cache(maxsize=1024)
-def parse_expression(text):
+def parse_expression(text: str) -> Expression:
     """Parse textual schedules or explicitly constructed legacy expressions."""
     return _from_ast(ast.parse(_BANK.sub(r"__banks.\1", text), mode="eval").body)
 
 
-def _from_ast(node):
+def _from_ast(node: ast.expr | None) -> Expression:
     if isinstance(node, ast.Constant) and type(node.value) is int:
         return Constant(node.value)
     if isinstance(node, ast.Name):
         return Name(node.id)
     if isinstance(node, ast.BinOp) and type(node.op) in _AST_OPERATORS:
-        return Binary(_from_ast(node.left), _AST_OPERATORS[type(node.op)], _from_ast(node.right))
-    if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in _AST_OPERATORS:
-        return Comparison(_from_ast(node.left), _AST_OPERATORS[type(node.ops[0])],
-                          _from_ast(node.comparators[0]))
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+        return Binary(
+            _from_ast(node.left), _AST_OPERATORS[type(node.op)], _from_ast(node.right)
+        )
+    if (
+        isinstance(node, ast.Compare)
+        and len(node.ops) == 1
+        and type(node.ops[0]) in _AST_OPERATORS
+    ):
+        return Comparison(
+            _from_ast(node.left),
+            _AST_OPERATORS[type(node.ops[0])],
+            _from_ast(node.comparators[0]),
+        )
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and not node.keywords
+    ):
         return Call(node.func.id, tuple(map(_from_ast, node.args)))
-    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and (
-        isinstance(node.value.value, ast.Name) and node.value.value.id == "__banks"
+    if (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.value, ast.Attribute)
+        and (
+            isinstance(node.value.value, ast.Name) and node.value.value.id == "__banks"
+        )
     ):
         return BankAccess(node.value.attr, _from_ast(node.slice))
     if isinstance(node, ast.Slice) and node.step is None:
@@ -53,23 +107,34 @@ def _from_ast(node):
     raise ValueError(f"unsupported expression {ast.unparse(node)!r}")
 
 
-def bank_selection(node):
+def bank_selection(node: Expression) -> tuple[str, Expression]:
     if isinstance(node, BankAccess):
         return node.bank, node.selector
     raise ValueError("expected a state bank selection")
 
 
-def call_arguments(node, name, count):
+def call_arguments(
+    node: Expression, name: str, count: int
+) -> tuple[Expression, ...] | None:
     if isinstance(node, Call) and node.name == name and len(node.arguments) == count:
         return node.arguments
     return None
 
 
-def scalar(node, values, bases=None, *, read=None, merge=None):
-    def evaluate(child):
+def scalar(
+    node: Expression,
+    values: Mapping[str, object],
+    bases: Mapping[str, int] | None = None,
+    *,
+    read: Callable[[BankAccess], ScalarValue] | None = None,
+    merge: MergeScalar | None = None,
+) -> ScalarValue:
+    def evaluate(child: Expression) -> ScalarValue:
         return scalar(child, values, bases, read=read, merge=merge)
 
-    def choose(condition, left, right):
+    def choose(
+        condition: ConditionValue, left: Expression, right: Expression
+    ) -> ScalarValue:
         if isinstance(condition, bool):
             return evaluate(left if condition else right)
         if merge is None:
@@ -77,10 +142,14 @@ def scalar(node, values, bases=None, *, read=None, merge=None):
         try:
             return merge(condition, evaluate(left), evaluate(right))
         except ValueError as error:
-            raise RuntimeError("verification inconclusive: cannot evaluate both symbolic arms") from error
+            raise RuntimeError(
+                "verification inconclusive: cannot evaluate both symbolic arms"
+            ) from error
 
     if isinstance(node, Choice):
-        return choose(comparison(node.condition, evaluate), node.when_true, node.when_false)
+        return choose(
+            comparison(node.condition, evaluate), node.when_true, node.when_false
+        )
     if isinstance(node, Constant):
         return node.value
     if isinstance(node, Name):
@@ -110,14 +179,21 @@ def scalar(node, values, bases=None, *, read=None, merge=None):
     raise ValueError(f"unsupported scalar expression {str(node)!r}")
 
 
-def selected(choice, evaluate):
+def selected(
+    choice: Choice | TileChoice | InstructionBranch,
+    evaluate: Callable[[Expression], ScalarValue],
+) -> Expression | InstructionDefinition:
     condition = comparison(choice.condition, evaluate)
     if not isinstance(condition, bool):
-        raise RuntimeError("verification inconclusive: instruction branch requires a configured predicate")
+        raise RuntimeError(
+            "verification inconclusive: instruction branch requires a configured predicate"
+        )
     return choice.when_true if condition else choice.when_false
 
 
-def comparison(node, evaluate):
+def comparison(
+    node: Expression, evaluate: Callable[[Expression], ScalarValue]
+) -> ConditionValue:
     if isinstance(node, Choice):
         return comparison(selected(node, evaluate), evaluate)
     if not isinstance(node, Comparison):

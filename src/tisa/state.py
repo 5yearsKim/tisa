@@ -3,9 +3,12 @@
 import inspect
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import TypeVar
 
 from .dimensions import Dimension
 from .syntax import validate_identifier
+
+StateClass = TypeVar("StateClass", bound=type)
 
 
 @dataclass(frozen=True)
@@ -13,7 +16,9 @@ class StateFieldType:
     dtype: str
     shape: tuple[int | Dimension, ...] | None = None
 
-    def __getitem__(self, dimensions):
+    def __getitem__(
+        self, dimensions: int | Dimension | tuple[int | Dimension, ...]
+    ) -> "StateFieldType":
         if self.shape is not None:
             raise ValueError("state field shape is already specified")
         shape = dimensions if isinstance(dimensions, tuple) else (dimensions,)
@@ -24,7 +29,7 @@ i8 = StateFieldType("i8")
 i32 = StateFieldType("i32")
 
 
-def state(cls):
+def state(cls: StateClass) -> StateClass:
     """Declare a state layout from ordered, shape-annotated class fields."""
     if not isinstance(cls, type):
         raise TypeError("@tisa.state expects a class")
