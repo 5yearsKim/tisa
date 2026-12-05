@@ -6,7 +6,7 @@ import tisa
 M, K, N = tisa.dims("M K N")
 
 
-@tisa.goal("tisa.matmul.i8_i32", version=1)
+@tisa.goal("tisa.matmul.i8_i32")
 def matmul(
     A: tisa.i8[M, K],
     B: tisa.i8[K, N],

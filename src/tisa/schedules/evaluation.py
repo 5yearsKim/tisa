@@ -18,7 +18,18 @@ class TileSlot:
 class PlacedTensor:
     bank: str
     base: int
-    shape: tuple[int, int]
+    shape: tuple[int, ...]
+
+    def read(self, bank):
+        """Read this contiguous placement as a nested tensor, or a scalar."""
+        values = iter(bank[self.base:self.base + prod(self.shape)])
+
+        def unpack(axis):
+            if axis == len(self.shape):
+                return next(values)
+            return [unpack(axis + 1) for _ in range(self.shape[axis])]
+
+        return unpack(0)
 
 
 class ScheduleNotApplicable(ValueError):
@@ -42,7 +53,7 @@ def place_tensors(schedule, shape, fields):
         if not comparison(parse_expression(predicate), lambda node: scalar(node, shape)):
             raise ScheduleNotApplicable(f"schedule {schedule.name!r} requires {predicate}")
 
-    tensors = {tensor.name: tensor for tensor in (*schedule.goal.inputs, schedule.goal.output)}
+    tensors = {tensor.name: tensor for tensor in (*schedule.goal.inputs, *schedule.goal.outputs)}
     ends = {}
     placements = {}
     for placement in schedule.placements:

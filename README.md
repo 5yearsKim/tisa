@@ -29,6 +29,8 @@ uv run --locked --with jaxlib==0.5.3 python -m unittest discover -s tests -p 'st
 ## State layout
 
 Declare the ISA's storage as annotated fields on a `@tisa.state` class.
+Inspect a bank directly with `gemmini.state.spad.shape`. When its name is in a
+variable, use `gemmini.state[bank_name].shape`.
 
 ```python
 import tisa
@@ -117,16 +119,47 @@ Branch capture uses the source of the decorated instruction. Write branch
 bodies using local values and TISA state operations. Python helpers execute
 during capture, as do loops over concrete ranges. Both symbolic arms are
 captured, so keep Python side effects outside them. A symbolic branch must
-rejoin before a `return`, `break`, or `continue` leaves it. At invocation, conditions
-must resolve from operands or configured registers. The verifier reports an
-inconclusive result for a branch that still depends on unknown state.
+rejoin before a `return`, `break`, or `continue` leaves it. A scalar assignment such as
+`s.reg.next[0] = tisa.scalar(0 if a > b else 1)` can be proved with symbolic
+data values. Branches that select writes or addresses still require a
+condition that resolves from operands or configured registers.
 
 ## Goals and schedules
 
-Define a portable goal with `@tisa.goal("vendor.operation", version=1)`.
-The matmul goal uses positional tensor inputs and one keyword-only tensor
-output. Use `tisa.dims` to declare symbolic dimensions and `tisa.ensure` to
-state the output equation. Both example ISAs implement the same goal using
+Define a portable goal with `@tisa.goal("vendor.operation")`.
+Declare inputs before `*` and one or more named outputs after it. Each tensor
+has its own shape and signed element type. A scalar uses `tisa.i32[()]`
+and is read as `index[()]`.
+
+Use `tisa.requires` to describe valid shapes or input values. Use
+`tisa.ensure` to describe what must hold between the original inputs and the
+outputs produced by one execution. A statement inside `for j in range(N)`
+must hold for every `j`. Each statement can have its own loops. Loop and
+sum bounds can be nonnegative integer literals or declared dimensions.
+
+For example, this goal accepts any index that points to a maximum. For
+`X = [4, 9, 9]`, a schedule may return either `1` or `2`.
+
+```python
+import tisa
+
+N, = tisa.dims("N")
+
+@tisa.goal("example.argmax")
+def argmax(X: tisa.i32[N], *, index: tisa.i32[()]):
+    i = index[()]
+    tisa.ensure(0 <= i < N)
+    for j in range(N):
+        tisa.ensure(X[i] >= X[j])
+```
+
+A schedule must write every element of every declared output. The author
+chooses how tightly the postconditions constrain those values. For example,
+a postcondition about only the diagonal leaves the other values unrestricted.
+Data-dependent tensor accesses are bounds-checked in simulation and proof.
+Declare index bounds before any input precondition that relies on them.
+
+The sample ISA and Gemmini implement the shared matmul goal using
 `@isa.schedule(implements=matmul)`. Put target-specific shape restrictions
 in top-level `tisa.requires(...)` comparisons inside the schedule, using the
 goal's dimension names. The decorators translate the Python source so loop
@@ -147,7 +180,7 @@ tisa.check_schedule(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 ```
 
 Use `tisa.test_schedule` to run one concrete case with supplied signed integer
-matrices. Other bank elements start at one.
+tensors. Other bank elements start at one.
 
 ```python
 tisa.test_schedule(

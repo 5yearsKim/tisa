@@ -14,7 +14,6 @@ from .schedules.definition import ScheduleDefinition
 from .schedules.evaluation import expand_schedule, place_tensors
 from .selection import select_schedule
 from .simulation import check_element
-from .state_layout import get_state_fields
 
 
 def _ceildiv(numerator, denominator):
@@ -40,7 +39,7 @@ class Target:
         self._isa = isa
         if not isinstance(isa.state, type):
             raise ValueError("hardware costing requires a Python @tisa.state layout")
-        self._fields = get_state_fields(isa.state)
+        self._fields = isa.state.__tisa_fields__
         resources = vars(chip).get("__tisa_resources__") if isinstance(chip, type) else None
         if resources is None:
             raise TypeError("decorate the chip class with @tisa.hardware")

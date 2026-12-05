@@ -21,11 +21,12 @@ def check_element(value, dtype):
 
 class Simulation:
     wrap = staticmethod(signed_i32)
+    merge_scalar = None
 
     def __init__(self, fields):
-        self.fields = fields
+        self.fields = fields.__tisa_fields__ if isinstance(fields, type) else fields
         # A concrete nonzero initial state exposes accidental reliance on cleared tiles.
-        self.banks = {name: [1] * prod(field.shape or ()) for name, field in fields.items()}
+        self.banks = {name: [1] * prod(field.shape or ()) for name, field in self.fields.items()}
         self.written = set()
 
     def execute(self, definition, operands):
@@ -37,7 +38,7 @@ class Simulation:
         for target, expression in (eq for block in blocks for eq in args.active_equations(block)):
             dst = args.access(target)
             value = args.equation_value(expression)
-            scalar_value = args.scalar_assignment(value, dst)
+            scalar_value = args.scalar_assignment(value, dst, merge=self.merge_scalar)
             tile = [[scalar_value]] if scalar_value is not None else self._tile(value, args)
             if len(tile) != dst.rows or any(len(row) != dst.columns for row in tile):
                 raise ValueError("result shape differs from destination")

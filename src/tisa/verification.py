@@ -1,12 +1,15 @@
 """Check Python schedules against their declared goals."""
 
+from math import prod
 from numbers import Integral
+
+from .goals.evaluation import GoalEvaluation
+from .nodes import element_name
 
 from .proof import prove
 from .schedules.definition import ScheduleDefinition
 from .schedules.evaluation import expand_schedule, place_tensors
 from .simulation import Simulation, check_element
-from .state_layout import get_state_fields
 
 
 def check(schedule, *, shape=None):
@@ -37,11 +40,14 @@ def test_schedule(schedule, *, inputs, shape=None):
     original = {}
     for tensor in goal.inputs:
         region = placements[tensor.name]
-        matrix = _input_matrix(tensor, inputs[tensor.name], region.shape)
-        original[tensor.name] = matrix
-        for i, row in enumerate(matrix):
-            start = region.base + i * region.shape[1]
-            simulation.banks[region.bank][start:start + len(row)] = row
+        values = list(_input_elements(tensor, inputs[tensor.name], region.shape))
+        bank = simulation.banks[region.bank]
+        bank[region.base:region.base + prod(region.shape)] = values
+        original[tensor.name] = region.read(bank)
+
+    values = GoalEvaluation(simulation, original)
+    for predicate, holds in values.preconditions(goal, shape):
+        simulation.require(holds, f"inputs violate {goal.name} precondition {predicate}")
 
     for name, operands in expand_schedule(schedule, shape, fields, placements):
         try:
@@ -49,47 +55,35 @@ def test_schedule(schedule, *, inputs, shape=None):
         except ValueError as error:
             raise ValueError(f"{schedule.name}: {name}: {error}") from error
 
-    output = goal.output.name
-    region = placements[output]
-    rows, cols = region.shape
-    for i in range(rows):
-        for j in range(cols):
-            indices = {**shape, goal.row: i, goal.column: j}
-            expected = goal.formula.evaluate(original, indices)
-            address = region.base + i * cols + j
-            actual = simulation.banks[region.bank][address]
-            if (region.bank, address) not in simulation.written:
-                actual = "unwritten"
-            if actual != expected:
-                raise ValueError(
-                    f"{schedule.name} violates {goal.name} at {output}[{i},{j}]: "
-                    f"expected {expected}, got {actual}"
-                )
+    values.read_outputs(goal, placements)
+    for location, expected, actual in values.checks(goal, shape):
+        if actual != expected:
+            raise ValueError(
+                f"{schedule.name} violates {goal.name} at {location}: expected {expected}, got {actual}"
+            )
     return True
 
 
 def _prepare(schedule, shape):
     if not isinstance(schedule, ScheduleDefinition) or not isinstance(schedule.isa.state, type):
         raise ValueError("expected a schedule with a Python state layout")
-    fields = get_state_fields(schedule.isa.state)
+    fields = schedule.isa.state.__tisa_fields__
     shape = {} if shape is None else dict(shape)
     return shape, fields, place_tensors(schedule, shape, fields)
 
 
-def _input_matrix(tensor, matrix, shape):
-    rows, cols = shape
+def _input_elements(tensor, value, shape, coordinates=()):
+    axis = len(coordinates)
+    if axis == len(shape):
+        if isinstance(value, bool) or not isinstance(value, Integral):
+            raise ValueError(f"{element_name(tensor.name, coordinates)} must be an integer")
+        yield check_element(int(value), tensor.layout.dtype)
+        return
     try:
-        valid_shape = len(matrix) == rows and all(len(row) == cols for row in matrix)
+        length = len(value)
     except TypeError:
-        valid_shape = False
-    if not valid_shape:
-        raise ValueError(f"{tensor.name} must have shape {rows} x {cols}")
-    result = []
-    for i, row in enumerate(matrix):
-        elements = []
-        for j, value in enumerate(row):
-            if isinstance(value, bool) or not isinstance(value, Integral):
-                raise ValueError(f"{tensor.name}[{i},{j}] must be an integer")
-            elements.append(check_element(int(value), tensor.layout.dtype))
-        result.append(elements)
-    return result
+        length = None
+    if length != shape[axis]:
+        raise ValueError(f"{tensor.name} must have shape {' x '.join(map(str, shape))}")
+    for index, child in enumerate(value):
+        yield from _input_elements(tensor, child, shape, (*coordinates, index))

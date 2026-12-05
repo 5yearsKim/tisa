@@ -2,7 +2,6 @@
 
 from ..expressions import Grid, Location, Predicate, TileChoice, index_node, tile_node
 from ..nodes import BankAccess, Slice
-from ..state_layout import get_state_fields
 from .control import active_instruction
 from .definition import GuardedWrite
 
@@ -15,7 +14,7 @@ class StateViewer:
 
     def __getattr__(self, name):
         state = self.__isa.state
-        if state is None or name not in get_state_fields(state):
+        if state is None or name not in state.__tisa_fields__:
             raise AttributeError(f"undeclared state field {name}")
         return _StateField(self.__isa, name)
 

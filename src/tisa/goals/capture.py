@@ -3,16 +3,17 @@
 import ast
 import inspect
 
-from ..dimensions import Dimension, format_dimension
+from ..dimensions import Dimension
+from ..nodes import Binary, Cast, Constant, Element, Name, Sum
 from ..source import BINARY_OPERATORS, COMPARISONS, FunctionSource
-from ..state_layout import StateFieldType
+from ..state import StateFieldType
 from ..syntax import validate_identifier
 from .commands import cycles
-from .definition import GoalDefinition, Tensor
-from .expression import Binary, Cast, Constant, Element, Sum
+from .definition import Condition, GoalDefinition, Tensor
+from .expression import operands
 
 
-def compile_goal(isa, name, function, *, version=None):
+def compile_goal(isa, name, function):
     source = FunctionSource(function)
     inputs = []
     outputs = []
@@ -29,9 +30,8 @@ def compile_goal(isa, name, function, *, version=None):
             or not isinstance(layout, StateFieldType)
             or layout.dtype not in ("i8", "i32")
             or layout.shape is None
-            or len(layout.shape) != 2
         ):
-            raise source.error(source.node, f"{parameter.name}: expected a rank-two tensor")
+            raise source.error(source.node, f"{parameter.name}: expected a tensor with an explicit shape")
         for size in layout.shape:
             if isinstance(size, Dimension):
                 dimensions[validate_identifier(size.name)] = None
@@ -44,27 +44,37 @@ def compile_goal(isa, name, function, *, version=None):
             outputs.append(tensor)
         else:
             inputs.append(tensor)
-    if len(outputs) != 1:
-        raise source.error(source.node, "expected exactly one keyword-only output tensor")
+    if not outputs:
+        raise source.error(source.node, "expected at least one keyword-only output tensor")
     tensors = {tensor.name: tensor for tensor in inputs + outputs}
     if tensors.keys() & dimensions.keys():
         raise source.error(source.node, "tensor names must differ from dimension names")
-    body = GoalBody(source, tensors, dimensions, outputs[0])
-    requirements, objective, row, column, expression = body.compile()
+    output_names = {tensor.name for tensor in outputs}
+    body = GoalBody(source, tensors, dimensions, output_names)
+    body.compile(source.node.body)
+    missing = output_names - body.referenced_outputs
+    if missing:
+        raise source.error(source.node, f"no postcondition mentions {', '.join(sorted(missing))}")
     return GoalDefinition(
-        isa, name, tuple(dimensions), tuple(inputs), outputs[0],
-        tuple(requirements), objective, row, column, expression, version,
+        isa, name, tuple(dimensions), tuple(inputs), tuple(outputs),
+        tuple(body.requirements), body.objective, tuple(body.postconditions),
+        tuple(body.preconditions),
     )
 
 
 class GoalBody:
-    def __init__(self, source, tensors, dimensions, output):
+    def __init__(self, source, tensors, dimensions, outputs):
         self.source = source
         self.tensors = tensors
         self.dimensions = dimensions
-        self.output = output
+        self.outputs = outputs
         self.indices = set()
         self.locals = {}
+        self.requirements = []
+        self.preconditions = []
+        self.postconditions = []
+        self.referenced_outputs = set()
+        self.objective = None
 
     @property
     def local_names(self):
@@ -72,11 +82,11 @@ class GoalBody:
 
     def bound(self, node):
         if isinstance(node, ast.Constant) and type(node.value) is int and node.value >= 0:
-            return str(node.value)
+            return Constant(node.value)
         if isinstance(node, ast.Name) and node.id not in self.local_names:
             value = self.source.names.get(node.id)
             if isinstance(value, Dimension) and value.name in self.dimensions:
-                return value.name
+                return Name(value.name)
         raise self.source.error(node, "expected a goal dimension or nonnegative integer")
 
     def range_bound(self, node):
@@ -98,64 +108,32 @@ class GoalBody:
         self.indices.add(name)
         return name
 
-    def scalar(self, node, operand):
-        if isinstance(node, ast.BinOp) and type(node.op) in BINARY_OPERATORS:
-            op = BINARY_OPERATORS[type(node.op)]
-            return f"({self.scalar(node.left, operand)} {op} {self.scalar(node.right, operand)})"
-        return operand(node)
-
-    def comparison(self, node):
-        if isinstance(node, ast.Compare) and len(node.ops) == 1:
-            op = COMPARISONS.get(type(node.ops[0]))
-            if op is not None:
-                left = self.scalar(node.left, self.bound)
-                right = self.scalar(node.comparators[0], self.bound)
-                # Normalize comparisons to put lower bounds on the left.
-                if op in (">", ">="):
-                    left, right = right, left
-                    op = "<=" if op == ">=" else "<"
-                return f"{left} {op} {right}"
-        raise self.source.error(node, "expected a comparison between dimension expressions")
-
-    def tensor_element(self, node, expected=None):
-        if (
-            isinstance(node, ast.Subscript)
-            and isinstance(node.value, ast.Name)
-            and node.value.id in self.tensors
-            and isinstance(node.slice, ast.Tuple)
-            and len(node.slice.elts) == 2
-        ):
-            name = node.value.id
-            if expected is not None and name != expected:
-                raise self.source.error(node, f"expected output tensor {expected!r}")
-            indices = []
-            for index in node.slice.elts:
-                if isinstance(index, ast.Name) and index.id in self.indices:
-                    indices.append(index.id)
-                elif (
-                    isinstance(index, ast.Constant)
-                    and type(index.value) is int
-                    and index.value >= 0
-                ):
-                    indices.append(str(index.value))
-                else:
-                    raise self.source.error(index, "expected a loop index or nonnegative integer")
-            return name, indices
-        raise self.source.error(node, "expected a tensor element indexed by row and column")
+    def tensor_element(self, node):
+        if not isinstance(node.value, ast.Name) or node.value.id not in self.tensors:
+            raise self.source.error(node, "expected an indexed tensor element")
+        name = node.value.id
+        subscripts = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        rank = len(self.tensors[name].layout.shape)
+        if len(subscripts) != rank:
+            raise self.source.error(node, f"{name} expects {rank} indices, got {len(subscripts)}")
+        return Element(name, tuple(self.expression(index) for index in subscripts))
 
     def expression(self, node):
         if isinstance(node, ast.BinOp) and type(node.op) in BINARY_OPERATORS:
             return Binary(self.expression(node.left), BINARY_OPERATORS[type(node.op)],
                           self.expression(node.right))
-        if isinstance(node, ast.Name) and node.id in self.locals:
-            return self.locals[node.id]
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return Binary(Constant(0), "-", self.expression(node.operand))
+        if isinstance(node, ast.Name):
+            if node.id in self.locals:
+                return self.locals[node.id]
+            if node.id in self.indices:
+                return Name(node.id)
+            return self.bound(node)
         if isinstance(node, ast.Constant) and type(node.value) is int:
             return Constant(node.value)
         if isinstance(node, ast.Subscript):
-            name, indices = self.tensor_element(node)
-            if name == self.output.name:
-                raise self.source.error(node, "the goal expression may only read input tensors")
-            return Element(name, *indices)
+            return self.tensor_element(node)
         if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
             command = self.source.tisa_command(node.func, self.local_names)
             if command in ("i32", "wrap_i32"):
@@ -176,68 +154,61 @@ class GoalBody:
         self.indices.remove(index)
         return Sum(index, upper, value)
 
-    def compile(self):
-        statements = self.source.node.body
-        requirements = []
-        objective = None
-        for statement in statements[:-1]:
+    def condition(self, node, command, loops):
+        if not isinstance(node, ast.Compare):
+            raise self.source.error(node, f"expected a comparison in {command}")
+        left = self.expression(node.left)
+        for operation, operand in zip(node.ops, node.comparators, strict=True):
+            op = COMPARISONS.get(type(operation))
+            if op is None:
+                raise self.source.error(node, f"unsupported comparison in {command}")
+            right = self.expression(operand)
+            predicate = Binary(left, op, right)
+            nodes = tuple(operands(predicate))
+            outputs = self.outputs.intersection(item.name for item in nodes if isinstance(item, Element))
+            if command == "requires" and outputs:
+                raise self.source.error(node, "preconditions may only read inputs")
+            if command == "ensure":
+                self.postconditions.append(Condition(loops, predicate))
+                self.referenced_outputs.update(outputs)
+            elif not loops and all(isinstance(item, (Binary, Constant, Name)) for item in nodes):
+                if op in (">", ">="):
+                    self.requirements.append(f"{right} {'<' if op == '>' else '<='} {left}")
+                else:
+                    self.requirements.append(f"{left} {op} {right}")
+            else:
+                self.preconditions.append(Condition(loops, predicate))
+            left = right
+
+    def compile(self, statements, loops=()):
+        for statement in statements:
+            if isinstance(statement, ast.For) and not statement.orelse:
+                upper = self.range_bound(statement.iter)
+                index = self.bind_index(statement.target)
+                outer_locals = self.locals
+                self.locals = outer_locals.copy()
+                self.compile(statement.body, (*loops, (index, upper)))
+                self.locals = outer_locals
+                self.indices.remove(index)
+                continue
+            if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                    and isinstance(statement.targets[0], ast.Name)):
+                name = validate_identifier(statement.targets[0].id)
+                if name in self.local_names or name in self.dimensions:
+                    raise self.source.error(statement, f"local {name!r} shadows an existing name")
+                self.locals[name] = self.expression(statement.value)
+                continue
             if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
                 call = statement.value
-                command = self.source.tisa_command(call.func, self.tensors)
-                if command == "requires" and call.args and not call.keywords:
-                    requirements.extend(self.comparison(arg) for arg in call.args)
+                command = self.source.tisa_command(call.func, self.local_names)
+                if command in ("requires", "ensure") and call.args and not call.keywords:
+                    for argument in call.args:
+                        self.condition(argument, command, loops)
                     continue
                 if command == "minimize" and len(call.args) == 1 and not call.keywords:
-                    metric = self.source.tisa_command(call.args[0], self.tensors)
-                    if objective is not None or metric != cycles:
-                        raise self.source.error(call, "expected a single minimize(tisa.cycles)")
-                    objective = cycles
+                    metric = self.source.tisa_command(call.args[0], self.local_names)
+                    if loops or self.objective is not None or metric != cycles:
+                        raise self.source.error(call, "expected a single top-level minimize(tisa.cycles)")
+                    self.objective = cycles
                     continue
-            raise self.source.error(statement, "expected a goal requirement or objective")
-        row_loop = statements[-1]
-        if not isinstance(row_loop, ast.For) or row_loop.orelse or len(row_loop.body) != 1:
-            raise self.source.error(row_loop, "expected nested output row and column loops")
-        column_loop = row_loop.body[0]
-        if not isinstance(column_loop, ast.For) or column_loop.orelse:
-            raise self.source.error(column_loop, "expected an output column loop")
-        rows, columns = map(format_dimension, self.output.layout.shape)
-        if self.range_bound(row_loop.iter) != rows:
-            raise self.source.error(row_loop.iter, "row loop must cover the output shape")
-        row = self.bind_index(row_loop.target)
-        if self.range_bound(column_loop.iter) != columns:
-            raise self.source.error(column_loop.iter, "column loop must cover the output shape")
-        column = self.bind_index(column_loop.target)
-        for statement in column_loop.body[:-1]:
-            if (
-                not isinstance(statement, ast.Assign)
-                or len(statement.targets) != 1
-                or not isinstance(statement.targets[0], ast.Name)
-            ):
-                raise self.source.error(statement, "expected a local goal expression assignment")
-            name = validate_identifier(statement.targets[0].id)
-            if name in self.local_names or name in self.dimensions:
-                raise self.source.error(statement, f"local {name!r} shadows an existing name")
-            self.locals[name] = self.expression(statement.value)
-        return requirements, objective, row, column, self.ensure(column_loop.body[-1], row, column)
-
-    def ensure(self, statement, row, column):
-        if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
-            raise self.source.error(statement, "expected an ensure statement")
-        call = statement.value
-        if (
-            self.source.tisa_command(call.func, self.local_names) != "ensure"
-            or len(call.args) != 1
-            or call.keywords
-        ):
-            raise self.source.error(call, "expected ensure(output[row, column] == expression)")
-        comparison = call.args[0]
-        if (
-            not isinstance(comparison, ast.Compare)
-            or len(comparison.ops) != 1
-            or not isinstance(comparison.ops[0], ast.Eq)
-        ):
-            raise self.source.error(comparison, "expected an equality in ensure")
-        _, indices = self.tensor_element(comparison.left, self.output.name)
-        if indices != [row, column]:
-            raise self.source.error(comparison.left, "ensure must constrain each output element")
-        return self.expression(comparison.comparators[0])
+            raise self.source.error(statement, "expected a range loop, local assignment or goal command")
