@@ -14,7 +14,7 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(COMMAND_CONTEXTS["wrap_i32"], {Part.GOAL, Part.INSTRUCTION})
         self.assertEqual(
             {name for name, parts in COMMAND_CONTEXTS.items() if Part.SCHEDULE in parts},
-            {"base", "get_state", "may_overwrite", "place", "requires"},
+            {"base", "get_state", "may_overwrite", "named", "place", "requires"},
         )
         self.assertNotIn("cycles", COMMAND_CONTEXTS)
         for name in COMMAND_CONTEXTS:

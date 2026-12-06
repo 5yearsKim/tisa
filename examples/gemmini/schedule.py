@@ -1,6 +1,9 @@
 """Weight-stationary Gemmini schedules for matrix multiplication and convolution."""
 
+from dataclasses import replace
+
 import tisa
+from tisa.schedules.definition import Overwrite, ScheduleDefinition, StateFieldReference
 
 from .goal import OH, OW, H, K, M, N, W, conv2d, matmul
 from .instructions import gemmini
@@ -35,7 +38,7 @@ def matmul_weight_stationary(
     gemmini.config_mvin(K, 0)
     gemmini.config_mvin(N, 1)
 
-    for n in range(0, N, TILE_SIZE):
+    for n in tisa.named(range(0, N, TILE_SIZE), "output_tiles"):
         cols = min(TILE_SIZE, N - n)
         for k in range(0, K, TILE_SIZE):
             depth = min(TILE_SIZE, K - k)
@@ -88,11 +91,11 @@ def matmul_output_stationary(
     gemmini.config_mvin(K, 0)
     gemmini.config_mvin(N, 1)
 
-    for m in range(0, M, TILE_SIZE):
-        rows = min(TILE_SIZE, M - m)
+    for m in tisa.named(range(0, M, TILE_SIZE), "output_tiles"):
         for n in range(0, N, TILE_SIZE):
+            rows = min(TILE_SIZE, M - m)
             cols = min(TILE_SIZE, N - n)
-            for k in range(0, K, TILE_SIZE):
+            for k in tisa.named(range(0, K, TILE_SIZE), "reduction"):
                 depth = min(TILE_SIZE, K - k)
                 gemmini.mvin(tisa.base(A) + m * K + k, a, rows, depth, 0)
                 gemmini.mvin(tisa.base(B) + k * N + n, b, depth, cols, 1)
@@ -100,6 +103,27 @@ def matmul_output_stationary(
                 gemmini.matmul_preload(TILE_SIZE, depth, cols, dst_addr, rows, cols)
                 gemmini.matmul_compute_preloaded(a, depth, rows=rows, cols=cols)
             gemmini.mvout(4 * (tisa.base(C) + m * N + n), 4 * N, c, rows, cols)
+
+
+def matmul_candidates() -> tuple[ScheduleDefinition, ...]:
+    """Apply the Gemmini output traversal and weight-reuse recipes."""
+    baseline = matmul_output_stationary
+    region = "output_tiles"
+    column_order = baseline.reorder(
+        region=region, order=("n", "m"), name="matmul_output_by_column"
+    )
+    weight_reuse = baseline.replace(
+        region=region,
+        rewrite=lambda _: (matmul_weight_stationary.find_loop(region),),
+        name="matmul_reuse_weights",
+    )
+    # Reusing weights holds several output tiles live in the accumulator bank.
+    weights_footprint = Overwrite((StateFieldReference("acc"),))
+    return (
+        baseline,
+        column_order,
+        replace(weight_reuse, body=(weights_footprint, *weight_reuse.body)),
+    )
 
 
 @gemmini.schedule(implements=conv2d)

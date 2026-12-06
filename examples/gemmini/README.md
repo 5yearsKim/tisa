@@ -31,6 +31,24 @@ The [project README](../../README.md#export-a-gemmini-kernel) describes compilat
 and the buffer contract. [Instructions](instructions.py), [goal](goal.py),
 [schedule](schedule.py), and [hardware model](hardware.py) define the example.
 
+## Compare generated matmul schedules
+
+```sh
+uv run --locked python -m examples.gemmini.run --shape 3 3 3 --compare
+uv run --locked python -m examples.gemmini.run --shape 3 3 3 \
+  --schedule matmul_output_by_column --emit-c columns.c
+```
+
+The comparison starts with `matmul_output_stationary`. It reorders the named
+`output_tiles` loop to generate `matmul_output_by_column`. It also uses the
+vendor's weight-reuse loop and allows it to use multiple accumulator tiles to
+generate `matmul_reuse_weights`. Each candidate is verified independently at the
+requested shape. The report shows estimated cycles and tile loads, and an
+explicit `--schedule` lets you export any verified candidate for measurement.
+For `3 3 3`, keeping one output tile costs 285 estimated cycles and 16 tile
+loads in either traversal order. Weight reuse costs 225 estimated cycles and
+12 tile loads. The estimates come from the serial cost model.
+
 ## Native convolution loop
 
 The `conv2d` goal computes valid, stride-one CNN cross-correlation of a signed

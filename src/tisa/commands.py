@@ -61,6 +61,12 @@ def may_overwrite(*locations: Location | StateFieldType) -> NoReturn:
 
 
 @valid_in(Part.SCHEDULE)
+def named(iterable: range, label: str) -> NoReturn:
+    """Label a range-based loop inside a schedule."""
+    raise RuntimeError("named is available inside @isa.schedule definitions")
+
+
+@valid_in(Part.SCHEDULE)
 def base(tensor: Tensor) -> NoReturn:
     raise RuntimeError("base is available inside @isa.schedule definitions")
 

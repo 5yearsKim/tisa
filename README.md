@@ -229,6 +229,41 @@ schedule_verifier.test(
 )
 ```
 
+## Transforming named schedule loops
+
+Label a loop with `for m in tisa.named(range(0, M, 2), "output_tiles"):`.
+Labels must be unique within the schedule. The named loop can contain other
+loops and instruction calls. Pass the label as `region=` when transforming it,
+and use `index=` to target a uniquely named nested loop.
+
+```python
+from examples.gemmini.schedule import matmul_output_stationary
+from tisa import ScheduleVerifier
+from tisa.schedules import format_schedule
+
+candidate = matmul_output_stationary.split(region="reduction", factor=2)
+candidate = candidate.unroll(region="reduction", index="k", factor=2, name="matmul_unrolled")
+print(format_schedule(candidate))
+ScheduleVerifier().verify(candidate, shape={"M": 3, "K": 3, "N": 3})
+```
+
+Each transformation accepts `name=` for the new schedule. By default, TISA adds
+a suffix that describes the transformation.
+
+`split` groups consecutive iterations. `tile` accepts a mapping of loop indices
+to factors from outer to inner and groups the new tile loops outside their
+element loops. `unroll` expands groups up to the requested factor, including
+short final groups. The C exporter already expands concrete schedules into
+instruction calls, so `split` and `unroll` alone emit the same C.
+
+Use `reorder(region="compute", order=("j", "i"))` to permute directly nested
+loops. A rewrite that crosses a named region or changes which indices a loop
+bound can see is rejected. `replace(region="compute", rewrite=rule)` calls a
+vendor function with the selected loop and uses its returned schedule statements,
+such as an `Invocation` of a hardware instruction. Verify and rank resulting
+candidates with `GoalAchiever.achieve` before exporting them for a requested
+shape. `reorder`, `tile`, and `replace` can change instruction order or effects.
+
 ## Estimating hardware cycles
 
 `target.select` verifies and ranks registered schedules for a goal at a concrete

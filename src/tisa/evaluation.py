@@ -102,6 +102,9 @@ def scalar(
     args = call_arguments(node, "min", 2)
     if args is not None:
         return min(evaluate(arg) for arg in args)
+    args = call_arguments(node, "max", 2)
+    if args is not None:
+        return max(evaluate(arg) for arg in args)
     args = call_arguments(node, "base", 1)
     if args is not None and bases is not None and isinstance(args[0], Name):
         return bases[args[0].name]

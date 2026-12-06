@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -16,6 +18,27 @@ schedule_verifier = tisa.ScheduleVerifier()
 
 
 class GemminiTest(unittest.TestCase):
+    def test_cli_compares_generated_schedules_and_exports_the_requested_one(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "columns.c"
+            report = subprocess.run(
+                [
+                    sys.executable, "-m", "examples.gemmini.run", "--compare",
+                    "--shape", "3", "3", "3", "--schedule", "matmul_output_by_column",
+                    "--emit-c", str(output),
+                ], capture_output=True, text=True, check=True,
+            ).stdout
+            source = output.read_text()
+
+        self.assertIn("matmul_output_stationary: 285 estimated cycles, 16 tile loads", report)
+        self.assertIn("matmul_output_by_column: 285 estimated cycles, 16 tile loads", report)
+        self.assertIn("matmul_reuse_weights: 225 estimated cycles, 12 tile loads", report)
+        self.assertIn("Verified matmul_output_by_column", report)
+        # Column-first traversal stores the lower-left tile before the upper-right.
+        stores = [line for line in source.splitlines() if "gemmini_extended_mvout" in line]
+        self.assertIn("((uint8_t *)C + 24)", stores[1])
+        self.assertIn("((uint8_t *)C + 8)", stores[2])
+
     def test_export_uses_the_schedules_goal_signature(self):
         @gemmini.goal
         def square_value(X: tisa.i8[1], *, Y: tisa.i32[1]):

@@ -81,6 +81,7 @@ class ScheduleBody:
         self.placements = []
         self.placed = set()
         self.requirements = []
+        self.loop_labels: set[str] = set()
 
     def require_shape(self, call: ast.Call) -> None:
         if not call.args or call.keywords:
@@ -266,6 +267,9 @@ class ScheduleBody:
 
     def loop(self, statement: ast.For, names: dict[str, object]) -> Loop:
         call = statement.iter
+        label = None
+        if isinstance(call, ast.Call) and self.source.command(call) == "named":
+            call, label = self.named_loop(call)
         if (
             statement.orelse
             or not isinstance(call, ast.Call)
@@ -273,7 +277,12 @@ class ScheduleBody:
             or call.keywords
             or not 1 <= len(call.args) <= 3
         ):
-            raise self.source.error(statement, "expected for index in range(...)")
+            message = (
+                "expected for index in range(...)"
+                if label is None
+                else "expected for index in tisa.named(range(...), 'label')"
+            )
+            raise self.source.error(statement, message)
         bounds = [self.scalar(arg, names) for arg in call.args]
         start, stop = (Constant(0), bounds[0]) if len(bounds) == 1 else bounds[:2]
         step = bounds[2] if len(bounds) == 3 else None
@@ -281,7 +290,26 @@ class ScheduleBody:
         name = self.bind(statement.target, None, scope)
         scope[name] = Name(name)
         body = self.compile(statement.body, scope, inside_loop=True)
-        return Loop(name, start, stop, step, body)
+        return Loop(name, start, stop, step, body, label=label)
+
+    def named_loop(self, call: ast.Call) -> tuple[ast.expr, str]:
+        expected = "expected tisa.named(range(...), 'label')"
+        if len(call.args) != 2 or call.keywords:
+            raise self.source.error(call, expected)
+        iterable, label_node = call.args
+        if not isinstance(label_node, ast.Constant) or not isinstance(
+            label_node.value, str
+        ):
+            raise self.source.error(label_node, expected)
+        label = label_node.value
+        try:
+            validate_identifier(label)
+        except ValueError as error:
+            raise self.source.error(label_node, str(error)) from error
+        if label in self.loop_labels:
+            raise self.source.error(label_node, f"duplicate loop label {label!r}")
+        self.loop_labels.add(label)
+        return iterable, label
 
     def compile(
         self,
@@ -305,6 +333,8 @@ class ScheduleBody:
                 raise self.source.error(statement, "unsupported schedule statement")
             call = statement.value
             command = self.source.command(call)
+            if command == "named":
+                raise self.source.error(call, "use named as the iterable of a for loop")
             if command == "requires" and not inside_loop:
                 self.require_shape(call)
             elif command == "place" and not inside_loop:

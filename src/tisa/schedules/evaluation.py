@@ -19,6 +19,7 @@ from .definition import (
     ScheduleDefinition,
     StateFieldReference,
     Statement,
+    UnrolledIterations,
 )
 
 ElementT = TypeVar("ElementT")
@@ -149,6 +150,13 @@ def _expand(
                 1 if statement.step is None else scalar(statement.step, values, bases)
             )
             for index in range(start, stop, step):
+                scope = {**values, statement.index: index}
+                yield from _expand(statement.body, scope, bases, fields, on_overwrite)
+        elif isinstance(statement, UnrolledIterations):
+            start = scalar(statement.start, values, bases)
+            stop = scalar(statement.stop, values, bases)
+            step = scalar(statement.step, values, bases)
+            for index in range(start, stop, step)[: statement.factor]:
                 scope = {**values, statement.index: index}
                 yield from _expand(statement.body, scope, bases, fields, on_overwrite)
         elif isinstance(statement, Invocation):

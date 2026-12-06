@@ -1,18 +1,18 @@
 """Tensor placements and ordered schedule statements."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..goals.definition import GoalDefinition
-from ..nodes import BankAccess, Binary, Call, Comparison, Constant, Name
+from ..nodes import BankAccess, Binary, Call, Choice, Comparison, Constant, Name
 
 if TYPE_CHECKING:
     from ..isa import ISA
 
 
-ScalarExpression = Constant | Name | Binary | Call
+ScalarExpression = Constant | Name | Binary | Call | Choice
 
 
 @dataclass(frozen=True)
@@ -51,9 +51,20 @@ class Loop:
     stop: ScalarExpression
     step: ScalarExpression | None
     body: "tuple[Statement, ...]"
+    label: str | None = None
 
 
-Statement = Local | Invocation | Overwrite | Loop
+@dataclass(frozen=True)
+class UnrolledIterations:
+    index: str
+    start: ScalarExpression
+    stop: ScalarExpression
+    step: ScalarExpression
+    factor: int
+    body: "tuple[Statement, ...]"
+
+
+Statement = Local | Invocation | Overwrite | Loop | UnrolledIterations
 
 
 @dataclass(frozen=True)
@@ -64,6 +75,72 @@ class ScheduleDefinition:
     placements: tuple[Placement, ...]
     body: tuple[Statement, ...]
     requirements: tuple[Comparison, ...] = ()
+
+    def find_loop(self, region: str, *, index: str | None = None) -> Loop:
+        """Find a region's outer loop or one uniquely named index inside it."""
+        from .transforms import find_loop
+
+        return find_loop(self, region, index)
+
+    def split(
+        self,
+        *,
+        region: str,
+        factor: int,
+        index: str | None = None,
+        name: str | None = None,
+    ) -> "ScheduleDefinition":
+        """Group consecutive iterations while preserving their order and tail."""
+        from .transforms import split
+
+        return split(self, region, index, factor, name=name)
+
+    def tile(
+        self, *, region: str, factors: Mapping[str, int], name: str | None = None
+    ) -> "ScheduleDefinition":
+        """Split directly nested loops and group their tile loops outside."""
+        from .transforms import tile
+
+        return tile(self, region, factors, name=name)
+
+    def unroll(
+        self,
+        *,
+        region: str,
+        factor: int,
+        index: str | None = None,
+        name: str | None = None,
+    ) -> "ScheduleDefinition":
+        """Materialize runs of up to factor iterations in a loop body."""
+        from .transforms import unroll
+
+        return unroll(self, region, index, factor, name=name)
+
+    def reorder(
+        self,
+        *,
+        region: str,
+        order: Sequence[str],
+        index: str | None = None,
+        name: str | None = None,
+    ) -> "ScheduleDefinition":
+        """Create a candidate by permuting directly nested loops."""
+        from .transforms import reorder
+
+        return reorder(self, region, index, order, name=name)
+
+    def replace(
+        self,
+        *,
+        region: str,
+        rewrite: Callable[[Loop], Iterable[Statement]],
+        index: str | None = None,
+        name: str | None = None,
+    ) -> "ScheduleDefinition":
+        """Create a candidate by applying a vendor rewrite to a loop."""
+        from .transforms import replace_loop
+
+        return replace_loop(self, region, index, rewrite, name=name)
 
     def export(
         self, path: str | Path, *, shape: Mapping[str, int], symbol: str | None = None

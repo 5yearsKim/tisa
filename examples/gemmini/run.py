@@ -3,7 +3,10 @@
 import argparse
 from pathlib import Path
 
+from tisa.goal_achiever import GoalAchiever
+
 from .goal import conv2d, matmul
+from .schedule import matmul_candidates
 from .target import chip, gemmini, make_target, mapping
 
 
@@ -20,27 +23,65 @@ def main() -> None:
     parser.add_argument(
         "--emit-c", type=Path, metavar="FILE", help="write the Gemmini SDK kernel"
     )
+    parser.add_argument(
+        "--compare",
+        action="store_true",
+        help="verify and compare generated matmul schedules",
+    )
+    parser.add_argument(
+        "--schedule",
+        metavar="NAME",
+        help="select a named candidate from the matmul comparison",
+    )
     args = parser.parse_args()
     if args.op == "conv2d":
+        if args.compare or args.schedule is not None:
+            parser.error("--compare and --schedule are available for matmul")
         h, w, k = args.shape or (3, 3, 2)
         shape = dict(H=h, W=w, K=k, OH=h - k + 1, OW=w - k + 1)
         goal = conv2d
     else:
         shape = dict(zip(("M", "K", "N"), args.shape or (3, 3, 3)))
         goal = matmul
+    target = make_target()
     try:
-        selection = make_target().select(goal, shape=shape)
+        if args.compare or args.schedule is not None:
+            selection = GoalAchiever.achieve(
+                target, goal, matmul_candidates(), shape=shape
+            )
+        else:
+            selection = target.select(goal, shape=shape)
     except ValueError as error:
         parser.error(str(error))
-    if selection.winner is None:
+    if args.compare:
+        for item in selection.candidates:
+            if item.status == "eligible":
+                loads = item.estimate.by_instruction["mvin"].count
+                print(
+                    f"{item.schedule.name}: {item.estimate.cycles} estimated cycles, {loads} tile loads"
+                )
+            else:
+                print(f"{item.schedule.name}: {item.status} ({item.reason})")
+
+    chosen = selection.winner
+    if args.schedule is not None:
+        by_name = {item.schedule.name: item for item in selection.candidates}
+        chosen = by_name.get(args.schedule)
+        if chosen is None:
+            parser.error(
+                f"unknown schedule {args.schedule!r}; choose from {', '.join(by_name)}"
+            )
+        if chosen.status != "eligible":
+            parser.error(f"{args.schedule}: {chosen.status} ({chosen.reason})")
+    if chosen is None:
         reasons = ", ".join(
             f"{item.schedule.name} ({item.reason})" for item in selection.candidates
         )
         parser.error(f"no verified Gemmini {args.op} schedule available ({reasons})")
-    schedule = selection.winner.schedule
+    schedule = chosen.schedule
     dimensions = ",".join(f"{name}={value}" for name, value in shape.items())
     print(f"Verified {schedule.name} for {dimensions}")
-    result = selection.winner.estimate
+    result = chosen.estimate
     print(f"Estimated cycles: {result.cycles}")
 
     for name, cost in result.by_instruction.items():
