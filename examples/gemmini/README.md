@@ -10,11 +10,23 @@ Run from the repository root.
 
 ```sh
 uv run --locked python -m examples.gemmini.run
-uv run --locked python -m examples.gemmini.run --shape 3 3 3 --emit-c matmul.c --emit-asm matmul.S
+uv run --locked python -m examples.gemmini.run --shape 3 3 3 --emit-c matmul.c
 ```
 
-Both exported files define
+The CLI exports
 `void gemmini_matmul(const int8_t *A, const int8_t *B, int32_t *C)`.
+From Python, call `schedule.export(path, shape=shape)` on a Gemmini schedule.
+The C function uses the schedule name by default. Set `symbol=` to choose
+another name. TISA takes the arguments from the schedule's goal and renders
+each instruction's `@gemmini.instruction(c=...)` template.
+Gemmini declares a stride of two rows per scratchpad or accumulator slot.
+The compute calls pass
+`rows=` and `cols=` explicitly, and the instruction checks them against
+the shape set by preload. The exporter resolves host addresses through
+tensor placements and configures the store stride before moving a tile out.
+When calling `schedule.export()` directly, use a schedule verified for that
+shape. The runner verifies schedules during selection before exporting.
+
 The [project README](../../README.md#export-a-gemmini-kernel) describes compilation
 and the buffer contract. [Instructions](instructions.py), [goal](goal.py),
 [schedule](schedule.py), and [hardware model](hardware.py) define the example.

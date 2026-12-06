@@ -19,8 +19,8 @@ def main():
     parser.add_argument("--shape", type=int, nargs=3, metavar=("M", "K", "N"), default=(2, 2, 2))
     parser.add_argument("--cc", default="riscv64-unknown-elf-gcc", help="bare-metal RISC-V C compiler")
     parser.add_argument("--cxx", default="riscv64-unknown-elf-g++", help="bare-metal RISC-V C++ compiler")
-    parser.add_argument("--gemmini-sdk", type=Path, help="gemmini-rocc-tests root for --kernel-only")
-    parser.add_argument("--params", type=Path, help="generated DIM=2 header for --kernel-only")
+    parser.add_argument("--gemmini-sdk", type=Path, help="gemmini-rocc-tests root")
+    parser.add_argument("--params", type=Path, help="generated DIM=2 parameter header")
     parser.add_argument("--simulator", type=Path, help="DIM=2 Verilator simulator")
     parser.add_argument("--output", type=Path, help="path for the verified ELF")
     parser.add_argument("--timeout", type=float, default=120, help="simulator timeout in seconds")
@@ -43,15 +43,14 @@ def main():
     for compiler in (args.cc, args.cxx):
         if shutil.which(compiler) is None:
             parser.error(f"Compiler is missing or not executable: {compiler}")
-    if args.kernel_only:
-        if args.shape != (2, 2, 2):
-            parser.error("--kernel-only uses the fixed 2 x 2 smoke test")
-        if args.gemmini_sdk is None or not (args.gemmini_sdk / "include/gemmini.h").is_file():
-            parser.error("--kernel-only requires --gemmini-sdk with include/gemmini.h")
-        if args.params is None or not args.params.is_file():
-            parser.error("--kernel-only requires a DIM=2 parameter header via --params")
-        args.gemmini_sdk = args.gemmini_sdk.resolve()
-        args.params = args.params.resolve()
+    if args.kernel_only and args.shape != (2, 2, 2):
+        parser.error("--kernel-only uses the fixed 2 x 2 smoke test")
+    if args.gemmini_sdk is None or not (args.gemmini_sdk / "include/gemmini.h").is_file():
+        parser.error("Execution requires --gemmini-sdk with include/gemmini.h")
+    if args.params is None or not args.params.is_file():
+        parser.error("Execution requires a DIM=2 parameter header via --params")
+    args.gemmini_sdk = args.gemmini_sdk.resolve()
+    args.params = args.params.resolve()
     if not args.simulator.is_file() or not os.access(args.simulator, os.X_OK):
         parser.error(f"Simulator is missing or not executable: {args.simulator}")
     if args.timeout <= 0:

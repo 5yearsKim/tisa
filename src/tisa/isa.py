@@ -2,8 +2,9 @@
 
 from collections.abc import Callable, Mapping
 from types import FunctionType
-from typing import TypeVar
+from typing import TypeVar, overload
 
+from .export import CExporter
 from .goals.compile import compile_goal
 from .goals.definition import GoalDefinition
 from .hardwares import MacArray, Memory
@@ -18,13 +19,20 @@ InstructionFunction = TypeVar("InstructionFunction", bound=FunctionType)
 
 
 class ISA:
-    def __init__(self, name: str, *, state: type | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        *,
+        state: type | None = None,
+        c_exporter: CExporter | None = None,
+    ) -> None:
         self.name = validate_identifier(name)
         if state is not None and not isinstance(state, type):
             raise TypeError("state must be a class decorated with @tisa.state")
         if state is not None and "__tisa_fields__" not in vars(state):
             raise TypeError("decorate the state class with @tisa.state")
         self.state = state
+        self.c_exporter = c_exporter if c_exporter is not None else CExporter()
         self._instructions: dict[str, InstructionDefinition] = {}
         self._goals: dict[str, GoalDefinition] = {}
         self._schedules: dict[str, ScheduleDefinition] = {}
@@ -35,12 +43,27 @@ class ISA:
         """Bind state banks and instructions to the chip's resources."""
         return Target(self, chip, mapping)
 
-    def instruction(self, function: InstructionFunction) -> InstructionFunction:
-        name = validate_identifier(function.__name__)
-        if name in self._instructions:
-            raise ValueError(f"duplicate instruction {name}")
-        self._instructions[name] = compile_instruction(self, name, function)
-        return function
+    @overload
+    def instruction(self, function: InstructionFunction) -> InstructionFunction: ...
+
+    @overload
+    def instruction(
+        self, *, c: str
+    ) -> Callable[[InstructionFunction], InstructionFunction]: ...
+
+    def instruction(
+        self, function: InstructionFunction | None = None, *, c: str | None = None
+    ) -> InstructionFunction | Callable[[InstructionFunction], InstructionFunction]:
+        """Register an instruction with an optional C template."""
+
+        def register(function: InstructionFunction) -> InstructionFunction:
+            name = validate_identifier(function.__name__)
+            if name in self._instructions:
+                raise ValueError(f"duplicate instruction {name}")
+            self._instructions[name] = compile_instruction(self, name, function, c=c)
+            return function
+
+        return register if function is None else register(function)
 
     def goal(self, function: FunctionType) -> GoalDefinition:
         name = validate_identifier(function.__name__)

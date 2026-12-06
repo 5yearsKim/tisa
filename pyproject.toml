@@ -14,8 +14,11 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-name = "tisa"
 
+[tool.uv.sources]
+tisa-adapter = { path = "src/tisa_adapter", editable = true }
+
 [tool.ruff]
-include = ["src/**/*.py"]
+include = ["src/**/*.py", "examples/**/*.py"]
 
 [tool.ruff.lint]
 select = ["ANN", "I"]
@@ -30,6 +33,3 @@ dev = [
     "ruff>=0.17.6",
     "tisa-adapter==0.1.0",
 ]
-
-[tool.uv.sources]
-tisa-adapter = { path = "src/tisa_adapter", editable = true }

@@ -16,6 +16,7 @@ from jaxlib.mlir.dialects import stablehlo
 
 if TYPE_CHECKING:
     from tisa.goal_achiever import SelectionResult
+    from tisa.goals.definition import GoalDefinition
     from tisa.hardwares.cost import Target
 
 
@@ -216,15 +217,18 @@ def import_contraction(source: str | bytes) -> Contraction:
 
 
 def select_matmul(
-    source: str | bytes, target: Target, *, max_cycles: int | None = None
+    source: str | bytes,
+    target: Target,
+    *,
+    goal: GoalDefinition | None = None,
+    max_cycles: int | None = None,
 ) -> SelectionResult | None:
     """Select a kernel for a standard static i8 matmul, or defer to the compiler.
 
+    Pass the target's goal if it defines its own signed i8 to i32 matmul.
     Returns None for unsupported workloads. A selection with no winner reports
     why the target could not supply a kernel for an otherwise supported workload.
     """
-    from tisa.goals.library.matmul import matmul_i8_i32
-
     try:
         workload = import_contraction(source)
     except ValueError:
@@ -233,6 +237,8 @@ def select_matmul(
         return None
     m, k = workload.lhs_shape
     _, n = workload.rhs_shape
-    return target.select(
-        matmul_i8_i32, shape={"M": m, "K": k, "N": n}, max_cycles=max_cycles
-    )
+    if goal is None:
+        from tisa.goals.library.matmul import matmul_i8_i32
+
+        goal = matmul_i8_i32
+    return target.select(goal, shape={"M": m, "K": k, "N": n}, max_cycles=max_cycles)

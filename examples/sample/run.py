@@ -14,7 +14,7 @@ mapping = {
 }
 
 
-def main():
+def main() -> None:
     shape = {"M": 3, "K": 3, "N": 3}
     target = sample.map_hardware(chip, mapping=mapping)
     selection = target.select(matmul, shape=shape)

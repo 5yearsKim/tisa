@@ -21,6 +21,7 @@ from .commands import (
     write_if,
     writes_within,
 )
+from .export import CExporter
 from .goals.decorator import portable_goal
 from .hardwares import MacArray, Memory, hardware
 from .instructions import Width, u16, u32, u64
@@ -29,6 +30,7 @@ from .states import Location, StateFieldType, dims, i8, i32, state
 from .verifier import ScheduleVerifier
 
 __all__ = [
+    "CExporter",
     "ISA",
     "Location",
     "MacArray",

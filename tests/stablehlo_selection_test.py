@@ -2,6 +2,7 @@ import re
 import runpy
 import unittest
 
+from examples.gemmini.goal import matmul
 from examples.gemmini.run import chip as gemmini_chip, gemmini, mapping as gemmini_mapping
 from examples.sample.run import chip as sample_chip, sample, mapping as sample_mapping
 from stablehlo_test import EXAMPLE, IMPORTER, TRANSPOSED
@@ -18,18 +19,18 @@ def workload(m, k, n):
 class StablehloSelectionTest(unittest.TestCase):
     def test_one_adapter_dispatches_to_both_targets(self):
         targets = (
-            sample.map_hardware(sample_chip, mapping=sample_mapping),
-            gemmini.map_hardware(gemmini_chip, mapping=gemmini_mapping),
+            (sample.map_hardware(sample_chip, mapping=sample_mapping), None, "matmul_tiled"),
+            (gemmini.map_hardware(gemmini_chip, mapping=gemmini_mapping), matmul, "matmul_weight_stationary"),
         )
-        for target, schedule in zip(targets, ("matmul_tiled", "matmul_weight_stationary")):
+        for target, goal, schedule in targets:
             with self.subTest(schedule=schedule):
-                result = select_matmul(workload(3, 3, 3), target)
+                result = select_matmul(workload(3, 3, 3), target, goal=goal)
                 self.assertEqual(result.shape, {"M": 3, "K": 3, "N": 3})
                 self.assertEqual(result.winner.schedule.name, schedule)
 
     def test_adapter_defers_unmatched_or_inapplicable_workloads(self):
         target = gemmini.map_hardware(gemmini_chip, mapping=gemmini_mapping)
-        self.assertIsNone(select_matmul(TRANSPOSED, target))
+        self.assertIsNone(select_matmul(TRANSPOSED, target, goal=matmul))
         accumulated = EXAMPLE.with_name("matmul_accumulate_i8.mlir").read_text()
-        self.assertIsNone(select_matmul(accumulated, target))
-        self.assertIsNone(select_matmul(workload(5, 2, 2), target).winner)
+        self.assertIsNone(select_matmul(accumulated, target, goal=matmul))
+        self.assertIsNone(select_matmul(workload(5, 2, 2), target, goal=matmul).winner)

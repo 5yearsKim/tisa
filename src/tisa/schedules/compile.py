@@ -237,12 +237,23 @@ class ScheduleBody:
         definition = self.isa._instructions.get(name)
         if definition is None:
             raise self.source.error(call, f"unknown instruction {name!r}")
-        if call.keywords or len(call.args) != len(definition.operands):
-            raise self.source.error(
-                call, f"{name!r} expects {len(definition.operands)} positional operands"
-            )
+        if any(isinstance(arg, ast.Starred) for arg in call.args):
+            raise self.source.error(call, "instruction calls require explicit operands")
+        keywords = {}
+        for keyword in call.keywords:
+            if keyword.arg is None:
+                raise self.source.error(
+                    keyword, "instruction calls require explicit operands"
+                )
+            if keyword.arg in keywords:
+                raise self.source.error(keyword, f"duplicate operand {keyword.arg!r}")
+            keywords[keyword.arg] = keyword.value
+        try:
+            bound = definition.signature.bind(*call.args, **keywords)
+        except TypeError as error:
+            raise self.source.error(call, f"{name}: {error}") from error
         operands = []
-        for argument in call.args:
+        for argument in bound.arguments.values():
             value = self.value(argument, names)
             if isinstance(value, Location) and isinstance(argument, ast.Name):
                 value = value.node

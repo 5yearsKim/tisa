@@ -2,12 +2,12 @@
 
 import tisa
 
-from .goal import matmul
+from .goal import K, M, N, matmul
 from .instructions import sample
 
 
 @sample.schedule(implements=matmul)
-def matmul_tiled(A, B, *, C):
+def matmul_tiled(A: tisa.i8[M, K], B: tisa.i8[K, N], *, C: tisa.i32[M, N]) -> None:
     M, K = A.shape
     _, N = B.shape
     s = tisa.get_state()

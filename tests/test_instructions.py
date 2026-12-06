@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import tisa
 from examples.sample.instructions import sample
@@ -7,6 +9,99 @@ from tisa.nodes import BankAccess, Binary, Comparison, Constant, Name, TileLiter
 
 
 class DefinitionTest(unittest.TestCase):
+    def test_schedule_export_uses_target_slot_stride(self):
+        @tisa.state
+        class Layout:
+            dram: tisa.i8[2]
+            scratch: tisa.i8[2, 2, 2]
+
+        isa = tisa.ISA("test", state=Layout, c_exporter=tisa.CExporter(slot_strides={"scratch": 32}))
+
+        @isa.instruction(c="load({dst});")
+        def load(dst: tisa.u32):
+            tisa.requires(dst < 2)
+
+        @isa.goal
+        def contract(A: tisa.i8[1], *, C: tisa.i8[1]):
+            tisa.ensure(C[0] == A[0])
+
+        @isa.schedule(implements=contract)
+        def kernel(A, *, C):
+            s = tisa.get_state()
+            tisa.place(A, in_bank=s.dram)
+            tisa.place(C, in_bank=s.dram)
+            slot = s.scratch[1]
+            isa.load(slot)
+
+        with TemporaryDirectory() as work:
+            path = Path(work) / "kernel.c"
+            kernel.export(path, shape={})
+            source = path.read_text()
+        self.assertIn("void kernel(const int8_t *A, int8_t *C)", source)
+        self.assertIn("load(32);", source)
+
+    def test_c_template_validates_operands(self):
+        isa = tisa.ISA("test")
+
+        def emit(value: tisa.u16, *, channel: tisa.u16):
+            tisa.requires(value > 0, channel < 3)
+
+        with self.assertRaisesRegex(ValueError, "unknown C template operand 'wrong'"):
+            isa.instruction(c="send({wrong});")(emit)
+        with self.assertRaisesRegex(ValueError, "invalid C template"):
+            isa.instruction(c="send({value);")(emit)
+        with self.assertRaisesRegex(ValueError, "use plain operand names"):
+            isa.instruction(c="send({value:x});")(emit)
+        template = "{{ send({value}, {channel}); }}"
+        self.assertIs(isa.instruction(c=template)(emit), emit)
+        self.assertEqual(isa._instructions["emit"].c, template)
+
+    def test_schedule_binds_keyword_only_operands(self):
+        @tisa.state
+        class Layout:
+            dram: tisa.i8[2]
+
+        isa = tisa.ISA("test", state=Layout)
+
+        @isa.instruction(c="copy({src}, {dst});")
+        def copy(src: tisa.u16, *, dst: tisa.u16):
+            s = tisa.get_state()
+            tisa.requires(src < 2, dst < 2)
+            s.dram.next[dst] = s.dram[src]
+
+        @isa.goal
+        def contract(A: tisa.i8[1], *, C: tisa.i8[1]):
+            tisa.ensure(C[0] == A[0])
+
+        def valid(A, *, C):
+            s = tisa.get_state()
+            tisa.place(A, in_bank=s.dram)
+            tisa.place(C, in_bank=s.dram)
+            isa.copy(dst=tisa.base(C), src=tisa.base(A))
+
+        def positional_dst(A, *, C):
+            isa.copy(0, 1)
+
+        def missing_dst(A, *, C):
+            isa.copy(0)
+
+        def duplicate_src(A, *, C):
+            isa.copy(0, src=0, dst=1)
+
+        def unknown_keyword(A, *, C):
+            isa.copy(0, dst=1, extra=2)
+
+        register = isa.schedule(implements=contract)
+        self.assertTrue(tisa.ScheduleVerifier().verify(register(valid), shape={}))
+        for body, message in (
+            (positional_dst, "too many positional arguments"),
+            (missing_dst, "missing a required (keyword-only )?argument: 'dst'"),
+            (duplicate_src, "multiple values for argument 'src'"),
+            (unknown_keyword, "unexpected keyword argument 'extra'"),
+        ):
+            with self.subTest(body=body.__name__), self.assertRaisesRegex(ValueError, message):
+                register(body)
+
     def test_state_lookup_is_scoped_to_instruction(self):
         @tisa.state
         class Layout:

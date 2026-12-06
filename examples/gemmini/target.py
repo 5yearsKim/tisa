@@ -1,13 +1,17 @@
 """Bind the Gemmini ISA and registered schedules to the example chip."""
 
+from collections.abc import Mapping
+from pathlib import Path
+
 from tisa_adapter.native import NativeMatmulBackend
 
+from tisa.hardwares.cost import Target
+from tisa.schedules.definition import ScheduleDefinition
+
 from . import schedule as _schedule  # Register the vendor's schedules.
-from .export import write_gemmini_asm
+from .goal import matmul
 from .hardware import GemminiDim2 as chip
 from .instructions import gemmini
-from .lowering import lower_gemmini
-
 
 mapping = {
     "dram_i8": chip.dram,
@@ -27,15 +31,17 @@ mapping = {
 }
 
 
-def make_target():
+def make_target() -> Target:
     return gemmini.map_hardware(chip, mapping=mapping)
 
 
-def _export_matmul(schedule, shape, directory, symbol):
-    path = directory / f"{symbol}.S"
-    write_gemmini_asm(lower_gemmini(schedule, shape=shape), path, symbol=symbol)
+def _export_matmul(
+    schedule: ScheduleDefinition, shape: Mapping[str, int], directory: Path, symbol: str
+) -> tuple[Path, ...]:
+    path = directory / f"{symbol}.c"
+    schedule.export(path, shape=shape, symbol=symbol)
     return (path,)
 
 
-def make_backend():
-    return NativeMatmulBackend("gemmini", make_target(), _export_matmul)
+def make_backend() -> NativeMatmulBackend:
+    return NativeMatmulBackend("gemmini", make_target(), _export_matmul, goal=matmul)

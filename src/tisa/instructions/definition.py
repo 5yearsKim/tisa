@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
+from inspect import Signature
 from typing import TYPE_CHECKING
 
 from ..nodes import BankAccess, Expression
@@ -40,6 +41,8 @@ class InstructionDefinition:
     equations: list[tuple[BankAccess, Expression | GuardedWrite]] = field(
         default_factory=list
     )
+    signature: Signature = field(default_factory=Signature)
+    c: str | None = None
 
     def blocks(self) -> Iterator["InstructionDefinition"]:
         yield self

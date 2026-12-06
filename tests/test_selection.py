@@ -3,6 +3,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 import tisa
+from examples.gemmini.goal import matmul as gemmini_matmul
 from examples.gemmini.run import chip as gemmini_chip, gemmini, mapping as gemmini_mapping
 from examples.gemmini.schedule import matmul_output_stationary, matmul_weight_stationary
 from examples.sample.run import chip as sample_chip, sample, mapping as sample_mapping
@@ -21,11 +22,15 @@ class SelectionTest(unittest.TestCase):
         self.sample = sample.map_hardware(sample_chip, mapping=sample_mapping)
         self.gemmini = gemmini.map_hardware(gemmini_chip, mapping=gemmini_mapping)
 
-    def test_one_goal_on_both_targets_and_competing_gemmini_schedules(self):
+    def test_targets_select_schedules_for_their_matmul_goal(self):
         shape = {"M": 3, "K": 3, "N": 3}
-        self.assertIs(matmul_tiled.goal, matmul_weight_stationary.goal)
-        self.assertIs(self.sample.select(matmul_i8_i32, shape=shape).winner.schedule, matmul_tiled)
-        goal = replace(matmul_i8_i32)
+        self.assertIs(matmul_tiled.goal, matmul_i8_i32)
+        self.assertIs(gemmini_matmul.isa, gemmini)
+        self.assertIs(matmul_weight_stationary.goal, gemmini_matmul)
+        self.assertIs(matmul_output_stationary.goal, gemmini_matmul)
+        self.assertEqual(self.gemmini.schedules(matmul_i8_i32), ())
+        self.assertIs(self.sample.select(replace(matmul_i8_i32), shape=shape).winner.schedule, matmul_tiled)
+        goal = gemmini_matmul
         result = GoalAchiever.achieve(self.gemmini, goal, self.gemmini.schedules(goal), shape=shape)
         self.assertEqual(result, self.gemmini.select(goal, shape=shape))
         self.assertIs(result.winner.schedule, matmul_weight_stationary)
@@ -33,13 +38,13 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(estimates[matmul_weight_stationary.name], 225)
         self.assertGreater(estimates[matmul_output_stationary.name], 225)
         self.assertIs(
-            self.gemmini.select(matmul_i8_i32, shape={"M": 2, "K": 2, "N": 2}).winner.schedule,
+            self.gemmini.select(gemmini_matmul, shape={"M": 2, "K": 2, "N": 2}).winner.schedule,
             matmul_output_stationary,
         )
 
     def test_shape_limits_belong_to_schedules_and_can_prompt_fallback(self):
         shape = {"M": 5, "K": 2, "N": 2}
-        result = self.gemmini.select(matmul_i8_i32, shape=shape)
+        result = self.gemmini.select(gemmini_matmul, shape=shape)
         self.assertIsNone(result.winner)
         self.assertEqual({item.status for item in result.candidates}, {"inapplicable"})
         self.assertIn("M <= 4", result.candidates[0].reason)

@@ -2,19 +2,20 @@
 
 This sample compiles a signed `int8` matrix multiplication with an `int32`
 result, followed by ReLU. The Relax BYOC adapter asks TISA for a verified
-schedule for the static dimensions. It exports the selected Gemmini assembly
+schedule for the static dimensions. It exports the selected Gemmini kernel as C
 and links it with the TVM-generated packed wrapper and Rocket CPU code for
 ReLU. If TISA has no eligible schedule, Relax keeps the original matmul.
 
 The [Gemmini target package](../../examples/gemmini/README.md) supplies the ISA,
-schedules, cycle model, and assembly exporter used by the integration. The
+schedules, cycle model, and C exporter used by the integration. The
 adapter expects compact row-major CPU buffers and a separate output.
 
 ## Bring a vendor SDK
 
 Depend on the [`tisa-adapter` package](../../src/tisa_adapter) and create
 a `NativeMatmulBackend` with a unique identifier, a configured TISA
-target, and an export callback. The adapter handles TVM pattern matching,
+target, and an export callback. Pass `goal=matmul` if the target defines its
+own signed i8 to i32 matmul goal, as Gemmini does. The adapter handles TVM pattern matching,
 schedule selection, and packed-call code generation.
 
 ```python
@@ -69,7 +70,8 @@ CPU compilation path and compare the result with NumPy.
 ## Chipyard tests
 
 Use the `HwisaGemminiDim2Config` Verilator simulator and a bare-metal RISC-V GCC
-toolchain with `htif.specs`. The normal build assembles the TISA kernel directly.
+toolchain with `htif.specs`. Supply the Gemmini SDK root and the generated
+DIM=2 parameter header from the same simulator configuration.
 Gemmini revision `b82d49cc` needs the DIM=2 execute-controller fix.
 [Chipyard build instructions](../../examples/gemmini/README.md#build-and-benchmark-with-chipyard)
 · [DIM=2 timing notes](../../examples/gemmini/hardware/hardware-bug.md)
@@ -81,11 +83,13 @@ installation.
 ```sh
 chipyard="$(realpath ../../../chipyard)"
 toolchain="$chipyard/.conda-env/riscv-tools/bin"
+gemmini_sdk="$chipyard/generators/gemmini/software/gemmini-rocc-tests"
 for size in 2 3; do
   uv run --locked tvm-gemmini \
     --shape "$size" "$size" "$size" \
     --cc "$toolchain/riscv64-unknown-elf-gcc" \
     --cxx "$toolchain/riscv64-unknown-elf-g++" \
+    --gemmini-sdk "$gemmini_sdk" --params "$GEMMINI_DIM2_HEADER" \
     --simulator "$chipyard/sims/verilator/simulator-chipyard.harness-HwisaGemminiDim2Config" \
     --output "build/matmul_relu_${size}.elf" || break
 done

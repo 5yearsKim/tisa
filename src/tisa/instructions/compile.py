@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Iterable, Iterator
+from string import Formatter
 from types import FunctionType
 from typing import TYPE_CHECKING
 
@@ -27,19 +28,26 @@ if TYPE_CHECKING:
 
 
 def compile_instruction(
-    isa: ISA, name: str, function: FunctionType | ParsedFunction
+    isa: ISA,
+    name: str,
+    function: FunctionType | ParsedFunction,
+    *,
+    c: str | None = None,
 ) -> InstructionDefinition:
     operands = {}
+    arguments = []
+    keywords = {}
     signature_owner = (
         function.function if isinstance(function, ParsedFunction) else function
     )
-    parameters = inspect.signature(signature_owner, eval_str=True).parameters
-    for parameter in parameters.values():
+    signature = inspect.signature(signature_owner, eval_str=True)
+    for parameter in signature.parameters.values():
         if (
             parameter.kind
             not in (
                 inspect.Parameter.POSITIONAL_ONLY,
                 inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
             )
             or parameter.default is not inspect.Parameter.empty
             or not isinstance(parameter.annotation, Width)
@@ -49,11 +57,16 @@ def compile_instruction(
             )
         operand = validate_identifier(parameter.name)
         operands[operand] = parameter.annotation
+        if parameter.kind == inspect.Parameter.KEYWORD_ONLY:
+            keywords[operand] = Name(operand)
+        else:
+            arguments.append(Name(operand))
 
-    arguments = [Name(operand) for operand in operands]
-    definition = InstructionDefinition(isa, name, operands)
+    if c is not None:
+        validate_c_template(name, c, operands)
+    definition = InstructionDefinition(isa, name, operands, signature=signature, c=c)
     with capturing(definition):
-        if capture_body(function, arguments) is not None:
+        if capture_body(function, arguments, keywords) is not None:
             raise ValueError(f"{name}: define effects with .next assignments")
     if not any(block.predicates for block in definition.blocks()):
         raise ValueError(f"{name}: declare operand requirements with requires")
@@ -65,6 +78,22 @@ def compile_instruction(
         )
     )
     return definition
+
+
+def validate_c_template(name: str, template: str, operands: dict[str, Width]) -> None:
+    if not isinstance(template, str) or not template.strip():
+        raise TypeError(f"{name}: c must be a nonempty template string")
+    try:
+        fields = list(Formatter().parse(template))
+    except ValueError as error:
+        raise ValueError(f"{name}: invalid C template: {error}") from error
+    for _, operand, format_spec, conversion in fields:
+        if operand is None:
+            continue
+        if operand not in operands:
+            raise ValueError(f"{name}: unknown C template operand {operand!r}")
+        if format_spec or conversion is not None:
+            raise ValueError(f"{name}: use plain operand names in C templates")
 
 
 def instruction_reads(

@@ -2,16 +2,17 @@
 
 import tisa
 
-
 TILE_SIZE = 2
 SPAD_SLOTS = 8
 ACC_SLOTS = 4
+# Local addresses count rows, and each tile slot occupies TILE_SIZE rows.
+SLOT_STRIDES = {"spad": TILE_SIZE, "acc": TILE_SIZE}
 
 # Gemmini local addresses count rows. The high bits select accumulator behavior.
 ACC = 1 << 31
 ACCUMULATE = 1 << 30
 FULL_WIDTH = 1 << 29
-GARBAGE = 0xffff_ffff
+GARBAGE = 0xFFFF_FFFF
 
 
 @tisa.state

@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import sys
 
+from gemmini.goal import matmul
 from gemmini.target import make_target
 import numpy as np
 import pytest
@@ -43,11 +44,13 @@ def test_offloads_only_matmul(shape, schedule, tmp_path):
     ]
     assert len(partitions) == 1
     assert partitions[0].attrs["tisa_schedule"] == schedule
-    assembly, = emit_kernels(mod, tmp_path)
+    source, = emit_kernels(mod, tmp_path)
     dimensions = "_".join(map(str, shape))
     symbol = f"tisa_gemmini_{schedule}_{dimensions}"
-    assert f".globl {symbol}\n" in assembly.read_text()
-    assert ".insn r 0x7b" in assembly.read_text()
+    assert source.name == f"{symbol}.c"
+    code = source.read_text()
+    assert f"void {symbol}(const int8_t *A, const int8_t *B, int32_t *C)" in code
+    assert "gemmini_extended_compute_preloaded(" in code
     assert "R.nn.relu" in mod["main"].script()
     main = lower(mod)["main"].script()
     assert main.count("R.call_dps_packed") == 1
@@ -87,7 +90,8 @@ def test_distinct_shapes_export_separate_device_symbols(tmp_path):
     sources = emit_kernels(partitioned, tmp_path)
     assert len(sources) == 2
     for source in sources:
-        assert f".globl {source.stem}\n" in source.read_text()
+        assert source.suffix == ".c"
+        assert f"void {source.stem}(" in source.read_text()
     assert lower(partitioned)["main"].script().count("R.call_dps_packed") == 2
 
 
@@ -140,7 +144,7 @@ void {symbol}(const int8_t* a, const int8_t* b, int32_t* c) {{
         subprocess.run([cc, "-fPIC", "-c", source, "-o", output], check=True)
         return (output,)
 
-    backend = NativeMatmulBackend("host_sdk", make_target(), export)
+    backend = NativeMatmulBackend("host_sdk", make_target(), export, goal=matmul)
     mod = partition(make_graph(), backend=backend)
     with pytest.raises(ValueError, match="partition expects backend"):
         emit_kernels(mod, tmp_path)

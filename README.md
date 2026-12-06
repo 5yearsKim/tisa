@@ -3,7 +3,7 @@
 TISA defines tensor accelerator instruction semantics in Python. Declare state,
 instructions, goals, schedules, and hardware resources, then simulate concrete
 inputs, prove schedule correctness with Z3, and estimate hardware cycles.
-The Gemmini example exports callable C and RV64 assembly kernels.
+The Gemmini example exports callable C kernels.
 
 Requires Python 3.11 or newer and [uv](https://docs.astral.sh/uv/).
 Run these commands from the repository root.
@@ -189,11 +189,13 @@ a postcondition about only the diagonal leaves the other values unrestricted.
 Data-dependent tensor accesses are bounds-checked in simulation and proof.
 Declare index bounds before any input precondition that relies on them.
 
-The sample ISA and Gemmini implement the shared matmul goal using
+The sample ISA uses the portable matmul goal. Gemmini defines its own matmul
+goal with `@gemmini.goal`. Both register their schedules using
 `@isa.schedule(implements=matmul)`. Put target-specific shape restrictions
 in top-level `tisa.requires(...)` comparisons inside the schedule, using the
 goal's dimension names. The decorators translate the Python source so loop
-bounds can remain symbolic. [Shared goal](src/tisa/goals/library/matmul.py) ·
+bounds can remain symbolic. [Portable goal](src/tisa/goals/library/matmul.py) ·
+[Gemmini goal](examples/gemmini/goal.py) ·
 [Gemmini schedules](examples/gemmini/schedule.py)
 
 Create a `tisa.ScheduleVerifier` and pass the schedule and its concrete shape
@@ -231,11 +233,11 @@ cycle budget. The result includes the shape, each candidate's outcome, and
 `winner`, which is `None` when the caller should fall back.
 
 ```python
+from examples.gemmini.goal import matmul
 from examples.gemmini.run import chip, gemmini, mapping
-from tisa.goals.library.matmul import matmul_i8_i32
 
 target = gemmini.map_hardware(chip, mapping=mapping)
-selection = target.select(matmul_i8_i32, shape={"M": 3, "K": 3, "N": 3})
+selection = target.select(matmul, shape={"M": 3, "K": 3, "N": 3})
 if selection.winner is not None:
     print(selection.winner.schedule.name, selection.winner.estimate.cycles)
 ```
@@ -301,36 +303,32 @@ uv run python -m examples.gemmini.run
 
 ### Export a Gemmini kernel
 
-From the repository root, export either format or request both for the same fixed shape.
+From the repository root, export a C kernel for a fixed shape.
 
 ```bash
-uv run python -m examples.gemmini.run --shape 3 3 3 --emit-c matmul.c --emit-asm matmul.S
+uv run python -m examples.gemmini.run --shape 3 3 3 --emit-c matmul.c
 ```
 
-Both files define `void gemmini_matmul(const int8_t *A, const int8_t *B, int32_t *C)`.
-Link one implementation per executable. Pass dense row-major buffers with disjoint
-storage and a naturally aligned output. The function fences before returning.
-The C source uses the Gemmini SDK. Compile with a RISC-V GNU C compiler and
-the `gemmini-rocc-tests` root on the include path. The assembly uses RV64
-custom-3 instructions directly. The example targets a 2×2 weight-stationary
+The generated file defines `void gemmini_matmul(const int8_t *A, const int8_t *B, int32_t *C)`.
+Pass dense row-major buffers with disjoint storage and a naturally aligned
+output. The function fences before returning. Compile with a RISC-V GNU C
+compiler, the Gemmini SDK, and the parameter header for your simulator.
+Place that header at `include/gemmini_params.h` under `GEMMINI_CONFIG`.
+The example targets a 2×2 weight-stationary
 array, signed i8 inputs, full-width i32 accumulator reads, 32-bit local
 addresses, and FP32 identity scaling.
 
 ```bash
-riscv64-unknown-elf-gcc -march=rv64gc -mabi=lp64d -O2 -I"$GEMMINI_SDK" -c matmul.c -o matmul-c.o
-riscv64-unknown-elf-gcc -march=rv64gc -mabi=lp64d -c matmul.S -o matmul-asm.o
+riscv64-unknown-elf-gcc -march=rv64gc -mabi=lp64d -O2 \
+  -I"$GEMMINI_CONFIG" -I"$GEMMINI_SDK" -c matmul.c -o matmul.o
 ```
 
-The Python API exposes the shared command list so both writers can reuse it.
-The lowering binds host offsets to the caller's A, B and C pointers, maps each
-local tile slot to two rows, and packs each explicit preload into its two hardware operands.
+Call `schedule.export()` with a concrete shape to generate C. TISA renders the
+instruction templates using the ISA's export configuration.
 
 ```python
-from examples.gemmini.export import write_gemmini_asm, write_gemmini_c
-from examples.gemmini.lowering import lower_gemmini
 from examples.gemmini.schedule import matmul_weight_stationary
 
-commands = lower_gemmini(matmul_weight_stationary, shape={"M": 3, "K": 3, "N": 3})
-write_gemmini_c(commands, "matmul.c")
-write_gemmini_asm(commands, "matmul.S")
+shape = {"M": 3, "K": 3, "N": 3}
+matmul_weight_stationary.export("matmul.c", shape=shape, symbol="gemmini_matmul")
 ```

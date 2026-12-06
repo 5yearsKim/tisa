@@ -19,18 +19,12 @@ RV64_TARGET = {
 }
 
 
-def compile_kernel(compiler, sdk, params, work):
-    # gemmini.h includes "include/gemmini_params.h". Resolve it from the
-    # staging directory before looking in the SDK's default include tree.
-    include = work / "include"
-    include.mkdir()
-    shutil.copyfile(params, include / "gemmini_params.h")
-    kernel = work / "gemmini_matmul.o"
-    with as_file(NATIVE_SOURCES.joinpath("gemmini_matmul.c")) as source:
-        subprocess.run(
-            [compiler, *BUILD_FLAGS, f"-I{work}", f"-I{sdk}", "-c", source, "-o", kernel],
-            check=True,
-        )
+def compile_kernel(compiler, sdk, work, source):
+    kernel = work / f"{source.stem}.o"
+    subprocess.run(
+        [compiler, *BUILD_FLAGS, f"-I{work}", f"-I{sdk}", "-c", source, "-o", kernel],
+        check=True,
+    )
     return kernel
 
 
@@ -80,19 +74,20 @@ def run(args):
         as_file(NATIVE_SOURCES.joinpath("main.cc")) as driver,
     ):
         work = Path(temp)
+        # Stage the simulator's parameters ahead of the SDK's default header.
+        include = work / "include"
+        include.mkdir()
+        shutil.copyfile(args.params, include / "gemmini_params.h")
         link = [args.cxx, "-specs=htif.specs", *BUILD_FLAGS, "-Wl,--gc-sections"]
         elf = work / "sample.elf"
         if args.kernel_only:
-            kernel = compile_kernel(args.cc, args.gemmini_sdk, args.params, work)
+            with as_file(NATIVE_SOURCES.joinpath("gemmini_matmul.c")) as source:
+                kernel = compile_kernel(args.cc, args.gemmini_sdk, work, source)
             subprocess.run([*link, kernel, driver, "-o", elf], check=True)
             expected = "Gemmini matmul passed"
         else:
             executable, define_symbol, sources = build_model(args.shape, work)
-            kernels = []
-            for source in sources:
-                obj = source.with_suffix(".o")
-                subprocess.run([args.cc, *ARCH_FLAGS, "-c", source, "-o", obj], check=True)
-                kernels.append(obj)
+            kernels = [compile_kernel(args.cc, args.gemmini_sdk, work, source) for source in sources]
             dimensions = [f"-DGEMMINI_{dim}={size}" for dim, size in zip("MKN", args.shape, strict=True)]
 
             def link_model(path, objects, options):

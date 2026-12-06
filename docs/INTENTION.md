@@ -141,8 +141,9 @@ adapter should pass these checks using the same vendor packages as the first.
    compatibility against the requirements above. Record any parts of the
    milestone that still need verification and use them to plan the next pass.
 
-The StableHLO importer requests the shared matmul goal on both example
-targets. The TVM adapter reuses the Gemmini target and links the selected
+The StableHLO importer selects the portable matmul goal for the sample ISA
+and takes Gemmini's local matmul goal via `goal=matmul`. The TVM adapter
+reuses the Gemmini target and links the selected
 kernel into the Chipyard test. The integration checks aligned and partial
 tiles against a scalar reference on Chipyard and checks an out-of-range
 workload through TVM's CPU fallback. The sample ISA currently exercises
