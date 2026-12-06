@@ -14,5 +14,5 @@ def matmul_i8_i32(
 ) -> None:
     for i in range(M):
         for j in range(N):
-            dot = sum(tisa.i32(A[i, k]) * tisa.i32(B[k, j]) for k in range(K))
-            tisa.ensure(C[i, j] == tisa.wrap_i32(dot))
+            dot = sum(A[i, k] * B[k, j] for k in range(K))
+            tisa.ensure(C[i, j] == tisa.cast(dot, dtype="i32", overflow="wrap"))

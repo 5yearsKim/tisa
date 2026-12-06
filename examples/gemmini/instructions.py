@@ -133,8 +133,8 @@ def _write_product(
     product = tisa.matmul_int(left, right)
     result = tisa.select_tile(
         accumulate == ACCUMULATE,
-        tisa.wrap_i32(s.acc[output] + product),
-        tisa.wrap_i32(product),
+        tisa.cast(s.acc[output] + product, dtype="i32", overflow="wrap"),
+        tisa.cast(product, dtype="i32", overflow="wrap"),
     )
     s.acc.next[output] = tisa.write_if(mode == 1, result)
     s.output_mode.next[0] = tisa.scalar(0)
@@ -325,4 +325,6 @@ def loop_conv_ws() -> None:
         s.output_mode,
         s.accumulate,
     )
-    s.dram_i8.next[dst] = tisa.saturate_i8(tisa.dot_int(patch, weights))
+    s.dram_i8.next[dst] = tisa.cast(
+        tisa.dot_int(patch, weights), dtype="i8", overflow="saturate"
+    )

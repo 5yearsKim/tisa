@@ -268,6 +268,40 @@ class GoalScheduleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"counterexample at \$"):
             schedule_verifier.verify(replace(matmul_tiled, body=body), shape={"M": 1, "K": 1, "N": 1})
 
+    def test_cast_preserves_inner_wrap_and_saturates_to_i32(self):
+        @tisa.state
+        class Layout:
+            buf: tisa.i32[3]
+
+        isa = tisa.ISA("mixed_width_cast", state=Layout)
+
+        @isa.instruction
+        def cast_pair(src: tisa.u32, dst: tisa.u32):
+            s = tisa.get_state()
+            tisa.requires(src < 3, dst < 2)
+            narrowed = tisa.cast(s.buf[src], dtype="i8", overflow="wrap")
+            s.buf.next[dst] = tisa.cast(narrowed, dtype="i32", overflow="wrap")
+            s.buf.next[dst + 1] = tisa.cast(
+                s.buf[src] + tisa.tile_literal([2147483647]), dtype="i32", overflow="saturate"
+            )
+
+        @isa.goal
+        def converted(A: tisa.i32[1], *, C: tisa.i32[2]):
+            tisa.requires(A[0] >= 128, A[0] <= 255)
+            tisa.ensure(C[0] == A[0] - 256)
+            tisa.ensure(C[0] == tisa.cast(A[0], overflow="wrap", dtype="i8"))
+            tisa.ensure(C[1] == 2147483647)
+
+        @isa.schedule(implements=converted)
+        def convert(A, *, C):
+            s = tisa.get_state()
+            tisa.place(A, in_bank=s.buf)
+            tisa.place(C, in_bank=s.buf)
+            isa.cast_pair(tisa.base(A), tisa.base(C))
+
+        self.assertTrue(schedule_verifier.test(convert, inputs={"A": [128]}))
+        self.assertTrue(schedule_verifier.verify(convert))
+
     def test_symbolic_write_overflow_and_out_of_bounds(self):
         @tisa.state
         class Layout:
@@ -285,13 +319,15 @@ class GoalScheduleTest(unittest.TestCase):
         def double_wrapped(dst: tisa.u32):
             s = tisa.get_state()
             tisa.requires(dst <= 2)
-            s.buf.next[dst] = tisa.wrap_i32(s.buf[0] + s.buf[0])
+            s.buf.next[dst] = tisa.cast(s.buf[0] + s.buf[0], dtype="i32", overflow="wrap")
 
         @isa.goal
         def doubled(A: tisa.i32[1, 1], *, C: tisa.i32[1, 1]):
             for i in range(1):
                 for j in range(1):
-                    tisa.ensure(C[i, j] == tisa.wrap_i32(A[i, j] + A[i, j]))
+                    tisa.ensure(
+                        C[i, j] == tisa.cast(A[i, j] + A[i, j], dtype="i32", overflow="wrap")
+                    )
 
         @isa.schedule(implements=doubled)
         def wrapped(A, *, C):

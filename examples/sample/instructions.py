@@ -17,7 +17,9 @@ def slice_copy(dst: u32, src: u32, length: u32) -> None:
 def mma(c: u32, a: u32, b: u32) -> None:
     s = tisa.get_state()
     tisa.requires(c < 2, a < 2, b < 2)
-    s.acc.next[c] = tisa.wrap_i32(s.acc[c] + tisa.matmul_int(s.spad[a], s.spad[b]))
+    s.acc.next[c] = tisa.cast(
+        s.acc[c] + tisa.matmul_int(s.spad[a], s.spad[b]), dtype="i32", overflow="wrap"
+    )
 
 
 @sample.instruction

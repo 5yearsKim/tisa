@@ -13,6 +13,7 @@ from .nodes import (
     BankAccess,
     Binary,
     Call,
+    Cast,
     Choice,
     Comparison,
     Constant,
@@ -52,11 +53,6 @@ def call_arguments(
     if isinstance(node, Call) and node.name == name and len(node.arguments) == count:
         return node.arguments
     return None
-
-
-def signed_i32(value: ScalarValue) -> ScalarValue:
-    """Wrap an integer to the signed 32-bit range."""
-    return ((value + (1 << 31)) % (1 << 32)) - (1 << 31)
 
 
 def scalar(
@@ -147,6 +143,9 @@ def tile_alternatives(
             tile_alternatives(node.right, branches),
         ):
             yield Binary(left, node.op, right)
+    elif isinstance(node, Cast):
+        for operand in tile_alternatives(node.operand, branches):
+            yield Cast(operand, node.dtype, node.overflow)
     elif isinstance(node, Call) and node.name != "scalar":
         for arguments in product(
             *(tile_alternatives(arg, branches) for arg in node.arguments)

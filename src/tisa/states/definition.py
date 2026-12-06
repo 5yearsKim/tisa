@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from ..dtype import IntegerType
 from ..utils import validate_identifier
 
 
@@ -24,17 +25,15 @@ def dims(names: str) -> tuple[Dimension, ...]:
 
 @dataclass(frozen=True)
 class StateFieldType:
-    dtype: str
+    dtype: IntegerType
     shape: tuple[int | Dimension, ...] | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "dtype", IntegerType(self.dtype))
 
     def __getitem__(
         self, dimensions: int | Dimension | tuple[int | Dimension, ...]
     ) -> "StateFieldType":
         if self.shape is not None:
             raise ValueError("state field shape is already specified")
-        shape = dimensions if isinstance(dimensions, tuple) else (dimensions,)
-        return StateFieldType(self.dtype, shape)
-
-
-i8 = StateFieldType("i8")
-i32 = StateFieldType("i32")
+        return self.dtype[dimensions]

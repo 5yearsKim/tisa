@@ -5,33 +5,42 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from math import prod
 
-from ..evaluation import ConditionValue, ScalarValue, call_arguments, signed_i32
-from ..nodes import BankAccess, Binary, Expression, TileLiteral
+from ..dtype import IntegerType
+from ..evaluation import ConditionValue, ScalarValue, call_arguments
+from ..nodes import BankAccess, Binary, Cast, CastOverflow, Expression, TileLiteral
 from ..schedules.evaluation import Operand
-from ..states.access import ELEMENT_BYTES, Address
+from ..states.access import Address
 from ..states.definition import StateFieldType
 from .definition import InstructionDefinition
 from .operands import InstructionOperands
 
 
-def signed_limit(dtype: str) -> int:
-    return 1 << (8 * ELEMENT_BYTES[dtype] - 1)
-
-
-def check_element(value: ScalarValue, dtype: str) -> int:
-    limit = signed_limit(dtype)
-    if type(value) is not int or not -limit <= value < limit:
+def check_element(value: ScalarValue, dtype: IntegerType) -> int:
+    minimum, maximum = dtype.bounds
+    if type(value) is not int or not minimum <= value <= maximum:
         raise ValueError(f"{value!r} is outside {dtype}")
     return value
 
 
 class Simulation:
-    wrap = staticmethod(signed_i32)
     merge_scalar = None
 
+    @classmethod
+    def cast(
+        cls, value: ScalarValue, dtype: IntegerType, overflow: CastOverflow
+    ) -> ScalarValue:
+        minimum, maximum = dtype.bounds
+        if overflow == "wrap":
+            return cls._wrap(value, minimum, maximum - minimum + 1)
+        return cls._saturate(value, minimum, maximum)
+
     @staticmethod
-    def saturate_i8(value: int) -> int:
-        return min(127, max(-128, value))
+    def _wrap(value: ScalarValue, minimum: int, modulus: int) -> ScalarValue:
+        return (value - minimum) % modulus + minimum
+
+    @staticmethod
+    def _saturate(value: ScalarValue, minimum: int, maximum: int) -> ScalarValue:
+        return min(maximum, max(minimum, value))
 
     def __init__(self, fields: Mapping[str, StateFieldType] | type) -> None:
         self.fields = fields.__tisa_fields__ if isinstance(fields, type) else fields
@@ -106,7 +115,9 @@ class Simulation:
         if not condition:
             raise ValueError(message)
 
-    def _check_write(self, value: ScalarValue, dtype: str, address: Address) -> None:
+    def _check_write(
+        self, value: ScalarValue, dtype: IntegerType, address: Address
+    ) -> None:
         check_element(value, dtype)
 
     def _tile(
@@ -128,11 +139,10 @@ class Simulation:
                 [a + b for a, b in zip(x, y, strict=True)]
                 for x, y in zip(left, right, strict=True)
             ]
-        args = call_arguments(node, "saturate_i8", 1)
-        if args is not None:
+        if isinstance(node, Cast):
             return [
-                [self.saturate_i8(x) for x in row]
-                for row in self._tile(args[0], operands)
+                [self.cast(value, node.dtype, node.overflow) for value in row]
+                for row in self._tile(node.operand, operands)
             ]
         args = call_arguments(node, "dot_int", 2)
         if args is not None:
@@ -152,11 +162,6 @@ class Simulation:
             return [
                 [sum(a * b for a, b in zip(row, col)) for col in columns]
                 for row in left
-            ]
-        args = call_arguments(node, "wrap_i32", 1)
-        if args is not None:
-            return [
-                [self.wrap(x) for x in row] for row in self._tile(args[0], operands)
             ]
         for operation in ("crop_tile", "pad_tile"):
             args = call_arguments(node, operation, 3)

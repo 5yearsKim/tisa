@@ -8,10 +8,12 @@ from string import Formatter
 from types import FunctionType
 from typing import TYPE_CHECKING
 
+from ..dtype import IntegerType, u16, u32, u64
 from ..nodes import (
     BankAccess,
     Binary,
     Call,
+    Cast,
     Choice,
     Comparison,
     Expression,
@@ -21,7 +23,7 @@ from ..nodes import (
 from ..parser import ParsedFunction
 from ..utils import validate_identifier
 from .control import capture_body, capturing
-from .definition import GuardedWrite, InstructionDefinition, Width
+from .definition import GuardedWrite, InstructionDefinition
 
 if TYPE_CHECKING:
     from ..isa import ISA
@@ -50,7 +52,8 @@ def compile_instruction(
                 inspect.Parameter.KEYWORD_ONLY,
             )
             or parameter.default is not inspect.Parameter.empty
-            or not isinstance(parameter.annotation, Width)
+            or not isinstance(parameter.annotation, IntegerType)
+            or parameter.annotation not in (u16, u32, u64)
         ):
             raise TypeError(
                 f"{name}.{parameter.name}: expected a required u16/u32/u64 operand"
@@ -80,7 +83,9 @@ def compile_instruction(
     return definition
 
 
-def validate_c_template(name: str, template: str, operands: dict[str, Width]) -> None:
+def validate_c_template(
+    name: str, template: str, operands: dict[str, IntegerType]
+) -> None:
     if not isinstance(template, str) or not template.strip():
         raise TypeError(f"{name}: c must be a nonempty template string")
     try:
@@ -131,6 +136,8 @@ def bank_reads(
         case Call(_, arguments):
             for argument in arguments:
                 yield from bank_reads(argument)
+        case Cast(operand=operand):
+            yield from bank_reads(operand)
         case GuardedWrite(condition, value):
             yield from bank_reads(condition)
             yield from bank_reads(value)

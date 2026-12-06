@@ -18,5 +18,5 @@ def operands(expression: Expression) -> Iterator[Expression]:
         case Binary(left, _, right):
             yield from operands(left)
             yield from operands(right)
-        case Cast(_, operand) | Sum(_, _, operand):
+        case Cast(operand=operand) | Sum(_, _, operand):
             yield from operands(operand)

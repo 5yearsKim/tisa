@@ -9,9 +9,35 @@ from tisa.parser import TisaParser
 
 
 class CommandTest(unittest.TestCase):
+    def test_state_operands_and_casts_share_integer_types(self):
+        @tisa.state
+        class Layout:
+            buf: tisa.i32[1]
+
+        isa = tisa.ISA("shared_types", state=Layout)
+
+        @isa.instruction
+        def encode(value: tisa.Width.U32):
+            tisa.requires(value <= 1)
+
+        cast = tisa.cast(tisa.tile_literal([1]), dtype="i32", overflow="wrap")
+        self.assertIs(cast.dtype, Layout.buf.dtype)
+        self.assertIs(Layout.buf.dtype, tisa.IntegerType.I32)
+        self.assertIs(isa._instructions["encode"].operands["value"], tisa.u32)
+        self.assertEqual(tisa.i32.bounds, (-(1 << 31), (1 << 31) - 1))
+        self.assertEqual(tisa.u32.bounds, (0, (1 << 32) - 1))
+        self.assertEqual(tisa.i32.bytes, tisa.u32.bytes)
+        for dtype in tisa.IntegerType:
+            with self.subTest(dtype=dtype):
+                self.assertIs(dtype[1].dtype, dtype)
+                self.assertIs(
+                    tisa.cast(tisa.tile_literal([1]), dtype=dtype.value, overflow="wrap").dtype,
+                    dtype,
+                )
+
     def test_command_contexts_and_exports(self):
         self.assertEqual(COMMAND_CONTEXTS["requires"], set(Part))
-        self.assertEqual(COMMAND_CONTEXTS["wrap_i32"], {Part.GOAL, Part.INSTRUCTION})
+        self.assertEqual(COMMAND_CONTEXTS["cast"], {Part.GOAL, Part.INSTRUCTION})
         self.assertEqual(
             {name for name, parts in COMMAND_CONTEXTS.items() if Part.SCHEDULE in parts},
             {"base", "get_state", "may_overwrite", "named", "place", "requires"},
@@ -19,6 +45,15 @@ class CommandTest(unittest.TestCase):
         self.assertNotIn("cycles", COMMAND_CONTEXTS)
         for name in COMMAND_CONTEXTS:
             self.assertIs(getattr(commands, name), getattr(tisa, name))
+
+    def test_cast_rejects_unknown_options(self):
+        def bad_goal(A: tisa.i32[1], *, C: tisa.i32[1]):
+            tisa.ensure(C[0] == tisa.cast(A[0], dtype="i16", overflow="wrap"))
+
+        with self.assertRaisesRegex(ValueError, "unsupported cast dtype 'i16'"):
+            tisa.portable_goal("test.bad_cast")(bad_goal)
+        with self.assertRaisesRegex(ValueError, "unsupported cast overflow 'clamp'"):
+            tisa.cast(tisa.tile_literal([1]), dtype="i8", overflow="clamp")
 
     def test_canonical_namespace_and_import_aliases(self):
         def body(i):

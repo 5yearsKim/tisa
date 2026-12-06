@@ -4,6 +4,7 @@ import inspect
 from types import MappingProxyType
 from typing import TypeVar
 
+from ..dtype import IntegerType
 from ..utils import validate_identifier
 from .definition import StateFieldType
 
@@ -33,7 +34,10 @@ def state(cls: StateClass) -> StateClass:
     """Declare a state layout from ordered, shape-annotated class fields."""
     if not isinstance(cls, type):
         raise TypeError("@tisa.state expects a class")
-    fields = inspect.get_annotations(cls, eval_str=True)
+    fields = {
+        name: StateFieldType(layout) if isinstance(layout, IntegerType) else layout
+        for name, layout in inspect.get_annotations(cls, eval_str=True).items()
+    }
     if not fields:
         raise ValueError(f"{cls.__name__}: declare at least one state field")
     for name, layout in fields.items():

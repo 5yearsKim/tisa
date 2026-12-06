@@ -8,7 +8,7 @@ from collections.abc import Iterable, Mapping
 from types import FunctionType
 from typing import TYPE_CHECKING
 
-from ..commands import Part, cycles
+from ..commands import Part, cycles, resolve_cast_dtype
 from ..nodes import Binary, Cast, Comparison, Constant, Element, Name, Sum
 from ..parser import ParsedFunction, TisaParser
 from ..parser.operators import ARITHMETIC, COMPARISONS
@@ -42,7 +42,6 @@ def compile_goal(
             )
             or parameter.default is not parameter.empty
             or not isinstance(layout, StateFieldType)
-            or layout.dtype not in ("i8", "i32")
             or layout.shape is None
         ):
             raise source.error(
@@ -181,13 +180,38 @@ class GoalBody:
             return Constant(node.value)
         if isinstance(node, ast.Subscript):
             return self.tensor_element(node)
-        if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
-            command = self.source.command(node)
-            if command in ("i32", "wrap_i32", "saturate_i8"):
-                return Cast(command, self.expression(node.args[0]))
-            if self.source.is_builtin(node.func, "sum", self.local_names):
+        if isinstance(node, ast.Call):
+            if self.source.command(node) == "cast":
+                return self.cast(node)
+            if (
+                len(node.args) == 1
+                and not node.keywords
+                and self.source.is_builtin(node.func, "sum", self.local_names)
+            ):
                 return self.reduction(node.args[0])
         raise self.source.error(node, "unsupported goal expression")
+
+    def cast(self, node: ast.Call) -> Cast:
+        options = {
+            option.arg: option.value.value
+            for option in node.keywords
+            if isinstance(option.value, ast.Constant)
+            and isinstance(option.value.value, str)
+        }
+        if (
+            len(node.args) != 1
+            or len(node.keywords) != 2
+            or options.keys() != {"dtype", "overflow"}
+        ):
+            raise self.source.error(
+                node, 'expected cast(value, dtype="...", overflow="...")'
+            )
+        overflow = options["overflow"]
+        try:
+            dtype = resolve_cast_dtype(options["dtype"], overflow)
+        except ValueError as error:
+            raise self.source.error(node, str(error)) from error
+        return Cast(self.expression(node.args[0]), dtype, overflow)
 
     def reduction(self, node: ast.expr) -> Sum:
         if not isinstance(node, ast.GeneratorExp) or len(node.generators) != 1:

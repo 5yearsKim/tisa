@@ -6,9 +6,18 @@ from collections.abc import Callable, Sequence
 from enum import Enum
 from typing import TYPE_CHECKING, NoReturn, TypeVar
 
-from .nodes import BankAccess, Call, Choice, Expression, TileChoice, TileLiteral
+from .dtype import IntegerType
+from .nodes import (
+    BankAccess,
+    Call,
+    Cast,
+    CastOverflow,
+    Choice,
+    Expression,
+    TileChoice,
+    TileLiteral,
+)
 from .states import Grid, Location, StateFieldType
-from .states import i32 as i32
 
 if TYPE_CHECKING:
     from .goals.definition import Tensor
@@ -22,8 +31,7 @@ class Part(Enum):
     INSTRUCTION = "instruction"
 
 
-# i32 is a field type in annotations and a cast when called in a goal body.
-COMMAND_CONTEXTS: dict[str, frozenset[Part]] = {"i32": frozenset({Part.GOAL})}
+COMMAND_CONTEXTS: dict[str, frozenset[Part]] = {}
 Command = TypeVar("Command", bound=Callable[..., object])
 
 
@@ -173,19 +181,27 @@ def dot_int(a: Expression | Location, b: Expression | Location) -> Call:
     return Call("dot_int", (tile_node(a), tile_node(b)))
 
 
+def resolve_cast_dtype(dtype: object, overflow: object) -> IntegerType:
+    if not isinstance(dtype, str):
+        raise ValueError(f"unsupported cast dtype {dtype!r}")
+    try:
+        integer_type = IntegerType(dtype)
+    except ValueError as error:
+        raise ValueError(f"unsupported cast dtype {dtype!r}") from error
+    if not isinstance(overflow, str) or overflow not in ("wrap", "saturate"):
+        raise ValueError(f"unsupported cast overflow {overflow!r}")
+    return integer_type
+
+
 @valid_in(Part.GOAL, Part.INSTRUCTION)
-def saturate_i8(value: Expression | Location) -> Call:
-    """Clamp each element to the signed 8-bit range."""
+def cast(
+    value: Expression | Location, /, *, dtype: str, overflow: CastOverflow
+) -> Cast:
+    """Convert each integer to a dtype by wrapping or saturating on overflow."""
     from .instructions.validation import tile_node
 
-    return Call("saturate_i8", (tile_node(value),))
-
-
-@valid_in(Part.GOAL, Part.INSTRUCTION)
-def wrap_i32(value: Expression | Location) -> Call:
-    from .instructions.validation import tile_node
-
-    return Call("wrap_i32", (tile_node(value),))
+    integer_type = resolve_cast_dtype(dtype, overflow)
+    return Cast(tile_node(value), integer_type, overflow)
 
 
 @valid_in(Part.INSTRUCTION)

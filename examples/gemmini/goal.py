@@ -18,8 +18,8 @@ def matmul(
 ) -> None:
     for i in range(M):
         for j in range(N):
-            dot = sum(tisa.i32(A[i, k]) * tisa.i32(B[k, j]) for k in range(K))
-            tisa.ensure(C[i, j] == tisa.wrap_i32(dot))
+            dot = sum(A[i, k] * B[k, j] for k in range(K))
+            tisa.ensure(C[i, j] == tisa.cast(dot, dtype="i32", overflow="wrap"))
 
 
 H, W, OH, OW = tisa.dims("H W OH OW")
@@ -32,7 +32,6 @@ def conv2d(X: tisa.i8[H, W], F: tisa.i8[K, K], *, Y: tisa.i8[OH, OW]) -> None:
     for y in range(OH):
         for x in range(OW):
             dot = sum(
-                sum(tisa.i32(X[y + r, x + c]) * tisa.i32(F[r, c]) for c in range(K))
-                for r in range(K)
+                sum(X[y + r, x + c] * F[r, c] for c in range(K)) for r in range(K)
             )
-            tisa.ensure(Y[y, x] == tisa.saturate_i8(dot))
+            tisa.ensure(Y[y, x] == tisa.cast(dot, dtype="i8", overflow="saturate"))

@@ -2,25 +2,18 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from enum import Enum
 from inspect import Signature
 from typing import TYPE_CHECKING
 
+from ..dtype import IntegerType
 from ..nodes import BankAccess, Expression
 
 if TYPE_CHECKING:
     from ..isa import ISA
 
 
-class Width(Enum):
-    U16 = "u16"
-    U32 = "u32"
-    U64 = "u64"
-
-
-u16 = Width.U16
-u32 = Width.U32
-u64 = Width.U64
+# Compatibility spelling for operand type constants.
+Width = IntegerType
 
 
 @dataclass(frozen=True)
@@ -33,7 +26,7 @@ class GuardedWrite:
 class InstructionDefinition:
     isa: "ISA"
     name: str
-    operands: dict[str, Width]
+    operands: dict[str, IntegerType]
     predicates: list[Expression] = field(default_factory=list)
     branches: list["InstructionBranch"] = field(default_factory=list)
     reads: list[BankAccess] = field(default_factory=list)

@@ -37,14 +37,15 @@ class InstructionOperands:
         self.scalar_reads = set()
         self.values = {}
         self.slots = {}
-        for (name, width), operand in zip(
+        for (name, dtype), operand in zip(
             definition.operands.items(), operands, strict=True
         ):
             if isinstance(operand, TileSlot):
                 self.slots[name] = operand
                 operand = operand.index
-            if not 0 <= operand < 1 << int(width.value[1:]):
-                raise ValueError(f"operand {name!r} is outside {width.value}")
+            minimum, maximum = dtype.bounds
+            if not minimum <= operand <= maximum:
+                raise ValueError(f"operand {name!r} is outside {dtype}")
             self.values[name] = operand
 
     def active_blocks(

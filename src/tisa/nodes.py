@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Literal
+
+from .dtype import IntegerType
+
+CastOverflow = Literal["wrap", "saturate"]
 
 
 def element_name(name: str, coordinates: Iterable[object]) -> str:
@@ -48,11 +53,12 @@ class Binary:
 
 @dataclass(frozen=True)
 class Cast:
-    name: str
     operand: Expression
+    dtype: IntegerType
+    overflow: CastOverflow
 
     def __str__(self) -> str:
-        return f"{self.name}({self.operand})"
+        return f"cast({self.operand}, dtype={self.dtype.value!r}, overflow={self.overflow!r})"
 
 
 @dataclass(frozen=True)

@@ -8,16 +8,17 @@ from dataclasses import dataclass
 from math import prod
 from typing import TYPE_CHECKING
 
+from ..dtype import IntegerType
 from ..evaluation import bank_selection, call_arguments, tile_alternatives
 from ..goal_achiever import GoalAchiever, SelectionResult
 from ..goals.definition import GoalDefinition
 from ..instructions.definition import GuardedWrite, InstructionDefinition
 from ..instructions.operands import InstructionOperands
 from ..instructions.simulation import check_element
-from ..nodes import BankAccess, Binary, Expression, TileLiteral
+from ..nodes import BankAccess, Binary, Cast, Expression, TileLiteral
 from ..schedules.definition import ScheduleDefinition
 from ..schedules.evaluation import Operand, expand_schedule, place_tensors
-from ..states.access import ELEMENT_BYTES, Access, Address
+from ..states.access import Access, Address
 from .definition import MacArray, Memory
 
 if TYPE_CHECKING:
@@ -70,9 +71,7 @@ class Target:
                     raise ValueError(f"{name!r} is not a state bank on {isa.name}")
                 self._memories[name] = resource
                 layout = self._fields[name]
-                reserved[resource] += (
-                    prod(layout.shape or ()) * ELEMENT_BYTES[layout.dtype]
-                )
+                reserved[resource] += prod(layout.shape or ()) * layout.dtype.bytes
             else:
                 definition = isa._instructions.get(name)
                 if definition is None:
@@ -107,10 +106,8 @@ class Target:
             )
         for dst, operation in products:
             inputs = operation.inputs
-            output_dtype = (
-                "i8" if operation.saturated else array.accumulator_dtype.dtype
-            )
-            expected = (array.input_dtype.dtype, array.input_dtype.dtype, output_dtype)
+            output_dtype = operation.output_dtype or array.accumulator_dtype
+            expected = (array.input_dtype, array.input_dtype, output_dtype)
             actual = tuple(
                 self._fields[bank_selection(view)[0]].dtype for view in (*inputs, dst)
             )
@@ -308,7 +305,7 @@ class Target:
 
     def _transfer_cycles(self, access: Access, *, write: bool) -> int:
         memory = self._memory(access.bank)
-        row_bytes = access.columns * ELEMENT_BYTES[access.dtype]
+        row_bytes = access.columns * access.dtype.bytes
         if not row_bytes:
             return 0
         bandwidth = memory.bandwidth_bytes_per_cycle
@@ -339,23 +336,20 @@ class MacExpression:
     kind: str
     inputs: tuple[Expression, ...]
     accumulator: Expression | None = None
-    saturated: bool = False
+    output_dtype: IntegerType | None = None
 
 
 def _mac_expression(value: Expression) -> MacExpression | None:
-    saturated = call_arguments(value, "saturate_i8", 1)
-    if saturated is not None:
-        value = saturated[0]
-    wrap = call_arguments(value, "wrap_i32", 1)
-    if wrap is not None:
-        value = wrap[0]
+    output_dtype = value.dtype if isinstance(value, Cast) else None
+    while isinstance(value, Cast):
+        value = value.operand
     for kind in ("matmul_int", "dot_int"):
         args = call_arguments(value, kind, 2)
         if args is not None:
-            return MacExpression(kind, args, saturated=saturated is not None)
+            return MacExpression(kind, args, output_dtype=output_dtype)
     if isinstance(value, Binary) and value.op == "+":
         for product, acc in ((value.left, value.right), (value.right, value.left)):
             args = call_arguments(product, "matmul_int", 2)
             if args is not None:
-                return MacExpression("matmul_int", args, acc, saturated is not None)
+                return MacExpression("matmul_int", args, acc, output_dtype)
     return None

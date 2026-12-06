@@ -8,6 +8,7 @@ from ..nodes import (
     BankAccess,
     Binary,
     Call,
+    Cast,
     Choice,
     Comparison,
     Constant,
@@ -92,8 +93,8 @@ def is_tile(value: object, scope: InstructionDefinition | None = None) -> bool:
             )
         case Call("scalar", (arg,)):
             return is_index(arg, scope)
-        case Call("wrap_i32" | "saturate_i8", (arg,)):
-            return is_tile(arg, scope)
+        case Cast(operand=operand):
+            return is_tile(operand, scope)
         case Call("matmul_int" | "dot_int", (left, right)):
             return is_tile(left, scope) and is_tile(right, scope)
         case Call(

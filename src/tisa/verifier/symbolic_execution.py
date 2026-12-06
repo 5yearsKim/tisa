@@ -7,9 +7,10 @@ from collections.abc import Mapping, Sequence
 import z3
 from z3.z3util import get_vars
 
-from ..evaluation import ConditionValue, ScalarValue, signed_i32
+from ..dtype import IntegerType
+from ..evaluation import ConditionValue, ScalarValue
 from ..goals.evaluation import GoalCheck
-from ..instructions.simulation import Simulation, signed_limit
+from ..instructions.simulation import Simulation
 from ..schedules.evaluation import NestedTensor
 from ..states.access import Address
 from ..states.definition import StateFieldType
@@ -19,16 +20,16 @@ class VerificationInconclusive(RuntimeError):
     """Verification could not establish or refute the contract."""
 
 
-def _without_inner_i32_modulo(value: z3.ArithRef) -> z3.ArithRef:
-    """Return a congruent expression for use inside an outer i32 wrap."""
+def _without_inner_modulo(value: z3.ArithRef, modulus: int) -> z3.ArithRef:
+    """Return a congruent expression for use inside an outer wrap."""
     kind = value.decl().kind()
     if kind == z3.Z3_OP_MOD:
-        modulus = value.arg(1)
-        if z3.is_int_value(modulus) and modulus.as_long() == 1 << 32:
-            return _without_inner_i32_modulo(value.arg(0))
+        inner_modulus = value.arg(1)
+        if z3.is_int_value(inner_modulus) and inner_modulus.as_long() == modulus:
+            return _without_inner_modulo(value.arg(0), modulus)
     if kind in (z3.Z3_OP_ADD, z3.Z3_OP_SUB, z3.Z3_OP_MUL, z3.Z3_OP_UMINUS):
         return value.decl()(
-            *(_without_inner_i32_modulo(arg) for arg in value.children())
+            *(_without_inner_modulo(arg, modulus) for arg in value.children())
         )
     return value
 
@@ -51,29 +52,31 @@ class SymbolicExecution(Simulation):
             ]
             self.initial[bank] = values
             self.banks[bank] = values.copy()
-            limit = signed_limit(field.dtype)
+            minimum, maximum = field.dtype.bounds
             for value in values:
-                self._solver.add(-limit <= value, value < limit)
+                self._solver.add(minimum <= value, value <= maximum)
 
     def _clobber_value(self, bank: str) -> ScalarValue:
         value = z3.FreshInt(f"clobbered_{bank}", ctx=self.context)
-        limit = signed_limit(self.fields[bank].dtype)
-        self._solver.add(-limit <= value, value < limit)
+        minimum, maximum = self.fields[bank].dtype.bounds
+        self._solver.add(minimum <= value, value <= maximum)
         return value
 
     @staticmethod
-    def saturate_i8(value: ScalarValue) -> ScalarValue:
+    def _saturate(value: ScalarValue, minimum: int, maximum: int) -> ScalarValue:
         if type(value) is int:
-            return Simulation.saturate_i8(value)
-        return z3.If(value < -128, -128, z3.If(value > 127, 127, value))
+            return Simulation._saturate(value, minimum, maximum)
+        return z3.If(value < minimum, minimum, z3.If(value > maximum, maximum, value))
 
     @staticmethod
-    def wrap(value: ScalarValue) -> ScalarValue:
+    def _wrap(value: ScalarValue, minimum: int, modulus: int) -> ScalarValue:
         if type(value) is int:
-            return signed_i32(value)
+            return Simulation._wrap(value, minimum, modulus)
         # Modular arithmetic makes earlier wraps redundant inside +, - and *.
-        value = _without_inner_i32_modulo(value)
-        return z3.simplify(signed_i32(value), som=True, sort_sums=True)
+        value = _without_inner_modulo(value, modulus)
+        return z3.simplify(
+            Simulation._wrap(value, minimum, modulus), som=True, sort_sums=True
+        )
 
     @staticmethod
     def select_value(index: z3.ArithRef, choices: Sequence[ScalarValue]) -> ScalarValue:
@@ -105,14 +108,18 @@ class SymbolicExecution(Simulation):
                 f"{message}; counterexample: {_initial_values(model, violation)}"
             )
 
-    def require_range(self, value: ScalarValue, dtype: str, message: str) -> None:
-        limit = signed_limit(dtype)
+    def require_range(
+        self, value: ScalarValue, dtype: IntegerType, message: str
+    ) -> None:
+        minimum, maximum = dtype.bounds
         if type(value) is int:
-            self.require(-limit <= value < limit, message)
+            self.require(minimum <= value <= maximum, message)
         else:
-            self.require(z3.And(-limit <= value, value < limit), message)
+            self.require(z3.And(minimum <= value, value <= maximum), message)
 
-    def _check_write(self, value: ScalarValue, dtype: str, address: Address) -> None:
+    def _check_write(
+        self, value: ScalarValue, dtype: IntegerType, address: Address
+    ) -> None:
         self.require_range(value, dtype, f"value outside {dtype} at {address}")
 
     def negate(self, condition: ConditionValue) -> z3.BoolRef:

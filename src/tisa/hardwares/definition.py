@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ..states.definition import StateFieldType, i8, i32
+from ..dtype import IntegerType
 
 
 def _check_integer(name: str, value: int, minimum: int) -> None:
@@ -33,11 +33,14 @@ class Memory:
 class MacArray:
     """An integer multiply-accumulate array with a sustained MAC rate."""
 
-    input_dtype: StateFieldType
-    accumulator_dtype: StateFieldType
+    input_dtype: IntegerType
+    accumulator_dtype: IntegerType
     macs_per_cycle: int
 
     def __post_init__(self) -> None:
-        if self.input_dtype not in (i8, i32) or self.accumulator_dtype not in (i8, i32):
-            raise ValueError("MAC array dtypes must be unshaped tisa.i8 or tisa.i32")
+        if any(
+            not isinstance(dtype, IntegerType)
+            for dtype in (self.input_dtype, self.accumulator_dtype)
+        ):
+            raise ValueError("MAC array dtypes must be unshaped TISA integer types")
         _check_integer("macs_per_cycle", self.macs_per_cycle, 1)

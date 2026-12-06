@@ -55,12 +55,10 @@ def evaluate(
             return _OPERATORS[op](
                 evaluate(left, values, indices), evaluate(right, values, indices)
             )
-        case Cast("saturate_i8", operand):
-            return values.execution.saturate_i8(evaluate(operand, values, indices))
-        case Cast(_, operand):
-            value = evaluate(operand, values, indices)
-            # All supported tensor elements already fit in signed i32.
-            return value if isinstance(operand, Element) else values.wrap(value)
+        case Cast(operand, dtype, overflow):
+            return values.execution.cast(
+                evaluate(operand, values, indices), dtype, overflow
+            )
         case Sum(index, upper, term):
             stop = evaluate(upper, values, indices)
             return sum(
@@ -77,7 +75,6 @@ class GoalEvaluation:
     ) -> None:
         self.execution = execution
         self.tensors = dict(inputs)
-        self.wrap = execution.wrap
 
     def read(self, name: str, coordinates: tuple[ScalarValue, ...]) -> ScalarValue:
         def gather(

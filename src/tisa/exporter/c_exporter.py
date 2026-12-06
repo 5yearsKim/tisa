@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..schedules.evaluation import TileSlot, expand_schedule, place_tensors
-from ..states.access import ELEMENT_BYTES
 from ..states.definition import StateFieldType
 from ..utils import validate_identifier
 from .operands import ExportCall, ExportOperand, Pointer, PrepareCalls, slot_address
@@ -51,8 +50,9 @@ class CExporter:
         parameters = []
         for tensor in (*schedule.goal.inputs, *schedule.goal.outputs):
             qualifier = "const " if tensor.name in inputs else ""
-            bits = 8 * ELEMENT_BYTES[tensor.layout.dtype]
-            parameters.append(f"{qualifier}int{bits}_t *{tensor.name}")
+            dtype = tensor.layout.dtype
+            c_type = f"{'int' if dtype.signed else 'uint'}{dtype.bits}_t"
+            parameters.append(f"{qualifier}{c_type} *{tensor.name}")
         lines = ["#include <stdint.h>", ""]
         if self.preamble:
             lines.extend([self.preamble, ""])

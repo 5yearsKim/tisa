@@ -42,7 +42,7 @@ class GemminiTest(unittest.TestCase):
     def test_export_uses_the_schedules_goal_signature(self):
         @gemmini.goal
         def square_value(X: tisa.i8[1], *, Y: tisa.i32[1]):
-            tisa.ensure(Y[0] == tisa.i32(X[0]) * tisa.i32(X[0]))
+            tisa.ensure(Y[0] == X[0] * X[0])
 
         @gemmini.schedule(implements=square_value)
         def square_kernel(X, *, Y):

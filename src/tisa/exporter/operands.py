@@ -6,7 +6,6 @@ from math import prod
 from typing import TYPE_CHECKING
 
 from ..schedules.evaluation import Operand, PlacedTensor, TileSlot
-from ..states.access import ELEMENT_BYTES
 from ..states.definition import StateFieldType
 
 if TYPE_CHECKING:
@@ -39,7 +38,7 @@ def tensor_pointer(
     stride: int,
 ) -> Pointer:
     """Find the tensor containing a rectangular transfer at a bank byte address."""
-    width = ELEMENT_BYTES[fields[bank].dtype]
+    width = fields[bank].dtype.bytes
     if (
         rows < 1
         or cols < 1

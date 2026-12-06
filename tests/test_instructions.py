@@ -40,6 +40,42 @@ class DefinitionTest(unittest.TestCase):
         self.assertIn("void kernel(const int8_t *A, int8_t *C)", source)
         self.assertIn("load(32);", source)
 
+    def test_unsigned_tensor_casts_verify_and_export(self):
+        @tisa.state
+        class Layout:
+            src: tisa.i32[1]
+            dst: tisa.u16[2]
+
+        isa = tisa.ISA("unsigned_cast", state=Layout, c_exporter=tisa.CExporter())
+
+        @isa.instruction(c="cast_pair({src}, {dst});")
+        def cast_pair(src: tisa.u16, dst: tisa.u16):
+            s = tisa.get_state()
+            tisa.requires(src == 0, dst == 0)
+            s.dst.next[dst] = tisa.cast(s.src[src], dtype="u16", overflow="wrap")
+            s.dst.next[dst + 1] = tisa.cast(s.src[src], dtype="u16", overflow="saturate")
+
+        @isa.goal
+        def converted(A: tisa.i32[1], *, C: tisa.u16[2]):
+            tisa.requires(A[0] == -1)
+            tisa.ensure(C[0] == 65535, C[1] == 0)
+            tisa.ensure(C[0] == tisa.cast(A[0], dtype="u16", overflow="wrap"))
+
+        @isa.schedule(implements=converted)
+        def convert(A, *, C):
+            s = tisa.get_state()
+            tisa.place(A, in_bank=s.src)
+            tisa.place(C, in_bank=s.dst)
+            isa.cast_pair(tisa.base(A), tisa.base(C))
+
+        verifier = tisa.ScheduleVerifier()
+        self.assertTrue(verifier.test(convert, inputs={"A": [-1]}))
+        self.assertTrue(verifier.verify(convert))
+        with TemporaryDirectory() as work:
+            path = Path(work) / "convert.c"
+            convert.export(path, shape={})
+            self.assertIn("void convert(const int32_t *A, uint16_t *C)", path.read_text())
+
     def test_c_template_validates_operands(self):
         isa = tisa.ISA("test")
 
@@ -134,7 +170,7 @@ class DefinitionTest(unittest.TestCase):
         self.assertIsNone(isa.state.counter.shape)
         self.assertEqual(isa.state.buf.shape, (1,))
         self.assertEqual(isa.state.tile.shape, (2, 3))
-        self.assertEqual(isa.state.tile.dtype, "i8")
+        self.assertIs(isa.state.tile.dtype, tisa.i8)
 
     def test_state_requires_a_decorated_class(self):
         with self.assertRaisesRegex(TypeError, "state must be a class"):
@@ -180,7 +216,7 @@ class DefinitionTest(unittest.TestCase):
             s.reg.next[0] = tisa.scalar(dst)
             s.buf.next[dst] = tisa.select_tile(
                 value == 0, tisa.tile_literal([-7]),
-                tisa.wrap_i32(s.buf[offset] + tisa.tile_literal([3])),
+                tisa.cast(s.buf[offset] + tisa.tile_literal([3]), dtype="i32", overflow="wrap"),
             )
 
         simulation = Simulation(isa.state)
@@ -254,8 +290,10 @@ class DefinitionTest(unittest.TestCase):
         def decrement(a: tisa.u32):
             s = tisa.get_state()
             tisa.requires(Comparison(Name("a"), "<", Constant(2)))
-            s.buf.next[a] = tisa.wrap_i32(
-                Binary(BankAccess("buf", Name("a")), "+", TileLiteral(((-2,),)))
+            s.buf.next[a] = tisa.cast(
+                Binary(BankAccess("buf", Name("a")), "+", TileLiteral(((-2,),))),
+                dtype="i32",
+                overflow="wrap",
             )
 
         simulation = Simulation(isa.state)
@@ -327,9 +365,12 @@ class DefinitionTest(unittest.TestCase):
         def compute(a: tisa.u32):
             s = tisa.get_state()
             tisa.requires(a == 0)
-            s.tile.next[0] = tisa.wrap_i32(tisa.matmul_int(
-                s.tile[0] + literal, tisa.tile_literal([1, 0], [0, 1])
-            ) + (literal + literal))
+            s.tile.next[0] = tisa.cast(
+                tisa.matmul_int(s.tile[0] + literal, tisa.tile_literal([1, 0], [0, 1]))
+                + (literal + literal),
+                dtype="i32",
+                overflow="wrap",
+            )
 
         simulation = Simulation(isa.state)
         simulation.execute(isa._instructions["compute"], [0])
@@ -358,7 +399,7 @@ class DefinitionTest(unittest.TestCase):
                 tile = s.buf[1]
             else:
                 tile = s.buf[2]
-            s.buf.next[offset] = tisa.wrap_i32(tile + s.buf[0])
+            s.buf.next[offset] = tisa.cast(tile + s.buf[0], dtype="i32", overflow="wrap")
 
         simulation = Simulation(isa.state)
         instruction = isa._instructions["update"]

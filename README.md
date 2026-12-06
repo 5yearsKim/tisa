@@ -46,6 +46,10 @@ sample = tisa.ISA("sample", state=SampleState)
 
 All dimensions are positive, concrete integers. The ISA uses this layout for
 field lookup in instructions, simulation, and schedule verification.
+`tisa.i8`, `tisa.i32`, `tisa.u16`, `tisa.u32`, and `tisa.u64` share the
+`IntegerType` definitions in `tisa.dtype`. State fields and goal tensors accept
+all five types and expose the enum member as `.dtype`. Instruction operands
+use `u16`, `u32`, and `u64`.
 
 | Annotation | Layout |
 | --- | --- |
@@ -110,10 +114,12 @@ by name, for example `s.spad[a]` and `s.acc.next[c]`.
 - Read the incoming state with `bank[index]` or `bank[start:stop]`. Assign to
   `bank.next[...]` to define an outgoing value. TISA evaluates the equations
   against the incoming state and commits them together.
-- Tile expressions support addition, `tisa.matmul_int`, and `tisa.wrap_i32`.
+- Tile expressions support addition and `tisa.matmul_int`.
   `tisa.dot_int` reduces the elementwise products of two equally shaped tiles
-  to one scalar tile. `tisa.saturate_i8` clamps results to signed int8 in
-  instructions and goals.
+  to one scalar tile. In instructions and goals, use
+  `tisa.cast(value, dtype="i32", overflow="wrap")` for signed wraparound or
+  `tisa.cast(value, dtype="i8", overflow="saturate")` to clamp to the destination
+  range. Both modes accept any registered dtype name, including `"u16"`.
   Simulation and schedule verification check bank names, shapes, bounds, and
   optional write bounds at each invocation.
 - Use `s.reg.next[index] = tisa.scalar(value)` to write a scalar register.
@@ -163,7 +169,7 @@ condition that resolves from operands or configured registers.
 
 Define a portable goal with `@tisa.portable_goal("vendor.operation")`.
 Declare inputs before `*` and one or more named outputs after it. Each tensor
-has its own shape and signed element type. A scalar uses `tisa.i32[()]`
+has its own shape and integer dtype. A scalar uses `tisa.i32[()]`
 and is read as `index[()]`.
 
 Use `tisa.requires` to describe valid shapes or input values. Use
@@ -218,7 +224,7 @@ schedule_verifier = tisa.ScheduleVerifier()
 schedule_verifier.verify(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 ```
 
-Use the same verifier to test a concrete case with supplied signed integer
+Use the same verifier to test a concrete case with supplied integer
 tensors. Each test starts the other bank elements at one.
 
 ```python

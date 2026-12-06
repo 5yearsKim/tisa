@@ -38,12 +38,12 @@ def copy(dst: tisa.u16, src: tisa.u16):
 def add(dst: tisa.u16, src: tisa.u16):
     s = tisa.get_state()
     tisa.requires(dst < 12, src < 12)
-    s.data.next[dst] = tisa.wrap_i32(s.data[dst] + s.data[src])
+    s.data.next[dst] = tisa.cast(s.data[dst] + s.data[src], dtype="i32", overflow="wrap")
 
 
 @tisa.portable_goal("test.sum_and_count")
 def sum_and_count(X: tisa.i32[N], *, total: tisa.i32[()], count: tisa.i32[()]):
-    tisa.ensure(total[()] == tisa.wrap_i32(sum(X[j] for j in range(N))))
+    tisa.ensure(total[()] == tisa.cast(sum(X[j] for j in range(N)), dtype="i32", overflow="wrap"))
     tisa.ensure(count[()] == N)
 
 
