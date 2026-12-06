@@ -8,12 +8,12 @@ from collections.abc import Iterable, Mapping
 from types import FunctionType
 from typing import TYPE_CHECKING
 
+from ..commands import Part, cycles
 from ..nodes import Binary, Cast, Comparison, Constant, Element, Name, Sum
 from ..parser import ParsedFunction, TisaParser
 from ..parser.operators import ARITHMETIC, COMPARISONS
 from ..states.definition import Dimension, StateFieldType
 from ..utils import validate_identifier
-from .commands import cycles
 from .definition import Condition, GoalDefinition, Tensor
 from .expression import Expression, operands
 
@@ -25,6 +25,7 @@ def compile_goal(
     isa: ISA | None, name: str, function: FunctionType | ParsedFunction
 ) -> GoalDefinition:
     source = TisaParser.parse(function)
+    source.validate_commands(Part.GOAL)
     inputs = []
     outputs = []
     dimensions = {}

@@ -66,6 +66,16 @@ uv run python -m unittest discover -s tests -v
 
 ## Instruction definitions
 
+The public DSL commands are defined in [commands.py](src/tisa/commands.py).
+Each `@valid_in(...)` decorator declares which kinds of definitions accept the command.
+
+```python
+from tisa.commands import COMMAND_CONTEXTS, Part
+
+assert COMMAND_CONTEXTS["place"] == {Part.SCHEDULE}
+assert Part.INSTRUCTION in COMMAND_CONTEXTS["requires"]
+```
+
 Goals, schedules, and instructions share one parser. Its `ParsedFunction` holds
 the Python AST and identifies TISA commands. Call `parsed.command(call)` to get
 the DSL command name, or `None` for an ordinary Python call.

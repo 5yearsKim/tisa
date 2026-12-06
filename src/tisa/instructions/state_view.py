@@ -1,4 +1,4 @@
-"""Commands used to describe instruction effects."""
+"""Read instruction state fields and record writes through their next-state views."""
 
 from __future__ import annotations
 
@@ -29,11 +29,6 @@ class StateViewer:
         if state is None or name not in state.__tisa_fields__:
             raise AttributeError(f"undeclared state field {name}")
         return _StateField(self.__isa, name)
-
-
-def get_state() -> StateViewer:
-    """Access the active instruction's symbolic state fields."""
-    return StateViewer(active_instruction().isa)
 
 
 class _StateField:
@@ -84,30 +79,3 @@ class _NextStateField:
         else:
             expression = tile_node(value, scope)
         scope.equations.append((target, expression))
-
-
-def write_if(condition: Expression, value: Location | Expression) -> GuardedWrite:
-    """Guard a .next assignment with a concrete instruction predicate."""
-    if not is_predicate(condition):
-        raise TypeError("write_if expects a symbolic comparison")
-    return GuardedWrite(condition, tile_node(value))
-
-
-def requires(*conditions: Expression) -> None:
-    scope = active_instruction()
-    if not conditions or not all(is_predicate(c, scope) for c in conditions):
-        raise TypeError("requires expects symbolic comparisons")
-    scope.predicates.extend(conditions)
-
-
-def writes_within(*locations: Location | BankAccess) -> None:
-    """Optionally bound all writes by the union of the given regions."""
-    definition = active_instruction()
-    if definition.write_bounds:
-        raise ValueError("duplicate writes_within declaration")
-    if not locations:
-        raise ValueError("writes_within requires a state region")
-    nodes = [loc.node if isinstance(loc, Location) else loc for loc in locations]
-    if not all(isinstance(node, BankAccess) for node in nodes):
-        raise TypeError("writes_within expects bank locations")
-    definition.write_bounds = nodes

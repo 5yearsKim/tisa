@@ -8,6 +8,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from types import FunctionType
 from typing import TYPE_CHECKING
 
+from ..commands import Part
 from ..goals.definition import GoalDefinition, Tensor
 from ..nodes import BankAccess, Binary, Call, Comparison, Constant, Name
 from ..parser import ParsedFunction, TisaParser
@@ -35,6 +36,7 @@ def compile_schedule(
     isa: ISA, name: str, goal: GoalDefinition, function: FunctionType | ParsedFunction
 ) -> ScheduleDefinition:
     source = TisaParser.parse(function)
+    source.validate_commands(Part.SCHEDULE)
     parameters = tuple(inspect.signature(source.function).parameters.values())
     tensors = (*goal.inputs, *goal.outputs)
     if len(parameters) != len(tensors) or any(

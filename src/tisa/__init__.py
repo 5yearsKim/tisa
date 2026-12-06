@@ -1,31 +1,30 @@
 """Define, simulate, verify, and cost tensor accelerator ISAs in Python."""
 
-from .expressions import (
+from .commands import (
+    base,
     crop_tile,
+    cycles,
+    ensure,
+    get_state,
     grid,
     matmul_int,
+    may_overwrite,
+    minimize,
     pad_tile,
+    place,
     read_scalar,
+    requires,
     scalar,
     select_tile,
     tile_literal,
     wrap_i32,
-)
-from .goals.commands import cycles, ensure, minimize
-from .goals.decorator import portable_goal
-from .hardwares import MacArray, Memory, hardware
-from .instructions import (
-    Width,
-    get_state,
-    requires,
-    u16,
-    u32,
-    u64,
     write_if,
     writes_within,
 )
+from .goals.decorator import portable_goal
+from .hardwares import MacArray, Memory, hardware
+from .instructions import Width, u16, u32, u64
 from .isa import ISA
-from .schedules.commands import base, may_overwrite, place
 from .states import Location, StateFieldType, dims, i8, i32, state
 from .verifier import ScheduleVerifier
 

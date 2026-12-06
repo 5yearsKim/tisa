@@ -5,31 +5,13 @@ import sys
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from types import MappingProxyType
 
-# Body-level DSL operations, including the goal cast and objective.
-DSL_NAMES = frozenset(
-    {
-        "base",
-        "crop_tile",
-        "cycles",
-        "ensure",
-        "get_state",
-        "grid",
-        "i32",
-        "matmul_int",
-        "may_overwrite",
-        "minimize",
-        "pad_tile",
-        "place",
-        "read_scalar",
-        "requires",
-        "scalar",
-        "select_tile",
-        "tile_literal",
-        "wrap_i32",
-        "write_if",
-        "writes_within",
-    }
-)
+from .. import commands
+from ..commands import COMMAND_CONTEXTS, cycles
+
+
+def is_dsl_name(name: str | None) -> bool:
+    return name in COMMAND_CONTEXTS or name == cycles
+
 
 DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
@@ -100,15 +82,26 @@ class Recognizer(ast.NodeVisitor):
 
     def visit_Name(self, node: ast.Name) -> None:
         name = self.aliases.get(node.id)
-        if isinstance(node.ctx, ast.Load) and name in DSL_NAMES:
+        if isinstance(node.ctx, ast.Load) and is_dsl_name(name):
             self.references[node] = name
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
+        owner = node.value
+        if isinstance(owner, ast.Name):
+            namespace = self.aliases.get(owner.id)
+        elif (
+            isinstance(owner, ast.Attribute)
+            and owner.attr == "commands"
+            and isinstance(owner.value, ast.Name)
+            and self.aliases.get(owner.value.id) == "tisa"
+        ):
+            namespace = "tisa.commands"
+        else:
+            namespace = None
         if (
             isinstance(node.ctx, ast.Load)
-            and isinstance(node.value, ast.Name)
-            and self.aliases.get(node.value.id) == "tisa"
-            and node.attr in DSL_NAMES
+            and namespace in ("tisa", "tisa.commands")
+            and is_dsl_name(node.attr)
         ):
             self.references[node] = node.attr
         self.generic_visit(node)
@@ -158,13 +151,18 @@ def find_references(
 ) -> Mapping[ast.expr, str]:
     """Index statically bound DSL references by their original AST nodes."""
     module = sys.modules["tisa"]
-    exports = vars(module)
     # An ordinary string equal to tisa.cycles has no identifiable import origin.
-    by_identity = {id(exports[name]): name for name in DSL_NAMES - {"cycles"}}
+    by_identity = {
+        id(value): name
+        for name, value in vars(commands).items()
+        if name in COMMAND_CONTEXTS
+    }
     aliases = {}
     for name, value in names.items():
         if value is module:
             aliases[name] = "tisa"
+        elif value is commands:
+            aliases[name] = "tisa.commands"
         elif id(value) in by_identity:
             aliases[name] = by_identity[id(value)]
 
@@ -176,16 +174,19 @@ def find_references(
         # An unconditional import with a single binding is known from this point.
         if isinstance(statement, (ast.Import, ast.ImportFrom)):
             for alias in statement.names:
-                name = alias.asname or alias.name
+                name = alias.asname or alias.name.split(".")[0]
                 if bindings.get(name) is not alias:
                     continue
-                if isinstance(statement, ast.Import) and alias.name == "tisa":
-                    visitor.aliases[name] = "tisa"
-                elif (
-                    isinstance(statement, ast.ImportFrom)
-                    and statement.level == 0
-                    and statement.module == "tisa"
-                    and alias.name in DSL_NAMES
+                if isinstance(statement, ast.Import) and alias.name in (
+                    "tisa",
+                    "tisa.commands",
                 ):
-                    visitor.aliases[name] = alias.name
+                    visitor.aliases[name] = alias.name if alias.asname else "tisa"
+                elif isinstance(statement, ast.ImportFrom) and statement.level == 0:
+                    if statement.module == "tisa" and alias.name == "commands":
+                        visitor.aliases[name] = "tisa.commands"
+                    elif statement.module in ("tisa", "tisa.commands") and is_dsl_name(
+                        alias.name
+                    ):
+                        visitor.aliases[name] = alias.name
     return MappingProxyType(references)

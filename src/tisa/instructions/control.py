@@ -14,6 +14,7 @@ from copy import copy
 from types import CodeType, FunctionType
 from typing import Any, Literal, NoReturn, TypeVar
 
+from ..commands import Part
 from ..nodes import Binary, Call, Choice, Comparison, Constant, Expression
 from ..parser import ParsedFunction, TisaParser
 from ..states.location import Grid, Location
@@ -430,7 +431,7 @@ def call_helper(
 ) -> Any:
     # DSL commands already consume nodes. Lower Python helpers that receive
     # symbolic arguments using the same rules as their enclosing instruction.
-    from .commands import StateViewer, _StateField
+    from .state_view import StateViewer, _StateField
 
     if command is not None and function is vars(sys.modules["tisa"]).get(command):
         return function(*args, **kwargs)
@@ -468,6 +469,7 @@ def capture_body(
         ):
             raise
         return function(*arguments, **keywords)
+    source.validate_commands(Part.INSTRUCTION)
     function = source.function
     parameters = inspect.signature(function).bind(*arguments, **keywords)
     parameters.apply_defaults()
