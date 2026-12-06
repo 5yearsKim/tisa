@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 from types import FunctionType
 from typing import TypeVar, overload
 
-from .export import CExporter
+from .exporter import CExporter
 from .goals.compile import compile_goal
 from .goals.definition import GoalDefinition
 from .hardwares import MacArray, Memory

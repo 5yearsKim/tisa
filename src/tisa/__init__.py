@@ -21,7 +21,7 @@ from .commands import (
     write_if,
     writes_within,
 )
-from .export import CExporter
+from .exporter import CExporter
 from .goals.decorator import portable_goal
 from .hardwares import MacArray, Memory, hardware
 from .instructions import Width, u16, u32, u64

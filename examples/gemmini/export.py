@@ -2,8 +2,13 @@
 
 from collections.abc import Iterable, Iterator, Mapping
 
-from tisa import CExporter
-from tisa.export import ExpandedCall, ExportCall, slot_address, tensor_pointer
+from tisa.exporter import (
+    CExporter,
+    ExpandedCall,
+    ExportCall,
+    slot_address,
+    tensor_pointer,
+)
 from tisa.schedules.definition import ScheduleDefinition
 from tisa.schedules.evaluation import PlacedTensor
 
