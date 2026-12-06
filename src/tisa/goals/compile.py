@@ -183,7 +183,7 @@ class GoalBody:
             return self.tensor_element(node)
         if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
             command = self.source.command(node)
-            if command in ("i32", "wrap_i32"):
+            if command in ("i32", "wrap_i32", "saturate_i8"):
                 return Cast(command, self.expression(node.args[0]))
             if self.source.is_builtin(node.func, "sum", self.local_names):
                 return self.reduction(node.args[0])

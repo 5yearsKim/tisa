@@ -15,8 +15,9 @@ def main():
     parser.add_argument("--chipyard", action="store_true", help=argparse.SUPPRESS)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--kernel-only", action="store_true", help="test the Gemmini C kernel alone")
+    mode.add_argument("--conv2d", action="store_true", help="test the TVM convolution path (--shape H W K)")
     mode.add_argument("--report-only", action="store_true", help="print the TVM offload report as JSON")
-    parser.add_argument("--shape", type=int, nargs=3, metavar=("M", "K", "N"), default=(2, 2, 2))
+    parser.add_argument("--shape", type=int, nargs=3, metavar="DIM", help="M K N for matmul, H W K for convolution")
     parser.add_argument("--cc", default="riscv64-unknown-elf-gcc", help="bare-metal RISC-V C compiler")
     parser.add_argument("--cxx", default="riscv64-unknown-elf-g++", help="bare-metal RISC-V C++ compiler")
     parser.add_argument("--gemmini-sdk", type=Path, help="gemmini-rocc-tests root")
@@ -25,9 +26,11 @@ def main():
     parser.add_argument("--output", type=Path, help="path for the verified ELF")
     parser.add_argument("--timeout", type=float, default=120, help="simulator timeout in seconds")
     args = parser.parse_args()
-    args.shape = tuple(args.shape)
+    args.shape = tuple(args.shape or ((3, 3, 2) if args.conv2d else (2, 2, 2)))
     if any(size <= 0 for size in args.shape):
         parser.error("Shape dimensions must be positive")
+    if args.conv2d and args.shape[2] > min(args.shape[:2]):
+        parser.error("The convolution filter must fit the input")
     if args.report_only:
         from .backend import partition_with_report
         from .model import make_graph
@@ -39,7 +42,8 @@ def main():
         parser.error("--simulator is required for execution")
     args.simulator = args.simulator.resolve()
     if args.output is None:
-        args.output = Path("build") / ("gemmini_kernel.elf" if args.kernel_only else "matmul_relu.elf")
+        filename = "conv2d.elf" if args.conv2d else "matmul_relu.elf"
+        args.output = Path("build") / ("gemmini_kernel.elf" if args.kernel_only else filename)
     for compiler in (args.cc, args.cxx):
         if shutil.which(compiler) is None:
             parser.error(f"Compiler is missing or not executable: {compiler}")

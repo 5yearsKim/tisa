@@ -98,19 +98,19 @@ class Target:
             for value in tile_alternatives(
                 expression, lambda c: (c.when_true, c.when_false)
             ):
-                operation = _matmul_expression(value)
+                operation = _mac_expression(value)
                 if operation is not None:
-                    products.append((target, operation[0]))
+                    products.append((target, operation))
         if not products:
             raise ValueError(
                 f"{definition.name!r} has no supported matrix operation to bind"
             )
-        expected = (
-            array.input_dtype.dtype,
-            array.input_dtype.dtype,
-            array.accumulator_dtype.dtype,
-        )
-        for dst, inputs in products:
+        for dst, operation in products:
+            inputs = operation.inputs
+            output_dtype = (
+                "i8" if operation.saturated else array.accumulator_dtype.dtype
+            )
+            expected = (array.input_dtype.dtype, array.input_dtype.dtype, output_dtype)
             actual = tuple(
                 self._fields[bank_selection(view)[0]].dtype for view in (*inputs, dst)
             )
@@ -200,7 +200,7 @@ class Target:
                 check_element(scalar_value, dst.dtype)
                 cost = self._transfer_cycles(dst, write=True)
             else:
-                cost = self._matmul_cycles(definition.name, value, dst, args)
+                cost = self._mac_cycles(definition.name, value, dst, args)
                 if cost is None:
                     if _literal_shape(value) == (dst.rows, dst.columns):
                         cost = self._transfer_cycles(dst, write=True)
@@ -219,6 +219,11 @@ class Target:
         total += sum(
             self._transfer_cycles(access, write=False) for access in args.scalar_reads
         )
+        clobbered = {bank for block in blocks for bank in block.clobbered_banks}
+        if clobbered:
+            for address in list(registers):
+                if address[0] in clobbered:
+                    del registers[address]
         for address, value in writes.items():
             if value is None:
                 registers.pop(address, None)
@@ -255,21 +260,33 @@ class Target:
             dst, write=True
         )
 
-    def _matmul_cycles(
+    def _mac_cycles(
         self,
         instruction: str,
         value: Expression,
         dst: Access,
         operands: InstructionOperands,
     ) -> int | None:
-        operation = _matmul_expression(value)
+        operation = _mac_expression(value)
         if operation is None:
             return None
-        args, acc = operation
         array = self._arrays.get(instruction)
         if array is None:
             raise ValueError("no MAC array mapped for this instruction")
-        left, right = (self._access(arg, operands) for arg in args)
+        left, right = (self._access(arg, operands) for arg in operation.inputs)
+        if operation.kind == "dot_int":
+            if (left.rows, left.columns) != (right.rows, right.columns) or (
+                dst.rows,
+                dst.columns,
+            ) != (1, 1):
+                raise ValueError("incompatible dot product dimensions")
+            return (
+                self._transfer_cycles(left, write=False)
+                + self._transfer_cycles(right, write=False)
+                + _ceildiv(left.rows * left.columns, array.macs_per_cycle)
+                + self._transfer_cycles(dst, write=True)
+            )
+        acc = operation.accumulator
         if acc is not None and self._access(acc, operands) != dst:
             raise ValueError("accumulation must read the destination tile")
         if left.columns != right.rows or (left.rows, right.columns) != (
@@ -317,18 +334,28 @@ def _literal_shape(node: Expression) -> tuple[int, int] | None:
     return len(node.rows), len(node.rows[0])
 
 
-def _matmul_expression(
-    value: Expression,
-) -> tuple[tuple[Expression, ...], Expression | None] | None:
+@dataclass(frozen=True)
+class MacExpression:
+    kind: str
+    inputs: tuple[Expression, ...]
+    accumulator: Expression | None = None
+    saturated: bool = False
+
+
+def _mac_expression(value: Expression) -> MacExpression | None:
+    saturated = call_arguments(value, "saturate_i8", 1)
+    if saturated is not None:
+        value = saturated[0]
     wrap = call_arguments(value, "wrap_i32", 1)
     if wrap is not None:
         value = wrap[0]
-    args = call_arguments(value, "matmul_int", 2)
-    if args is not None:
-        return args, None
+    for kind in ("matmul_int", "dot_int"):
+        args = call_arguments(value, kind, 2)
+        if args is not None:
+            return MacExpression(kind, args, saturated=saturated is not None)
     if isinstance(value, Binary) and value.op == "+":
         for product, acc in ((value.left, value.right), (value.right, value.left)):
             args = call_arguments(product, "matmul_int", 2)
             if args is not None:
-                return args, acc
+                return MacExpression("matmul_int", args, acc, saturated is not None)
     return None

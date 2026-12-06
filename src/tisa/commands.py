@@ -13,7 +13,7 @@ from .states import i32 as i32
 if TYPE_CHECKING:
     from .goals.definition import Tensor
     from .instructions.definition import GuardedWrite
-    from .instructions.state_view import StateViewer
+    from .instructions.state_view import StateViewer, _StateField
 
 
 class Part(Enum):
@@ -97,6 +97,19 @@ def requires(*conditions: Expression) -> None:
 
 
 @valid_in(Part.INSTRUCTION)
+def clobbers(*banks: _StateField) -> None:
+    """Mark private banks whose contents after this instruction are unspecified."""
+    from .instructions.control import active_instruction
+    from .instructions.state_view import _StateField
+
+    definition = active_instruction()
+    for bank in banks:
+        if not isinstance(bank, _StateField) or bank.isa is not definition.isa:
+            raise TypeError("clobbers expects state banks on this ISA")
+        definition.clobbered_banks.add(bank.name)
+
+
+@valid_in(Part.INSTRUCTION)
 def writes_within(*locations: Location | BankAccess) -> None:
     """Optionally bound all writes by the union of the given regions."""
     from .instructions.control import active_instruction
@@ -144,6 +157,22 @@ def matmul_int(a: Expression | Location, b: Expression | Location) -> Call:
     from .instructions.validation import tile_node
 
     return Call("matmul_int", (tile_node(a), tile_node(b)))
+
+
+@valid_in(Part.INSTRUCTION)
+def dot_int(a: Expression | Location, b: Expression | Location) -> Call:
+    """Reduce the elementwise product of equally shaped tiles to a 1×1 tile."""
+    from .instructions.validation import tile_node
+
+    return Call("dot_int", (tile_node(a), tile_node(b)))
+
+
+@valid_in(Part.GOAL, Part.INSTRUCTION)
+def saturate_i8(value: Expression | Location) -> Call:
+    """Clamp each element to the signed 8-bit range."""
+    from .instructions.validation import tile_node
+
+    return Call("saturate_i8", (tile_node(value),))
 
 
 @valid_in(Part.GOAL, Part.INSTRUCTION)

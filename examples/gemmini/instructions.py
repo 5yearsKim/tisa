@@ -182,3 +182,147 @@ def mvout(host_addr: u64, stride_bytes: u32, src: u32, rows: u16, cols: u16) -> 
     )
     region = tisa.grid(host_addr, rows, cols, stride_bytes)
     s.dram_i32.next[region] = tisa.crop_tile(s.acc[src], rows, cols)
+
+
+# Single batch/channel, stride one, no padding, pooling, bias, or activation.
+# Each loop consumes one complete kernel and writes one saturated output pixel.
+def _conv_config(number: int, rs1: str, rs2: str) -> str:
+    return f"ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, {rs1}, {rs2}, k_LOOP_CONV_WS_CONFIG_{number});"
+
+
+@gemmini.instruction(
+    c="if (store_stride != 1) {{ gemmini_config_st(1); store_stride = 1; }}\n"
+    + _conv_config(
+        1,
+        "(1ULL << 48) | (1ULL << 32) | ((uint64_t){in_rows} << 16) | 1",
+        "(1ULL << 48) | ((uint64_t){out_cols} << 32) | ((uint64_t){out_rows} << 16) | {out_rows}",
+    )
+)
+def loop_conv_ws_config_1(in_rows: u16, out_rows: u16, out_cols: u16) -> None:
+    """Set the image height and unpooled output dimensions for one batch and channel."""
+    s = tisa.get_state()
+    tisa.requires(0 < out_rows, out_rows <= in_rows, 0 < out_cols)
+    s.conv_in_rows.next[0] = tisa.scalar(in_rows)
+    s.conv_out_rows.next[0] = tisa.scalar(out_rows)
+    s.conv_out_cols.next[0] = tisa.scalar(out_cols)
+
+
+@gemmini.instruction(
+    c=_conv_config(
+        2,
+        "((uint64_t){kernel_dim} << 48) | ((uint64_t){out_cols} << 32) | (1ULL << 16) | (1ULL << 8)",
+        "(1ULL << 48) | (1ULL << 32) | (1ULL << 16) | 1",
+    )
+)
+def loop_conv_ws_config_2(kernel_dim: u16, out_cols: u16) -> None:
+    """Set the square kernel size and select one unpooled output per tile."""
+    s = tisa.get_state()
+    tisa.requires(0 < kernel_dim, kernel_dim <= 2, 0 < out_cols)
+    s.conv_pool_out_cols.next[0] = tisa.scalar(out_cols)
+    s.conv_kernel_dim.next[0] = tisa.scalar(kernel_dim)
+
+
+@gemmini.instruction(
+    c=_conv_config(
+        3,
+        "((uint64_t){kernel_dim} << 48) | ((uint64_t){kernel_dim} << 32) | (1ULL << 16)",
+        "{in_cols}",
+    )
+)
+def loop_conv_ws_config_3(kernel_dim: u16, in_cols: u16) -> None:
+    """Use the complete filter, zero tile padding, and the full input row pitch."""
+    s = tisa.get_state()
+    tisa.requires(0 < kernel_dim, kernel_dim <= 2, kernel_dim <= in_cols)
+    s.conv_tile_kernel.next[0] = tisa.scalar(kernel_dim)
+    s.conv_in_cols.next[0] = tisa.scalar(in_cols)
+
+
+@gemmini.instruction(
+    c=_conv_config(
+        4,
+        "(1ULL << 48) | {kernel_dilation}",
+        "(1ULL << 48) | (1ULL << 32) | (1ULL << 16) | 1",
+    )
+)
+def loop_conv_ws_config_4(kernel_dilation: u16) -> None:
+    """Set kernel dilation, tile height/width, and channel strides to one."""
+    s = tisa.get_state()
+    tisa.requires(kernel_dilation == 1)
+    s.conv_kernel_dilation.next[0] = tisa.scalar(kernel_dilation)
+
+
+@gemmini.instruction(c=_conv_config(5, "{weights_addr}", "{output_addr}"))
+def loop_conv_ws_config_5(weights_addr: u64, output_addr: u64) -> None:
+    """Set host offsets for the filter and the destination pixel."""
+    s = tisa.get_state()
+    tisa.requires(weights_addr < 32, output_addr < 32)
+    s.conv_weights_addr.next[0] = tisa.scalar(weights_addr)
+    s.conv_output_addr.next[0] = tisa.scalar(output_addr)
+
+
+@gemmini.instruction(c=_conv_config(6, "1", "{input_addr}"))
+def loop_conv_ws_config_6(input_addr: u64) -> None:
+    """Use the SDK's non-null bias sentinel so each no-bias tile starts at zero."""
+    s = tisa.get_state()
+    tisa.requires(input_addr < 32)
+    s.conv_input_addr.next[0] = tisa.scalar(input_addr)
+
+
+@gemmini.instruction(
+    c="ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, (1ULL << 8) | 1, 1, k_LOOP_CONV_WS);"
+)
+def loop_conv_ws() -> None:
+    """Launch with one pixel per mesh row, no bias, and no pooling."""
+    s = tisa.get_state()
+    k = tisa.read_scalar(s.conv_kernel_dim[0])
+    width = tisa.read_scalar(s.conv_in_cols[0])
+    out_cols = tisa.read_scalar(s.conv_out_cols[0])
+    src = tisa.read_scalar(s.conv_input_addr[0])
+    filt = tisa.read_scalar(s.conv_weights_addr[0])
+    dst = tisa.read_scalar(s.conv_output_addr[0])
+    tisa.requires(
+        0 < k,
+        k <= 2,
+        k == tisa.read_scalar(s.conv_tile_kernel[0]),
+        tisa.read_scalar(s.conv_kernel_dilation[0]) == 1,
+        tisa.read_scalar(s.conv_out_rows[0]) + k
+        == tisa.read_scalar(s.conv_in_rows[0]) + 1,
+        out_cols == tisa.read_scalar(s.conv_pool_out_cols[0]),
+        width == out_cols + k - 1,
+        0 <= src,
+        src + (k - 1) * width + k <= 32,
+        0 <= filt,
+        filt + k * k <= 32,
+        0 <= dst,
+        dst < 32,
+    )
+    patch = s.dram_i8[tisa.grid(src, k, k, width)]
+    weights = s.dram_i8[tisa.grid(filt, k, k, k)]
+    # Subsequent config commands target another hardware slot.
+    tisa.clobbers(
+        s.conv_in_rows,
+        s.conv_out_rows,
+        s.conv_out_cols,
+        s.conv_kernel_dim,
+        s.conv_pool_out_cols,
+        s.conv_tile_kernel,
+        s.conv_in_cols,
+        s.conv_kernel_dilation,
+        s.conv_weights_addr,
+        s.conv_output_addr,
+        s.conv_input_addr,
+    )
+    # The double-buffered unroller owns both halves of the local memories.
+    tisa.clobbers(
+        s.spad,
+        s.acc,
+        s.weights,
+        s.preload_weights,
+        s.load_stride,
+        s.output_row,
+        s.output_rows,
+        s.output_cols,
+        s.output_mode,
+        s.accumulate,
+    )
+    s.dram_i8.next[dst] = tisa.saturate_i8(tisa.dot_int(patch, weights))

@@ -92,9 +92,9 @@ def is_tile(value: object, scope: InstructionDefinition | None = None) -> bool:
             )
         case Call("scalar", (arg,)):
             return is_index(arg, scope)
-        case Call("wrap_i32", (arg,)):
+        case Call("wrap_i32" | "saturate_i8", (arg,)):
             return is_tile(arg, scope)
-        case Call("matmul_int", (left, right)):
+        case Call("matmul_int" | "dot_int", (left, right)):
             return is_tile(left, scope) and is_tile(right, scope)
         case Call(
             "crop_tile" | "pad_tile",

@@ -55,6 +55,18 @@ class SymbolicExecution(Simulation):
             for value in values:
                 self._solver.add(-limit <= value, value < limit)
 
+    def _clobber_value(self, bank: str) -> ScalarValue:
+        value = z3.FreshInt(f"clobbered_{bank}", ctx=self.context)
+        limit = signed_limit(self.fields[bank].dtype)
+        self._solver.add(-limit <= value, value < limit)
+        return value
+
+    @staticmethod
+    def saturate_i8(value: ScalarValue) -> ScalarValue:
+        if type(value) is int:
+            return Simulation.saturate_i8(value)
+        return z3.If(value < -128, -128, z3.If(value > 127, 127, value))
+
     @staticmethod
     def wrap(value: ScalarValue) -> ScalarValue:
         if type(value) is int:

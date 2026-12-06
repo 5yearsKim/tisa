@@ -41,6 +41,7 @@ class InstructionDefinition:
     equations: list[tuple[BankAccess, Expression | GuardedWrite]] = field(
         default_factory=list
     )
+    clobbered_banks: set[str] = field(default_factory=set)
     signature: Signature = field(default_factory=Signature)
     c: str | None = None
 

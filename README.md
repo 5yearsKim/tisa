@@ -105,10 +105,15 @@ by name, for example `s.spad[a]` and `s.acc.next[c]`.
   `<`, `<=`, `==`, and `!=`.
 - TISA infers reads from expressions and writes from `.next` assignments.
   Use `tisa.writes_within(...)` to constrain writes to specific regions.
+  Use `tisa.clobbers(s.bank, ...)` for private banks an instruction may
+  overwrite with unspecified values. The verifier accounts for those writes.
 - Read the incoming state with `bank[index]` or `bank[start:stop]`. Assign to
   `bank.next[...]` to define an outgoing value. TISA evaluates the equations
   against the incoming state and commits them together.
 - Tile expressions support addition, `tisa.matmul_int`, and `tisa.wrap_i32`.
+  `tisa.dot_int` reduces the elementwise products of two equally shaped tiles
+  to one scalar tile. `tisa.saturate_i8` clamps results to signed int8 in
+  instructions and goals.
   Simulation and schedule verification check bank names, shapes, bounds, and
   optional write bounds at each invocation.
 - Use `s.reg.next[index] = tisa.scalar(value)` to write a scalar register.

@@ -55,6 +55,8 @@ def evaluate(
             return _OPERATORS[op](
                 evaluate(left, values, indices), evaluate(right, values, indices)
             )
+        case Cast("saturate_i8", operand):
+            return values.execution.saturate_i8(evaluate(operand, values, indices))
         case Cast(_, operand):
             value = evaluate(operand, values, indices)
             # All supported tensor elements already fit in signed i32.

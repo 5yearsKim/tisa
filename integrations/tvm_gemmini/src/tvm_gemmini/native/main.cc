@@ -1,11 +1,16 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#ifdef GEMMINI_PACKED_MATMUL
+#if defined(GEMMINI_PACKED_MATMUL) || defined(GEMMINI_PACKED_CONV)
 #include <tvm/ffi/c_api.h>
 
+#ifdef GEMMINI_PACKED_CONV
+extern "C" int GEMMINI_PACKED_CONV(void*, const TVMFFIAny*, int32_t, TVMFFIAny*);
+#else
 extern "C" int GEMMINI_PACKED_MATMUL(void*, const TVMFFIAny*, int32_t, TVMFFIAny*);
 extern "C" int __tvm_ffi_relu(void*, const TVMFFIAny*, int32_t, TVMFFIAny*);
+
+#endif
 
 extern "C" void TVMFFIErrorSetRaisedFromCStr(const char* kind, const char* message) {
   printf("%s: %s\n", kind, message);
@@ -44,7 +49,34 @@ static bool matches_reference(const char* stage, const int32_t* actual, const in
 }
 
 int main() {
-#ifdef GEMMINI_PACKED_MATMUL
+#ifdef GEMMINI_PACKED_CONV
+  constexpr int h = GEMMINI_H, w = GEMMINI_W, k = GEMMINI_K;
+  constexpr int oh = h - k + 1, ow = w - k + 1;
+  alignas(64) int8_t image[1 + h * w]{}, filter[k * k], output[oh * ow]{};
+  for (int i = 0; i < h * w; ++i) image[1 + i] = (i * 37 + 11) % 127 - 63;
+  for (int i = 0; i < k * k; ++i) filter[i] = 2 * i - 5;
+  int64_t xs[] = {1, 1, h, w}, fs[] = {1, 1, k, k}, ys[] = {1, 1, oh, ow};
+  DLTensor x = {image, {kDLCPU, 0}, 4, {kDLInt, 8, 1}, xs, nullptr, 1};
+  DLTensor f = {filter, {kDLCPU, 0}, 4, {kDLInt, 8, 1}, fs, nullptr, 0};
+  DLTensor y = {output, {kDLCPU, 0}, 4, {kDLInt, 8, 1}, ys, nullptr, 0};
+  TVMFFIAny args[] = {tensor_arg(&x), tensor_arg(&f), tensor_arg(&y)}, result{};
+  if (GEMMINI_PACKED_CONV(nullptr, args, 3, &result) != 0) return 1;
+  for (int r = 0; r < oh; ++r) {
+    for (int c = 0; c < ow; ++c) {
+      int sum = 0;
+      for (int i = 0; i < k; ++i)
+        for (int j = 0; j < k; ++j)
+          sum += image[1 + (r + i) * w + c + j] * filter[i * k + j];
+      int expected = sum < -128 ? -128 : (sum > 127 ? 127 : sum);
+      if (output[r * ow + c] != expected) {
+        printf("Convolution mismatch at (%d,%d): expected %d, got %d\n",
+               r, c, expected, output[r * ow + c]);
+        return 1;
+      }
+    }
+  }
+  puts("TVM Gemmini convolution passed");
+#elif defined(GEMMINI_PACKED_MATMUL)
   constexpr int m = GEMMINI_M, k = GEMMINI_K, n = GEMMINI_N;
   // The prefix exercises nonzero DLTensor byte offsets.
   alignas(64) int8_t a[1 + m * k]{};

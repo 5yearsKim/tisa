@@ -107,7 +107,10 @@ def capture_arms(
         with capturing(block):
             values.append(arm())
         blocks.append(block)
-    if any(b.predicates or b.equations or b.branches or b.write_bounds for b in blocks):
+    if any(
+        b.predicates or b.equations or b.branches or b.write_bounds or b.clobbered_banks
+        for b in blocks
+    ):
         parent.branches.append(InstructionBranch(condition, *blocks))
     return values
 

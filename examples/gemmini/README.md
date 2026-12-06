@@ -31,6 +31,34 @@ The [project README](../../README.md#export-a-gemmini-kernel) describes compilat
 and the buffer contract. [Instructions](instructions.py), [goal](goal.py),
 [schedule](schedule.py), and [hardware model](hardware.py) define the example.
 
+## Native convolution loop
+
+The `conv2d` goal computes valid, stride-one CNN cross-correlation of a signed
+int8 image and square filter. Each output is the signed sum of the products,
+clipped to [−128, 127]. The schedule supports one batch, one input and output
+channel, 1×1 or 2×2 filters, identity scaling, and no bias, activation, or pooling.
+The input, filter, and output together must fit the 32-byte modeled DRAM bank.
+A 2×2 window and its filter use eight scratchpad rows, exactly half of the
+DIM=2 scratchpad available for double buffering.
+
+Run from the repository root with input height, input width, and filter size.
+
+```sh
+uv run --locked python -m examples.gemmini.run --op conv2d --shape 3 4 2 --emit-c conv.c
+```
+
+This exports `void gemmini_conv2d(const int8_t *X, const int8_t *F, int8_t *Y)`.
+Supply compact row-major buffers and a separate output of shape
+`(H - K + 1, W - K + 1)`. For each output pixel the schedule issues
+`loop_conv_ws_config_1` through `loop_conv_ws_config_6` followed by
+`loop_conv_ws`. Each maps to one native loop opcode. The C exporter also sets
+the execute mode and store stride. The verifier treats the local memories and
+load/execute registers used by the loop as clobbered. The serial estimate
+counts modeled transfers and MACs. It does not predict unroller timing.
+
+The [TVM convolution example](../../integrations/tvm_gemmini/README.md#convolution)
+links the exported C kernel to a Relax graph.
+
 ## Build and benchmark with Chipyard
 
 The checked-in [Chipyard configuration](hardware/HwisaGemminiDim2Config.scala)

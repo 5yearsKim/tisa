@@ -52,6 +52,21 @@ def build_model(shape, work):
     return executable, f"-DGEMMINI_PACKED_MATMUL=__tvm_ffi_{symbol}", kernels
 
 
+def build_conv2d_model(shape, work):
+    import tvm
+    from tvm import relax
+
+    from .conv2d import offload_conv2d
+    from .model import make_conv2d_graph
+
+    mod, sources = offload_conv2d(make_conv2d_graph(*shape), work)
+    if len(sources) != 1:
+        raise RuntimeError(f"No verified Gemmini convolution for H,W,K={shape}")
+    print(f"Offloaded Gemmini convolution {shape} using {sources[0].stem}", flush=True)
+    executable = relax.build(mod, target=tvm.target.Target(RV64_TARGET))
+    return executable, f"-DGEMMINI_PACKED_CONV=__tvm_ffi_invoke_{sources[0].stem}", sources
+
+
 def run_simulator(simulator, elf, expected, timeout):
     result = subprocess.run(
         [simulator, "+permissive", "+max-cycles=1000000", f"+loadmem={elf}",
@@ -86,18 +101,23 @@ def run(args):
             subprocess.run([*link, kernel, driver, "-o", elf], check=True)
             expected = "Gemmini matmul passed"
         else:
-            executable, define_symbol, sources = build_model(args.shape, work)
-            kernels = [compile_kernel(args.cc, args.gemmini_sdk, work, source) for source in sources]
-            dimensions = [f"-DGEMMINI_{dim}={size}" for dim, size in zip("MKN", args.shape, strict=True)]
+            from tvm_ffi.libinfo import include_paths
 
-            def link_model(path, objects, options):
+            build = build_conv2d_model if args.conv2d else build_model
+            executable, define_symbol, sources = build(args.shape, work)
+            kernels = [compile_kernel(args.cc, args.gemmini_sdk, work, source) for source in sources]
+            dimensions = [f"-DGEMMINI_{dim}={size}" for dim, size in zip("HWK" if args.conv2d else "MKN", args.shape, strict=True)]
+
+            includes = [f"-I{path}" for path in include_paths()]
+
+            def link_model(path, objects, options=()):
                 subprocess.run(
-                    [*link, *options, define_symbol, *dimensions, *objects, *kernels, driver, "-o", path],
+                    [*link, *options, *includes, define_symbol, *dimensions, *objects, *kernels, driver, "-o", path],
                     check=True,
                 )
 
             executable.export_library(elf, fcompile=link_model)
-            expected = "TVM Gemmini matmul + ReLU passed"
+            expected = "TVM Gemmini convolution passed" if args.conv2d else "TVM Gemmini matmul + ReLU passed"
         run_simulator(args.simulator, elf, expected, args.timeout)
         shutil.copyfile(elf, output)
     print(f"Verified ELF written to {output}")

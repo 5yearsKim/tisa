@@ -1,8 +1,8 @@
-"""Reuse each preloaded B tile across the output row tiles."""
+"""Weight-stationary Gemmini schedules for matrix multiplication and convolution."""
 
 import tisa
 
-from .goal import K, M, N, matmul
+from .goal import OH, OW, H, K, M, N, W, conv2d, matmul
 from .instructions import gemmini
 from .state import ACC, ACCUMULATE, GARBAGE, TILE_SIZE
 
@@ -100,3 +100,50 @@ def matmul_output_stationary(
                 gemmini.matmul_preload(TILE_SIZE, depth, cols, dst_addr, rows, cols)
                 gemmini.matmul_compute_preloaded(a, depth, rows=rows, cols=cols)
             gemmini.mvout(4 * (tisa.base(C) + m * N + n), 4 * N, c, rows, cols)
+
+
+@gemmini.schedule(implements=conv2d)
+def conv2d_weight_stationary(
+    X: tisa.i8[H, W], F: tisa.i8[K, K], *, Y: tisa.i8[OH, OW]
+) -> None:
+    H, W = X.shape
+    K, _ = F.shape
+    OH, OW = Y.shape
+    s = tisa.get_state()
+    tisa.requires(K <= 2, H * W + K * K + OH * OW <= 32)
+    tisa.place(X, F, in_bank=s.dram_i8)
+    tisa.place(Y, in_bank=s.dram_i8)
+    tisa.may_overwrite(
+        s.spad,
+        s.acc,
+        s.weights,
+        s.preload_weights,
+        s.load_stride,
+        s.output_row,
+        s.output_rows,
+        s.output_cols,
+        s.output_mode,
+        s.accumulate,
+    )
+    tisa.may_overwrite(
+        s.conv_in_rows,
+        s.conv_out_rows,
+        s.conv_pool_out_cols,
+        s.conv_tile_kernel,
+        s.conv_kernel_dilation,
+        s.conv_out_cols,
+        s.conv_kernel_dim,
+        s.conv_in_cols,
+        s.conv_weights_addr,
+        s.conv_output_addr,
+        s.conv_input_addr,
+    )
+    for y in range(OH):
+        for x in range(OW):
+            gemmini.loop_conv_ws_config_1(H, OH, OW)
+            gemmini.loop_conv_ws_config_2(K, OW)
+            gemmini.loop_conv_ws_config_3(K, W)
+            gemmini.loop_conv_ws_config_4(1)
+            gemmini.loop_conv_ws_config_5(tisa.base(F), tisa.base(Y) + y * OW + x)
+            gemmini.loop_conv_ws_config_6(tisa.base(X) + y * W + x)
+            gemmini.loop_conv_ws()

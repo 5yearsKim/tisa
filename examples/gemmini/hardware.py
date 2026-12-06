@@ -19,7 +19,7 @@ class GemminiDim2:
         bandwidth_bytes_per_cycle=8,
     )
     weights = tisa.Memory(capacity_bytes=2 * TILE_SIZE**2, bandwidth_bytes_per_cycle=2)
-    control = tisa.Memory(capacity_bytes=32, bandwidth_bytes_per_cycle=4)
+    control = tisa.Memory(capacity_bytes=76, bandwidth_bytes_per_cycle=4)
     mesh = tisa.MacArray(
         input_dtype=tisa.i8, accumulator_dtype=tisa.i32, macs_per_cycle=TILE_SIZE**2
     )

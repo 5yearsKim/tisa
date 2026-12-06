@@ -43,6 +43,30 @@ An SDK shim can use the vendor's existing launch and synchronization calls.
 Link the returned files and any SDK libraries with the TVM build. Use the
 same backend when partitioning and exporting. [Gemmini hook](../../examples/gemmini/target.py)
 
+## Convolution
+
+`offload_conv2d` recognizes a static NCHW/OIHW Relax convolution with int8
+inputs, int32 accumulation, clipping to [−128, 127], and a final int8 cast.
+For a supported shape it verifies the TISA schedule, replaces the region with
+a TIR call to the exported C symbol, and returns its source for linking.
+Other convolutions follow the original Relax path. The DIM=2 example supports
+a single batch and channel, square filters of width 1 or 2, unit stride and
+dilation, zero padding, and up to 32 bytes across the three compact buffers.
+
+```python
+from tvm_gemmini.conv2d import offload_conv2d
+from tvm_gemmini.model import make_conv2d_graph
+
+mod, sources = offload_conv2d(make_conv2d_graph(h=3, w=4, kernel=2), "build")
+```
+
+Build `mod` with `relax.build` for the RISC-V target. Compile the returned
+C sources with the matching Gemmini SDK and link their objects with the TVM
+module. To run this end to end, use the Chipyard invocation below with
+`--conv2d --shape 3 4 2`. Here the dimensions are input height, input width,
+and filter size. The driver calls TVM's packed function and checks each
+output against a scalar convolution.
+
 ## Inspect offload coverage
 
 The report lists Relax matmuls by function and position within that function.

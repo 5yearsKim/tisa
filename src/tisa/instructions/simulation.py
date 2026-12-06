@@ -29,6 +29,10 @@ class Simulation:
     wrap = staticmethod(signed_i32)
     merge_scalar = None
 
+    @staticmethod
+    def saturate_i8(value: int) -> int:
+        return min(127, max(-128, value))
+
     def __init__(self, fields: Mapping[str, StateFieldType] | type) -> None:
         self.fields = fields.__tisa_fields__ if isinstance(fields, type) else fields
         # A concrete nonzero initial state exposes accidental reliance on cleared tiles.
@@ -77,10 +81,22 @@ class Simulation:
                     self._check_write(value, dst.dtype, address)
                     pending[address] = value
 
+        for bank in {bank for block in blocks for bank in block.clobbered_banks}:
+            for index in range(len(self.banks[bank])):
+                address = bank, index
+                if writable is not None and address not in writable:
+                    raise ValueError(f"clobber outside declared footprint at {address}")
+                if address not in pending:
+                    pending[address] = self._clobber_value(bank)
+
         # Each right-hand side observes the state at instruction entry.
         for (bank, index), value in pending.items():
             self.banks[bank][index] = value
         self.written.update(pending)
+
+    def _clobber_value(self, bank: str) -> ScalarValue:
+        # One admissible concrete value. Symbolic execution covers every value.
+        return 0
 
     def _read_value(self, address: Address) -> ScalarValue:
         bank, index = address
@@ -112,6 +128,21 @@ class Simulation:
                 [a + b for a, b in zip(x, y, strict=True)]
                 for x, y in zip(left, right, strict=True)
             ]
+        args = call_arguments(node, "saturate_i8", 1)
+        if args is not None:
+            return [
+                [self.saturate_i8(x) for x in row]
+                for row in self._tile(args[0], operands)
+            ]
+        args = call_arguments(node, "dot_int", 2)
+        if args is not None:
+            left, right = (self._tile(arg, operands) for arg in args)
+            total = sum(
+                a * b
+                for x, y in zip(left, right, strict=True)
+                for a, b in zip(x, y, strict=True)
+            )
+            return [[total]]
         args = call_arguments(node, "matmul_int", 2)
         if args is not None:
             left, right = (self._tile(arg, operands) for arg in args)
