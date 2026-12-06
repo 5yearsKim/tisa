@@ -3,8 +3,8 @@
 The Python example verifies and compares two schedules on a 2×2 Gemmini mesh.
 One reuses weights across output row tiles. The other holds one output tile
 in the accumulator until its reduction is complete. Both support dimensions
-from 1 through 4, including partial tiles. The runner selects a verified
-schedule using a serial cycle estimate and can export the winner.
+from 1 through 4, including partial tiles. The runner ranks verified matmul
+schedules with an engine timing model and can export the winner.
 
 Run from the repository root.
 
@@ -29,7 +29,7 @@ shape. The runner verifies schedules during selection before exporting.
 
 The [project README](../../README.md#export-a-gemmini-kernel) describes compilation
 and the buffer contract. [Instructions](instructions.py), [goal](goal.py),
-[schedule](schedule.py), and [hardware model](hardware.py) define the example.
+[schedule](schedule.py), and [hardware resources](hardware.py) define the example.
 
 ## Compare generated matmul schedules
 
@@ -45,9 +45,18 @@ vendor's weight-reuse loop and allows it to use multiple accumulator tiles to
 generate `matmul_reuse_weights`. Each candidate is verified independently at the
 requested shape. The report shows estimated cycles and tile loads, and an
 explicit `--schedule` lets you export any verified candidate for measurement.
-For `3 3 3`, keeping one output tile costs 285 estimated cycles and 16 tile
-loads in either traversal order. Weight reuse costs 225 estimated cycles and
-12 tile loads. The estimates come from the serial cost model.
+For `3 3 3`, keeping one output tile costs 143 estimated cycles and 16 tile
+loads in either traversal order. Weight reuse costs 122 estimated cycles and
+12 tile loads.
+
+The [Gemmini timing profile](hardware_mapping.py) uses illustrative load, execute, and
+store latencies and start intervals. Engines overlap when the modeled state
+accesses allow it. The timing model assumes unlimited queues and releases state
+accesses at operation completion. Each paired preload/compute counts as two
+commands at submission and contributes its latency to the compute opcode in
+the breakdown. The estimate for the whole schedule is the last completion cycle.
+Use the [Chipyard setup](#build-and-benchmark-with-chipyard) to calibrate these
+inputs against the configured simulator.
 
 ## Native convolution loop
 
@@ -71,8 +80,9 @@ Supply compact row-major buffers and a separate output of shape
 `loop_conv_ws_config_1` through `loop_conv_ws_config_6` followed by
 `loop_conv_ws`. Each maps to one native loop opcode. The C exporter also sets
 the execute mode and store stride. The verifier treats the local memories and
-load/execute registers used by the loop as clobbered. The serial estimate
-counts modeled transfers and MACs. It does not predict unroller timing.
+load/execute registers used by the loop as clobbered. The timing profile prices
+each native launch as one execute operation with an illustrative fixed latency
+for the supported filter sizes.
 
 The [TVM convolution example](../../integrations/tvm_gemmini/README.md#convolution)
 links the exported C kernel to a Relax graph.

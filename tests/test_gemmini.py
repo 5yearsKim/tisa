@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import tisa
-from examples.gemmini.run import chip, gemmini, mapping
+from examples.gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 from examples.gemmini.schedule import matmul_weight_stationary
 from examples.gemmini.state import ACC, ACCUMULATE, GARBAGE
 from tisa.instructions.simulation import Simulation
@@ -30,9 +30,10 @@ class GemminiTest(unittest.TestCase):
             ).stdout
             source = output.read_text()
 
-        self.assertIn("matmul_output_stationary: 285 estimated cycles, 16 tile loads", report)
-        self.assertIn("matmul_output_by_column: 285 estimated cycles, 16 tile loads", report)
-        self.assertIn("matmul_reuse_weights: 225 estimated cycles, 12 tile loads", report)
+        self.assertIn("Using illustrative Gemmini engine timings", report)
+        self.assertIn("matmul_output_stationary: 143 estimated cycles, 16 tile loads", report)
+        self.assertIn("matmul_output_by_column: 143 estimated cycles, 16 tile loads", report)
+        self.assertIn("matmul_reuse_weights: 122 estimated cycles, 12 tile loads", report)
         self.assertIn("Verified matmul_output_by_column", report)
         # Column-first traversal stores the lower-left tile before the upper-right.
         stores = [line for line in source.splitlines() if "gemmini_extended_mvout" in line]
@@ -124,34 +125,34 @@ class GemminiTest(unittest.TestCase):
     def test_partial_tiles_and_weight_reuse(self):
         shape = {"M": 3, "K": 3, "N": 3}
         self.assertTrue(schedule_verifier.verify(matmul_weight_stationary, shape=shape))
-        target = gemmini.map_hardware(chip, mapping=mapping)
-        estimate = target.build(matmul_weight_stationary, shape=shape)
-        self.assertEqual(estimate.cycles, 225)
+        gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
+        estimate = gemmini_hw.build(matmul_weight_stationary, shape=shape)
+        self.assertEqual(estimate.cycles, 122)
         self.assertEqual(
             {name: (cost.count, cost.cycles) for name, cost in estimate.by_instruction.items()},
             {
                 "config_mvin": (2, 2),
-                "mvin": (12, 54),
-                "matmul_preload": (8, 82),
-                "matmul_compute_preloaded": (4, 45),
-                "matmul_compute_accumulated": (4, 28),
-                "mvout": (4, 14),
+                "mvin": (12, 96),
+                "matmul_preload": (8, 0),
+                "matmul_compute_preloaded": (4, 24),
+                "matmul_compute_accumulated": (4, 24),
+                "mvout": (4, 20),
             },
         )
 
     def test_mvin_requires_configured_channel_strides(self):
         shape = {"M": 3, "K": 2, "N": 4}
         self.assertTrue(schedule_verifier.verify(matmul_weight_stationary, shape=shape))
-        target = gemmini.map_hardware(chip, mapping=mapping)
-        self.assertEqual(target.build(matmul_weight_stationary, shape=shape)
-                         .by_instruction["config_mvin"].count, 2)
+        gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
+        estimate = gemmini_hw.build(matmul_weight_stationary, shape=shape)
+        self.assertEqual(estimate.by_instruction["config_mvin"].count, 2)
 
         body = self._without_instruction(matmul_weight_stationary.body, "config_mvin")
         broken = replace(matmul_weight_stationary, body=body)
         with self.assertRaisesRegex(ValueError, r"mvin.*counterexample.*load_stride\[1\]"):
             schedule_verifier.verify(broken, shape=shape)
         with self.assertRaisesRegex(ValueError, r"mvin.*no known value for register load_stride\[1\]"):
-            target.build(broken, shape=shape)
+            gemmini_hw.build(broken, shape=shape)
 
     def test_verifier_requires_preload_and_accumulation(self):
         for name in ("matmul_preload", "matmul_compute_accumulated"):

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from gemmini.goal import conv2d
-from gemmini.target import make_target
+from gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 from tvm import relax, tirx
 from tvm.relax.dpl import is_op, rewrite_call, wildcard
 from tvm.script import tirx as T
@@ -55,7 +55,7 @@ def offload_conv2d(mod, directory):
     directory = Path(directory)
     wrappers = {}
     sources = []
-    target = make_target()
+    gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
 
     def rewrite(original, match):
         x, f, op = match[image], match[weights], match[conv]
@@ -95,7 +95,7 @@ def offload_conv2d(mod, directory):
         key = h, w, k
         if key not in wrappers:
             shape = dict(H=h, W=w, K=k, OH=oh, OW=ow)
-            selection = target.select(conv2d, shape=shape)
+            selection = gemmini_hw.select(conv2d, shape=shape)
             if selection.winner is None:
                 return original
             symbol = f"tisa_gemmini_conv2d_{h}_{w}_{k}"

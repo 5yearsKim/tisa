@@ -1,4 +1,4 @@
-"""Estimate serial schedule latency from Python instruction equations."""
+"""Estimate schedule latency from engine timing and instruction footprints."""
 
 from __future__ import annotations
 
@@ -10,27 +10,28 @@ from typing import TYPE_CHECKING
 
 from ..dtype import IntegerType
 from ..evaluation import bank_selection, call_arguments, tile_alternatives
+from ..exporter.operands import ExpandedCall
 from ..goal_achiever import GoalAchiever, SelectionResult
 from ..goals.definition import GoalDefinition
+from ..instructions.compile import bank_reads
 from ..instructions.definition import GuardedWrite, InstructionDefinition
 from ..instructions.operands import InstructionOperands
 from ..instructions.simulation import check_element
-from ..nodes import BankAccess, Binary, Cast, Expression, TileLiteral
+from ..nodes import Binary, Cast, Expression
 from ..schedules.definition import ScheduleDefinition
 from ..schedules.evaluation import Operand, expand_schedule, place_tensors
 from ..states.access import Access, Address
 from .definition import MacArray, Memory
+from .timing import Footprint, Timeline, TimingModel
 
 if TYPE_CHECKING:
     from ..isa import ISA
 
 
-def _ceildiv(numerator: int, denominator: int) -> int:
-    return (numerator + denominator - 1) // denominator
-
-
 @dataclass(frozen=True)
 class InstructionCost:
+    """Call count and summed latency. Paired operations charge the final opcode."""
+
     count: int
     cycles: int
 
@@ -45,7 +46,12 @@ class Target:
     """An ISA with logical banks and instructions bound to chip resources."""
 
     def __init__(
-        self, isa: ISA, chip: type, mapping: Mapping[str, Memory | MacArray]
+        self,
+        isa: ISA,
+        chip: type,
+        mapping: Mapping[str, Memory | MacArray],
+        *,
+        timing: TimingModel,
     ) -> None:
         self._isa = isa
         if not isinstance(isa.state, type):
@@ -56,9 +62,18 @@ class Target:
         )
         if resources is None:
             raise TypeError("decorate the chip class with @tisa.hardware")
+        if not isinstance(timing, TimingModel):
+            raise TypeError("timing must be a TimingModel")
+        for key, rule in timing.operations.items():
+            names = (key,) if isinstance(key, str) else key
+            for name in names:
+                if name not in isa._instructions:
+                    raise ValueError(f"{name!r} is not an instruction on {isa.name}")
+            if rule.engine not in resources:
+                raise ValueError(f"{key!r} must use an engine on {chip.__name__}")
+        self._timing = timing
 
-        self._memories = {}
-        self._arrays = {}
+        self._mapped_banks: set[str] = set()
         reserved = Counter()
         for name, resource in mapping.items():
             if (
@@ -69,7 +84,7 @@ class Target:
             if isinstance(resource, Memory):
                 if name not in self._fields:
                     raise ValueError(f"{name!r} is not a state bank on {isa.name}")
-                self._memories[name] = resource
+                self._mapped_banks.add(name)
                 layout = self._fields[name]
                 reserved[resource] += prod(layout.shape or ()) * layout.dtype.bytes
             else:
@@ -77,7 +92,6 @@ class Target:
                 if definition is None:
                     raise ValueError(f"{name!r} is not an instruction on {isa.name}")
                 self._check_array_binding(definition, resource)
-                self._arrays[name] = resource
         for memory, size in reserved.items():
             if size > memory.capacity_bytes:
                 raise ValueError(
@@ -126,30 +140,47 @@ class Target:
         ):
             raise ValueError("expected a schedule on this target's ISA")
         shape = {} if shape is None else dict(shape)
-        calls = Counter()
-        cycles = Counter()
-        registers = {}
         placements = place_tensors(schedule, shape, self._fields)
         for placement in placements.values():
-            if placement.bank not in self._memories:
+            if placement.bank not in self._mapped_banks:
                 raise ValueError(
                     f"no memory mapped for placement bank {placement.bank!r}"
                 )
-        for name, operands in expand_schedule(
-            schedule, shape, self._fields, placements
-        ):
-            try:
-                cost = self._instruction_cycles(
-                    self._isa._instructions[name], operands, registers
-                )
-            except ValueError as error:
-                raise ValueError(f"{name}: {error}") from error
-            calls[name] += 1
-            cycles[name] += cost
+        expanded = expand_schedule(schedule, shape, self._fields, placements)
+        return self._build_timeline(expanded, self._timing)
+
+    def _build_timeline(
+        self, expanded: Iterable[ExpandedCall], timing: TimingModel
+    ) -> CostEstimate:
+        calls = Counter()
+        latencies = Counter()
+        registers: dict[Address, int] = {}
+        timeline = Timeline()
+        submitted_at = 0
+
+        for group, rule in timing.group(expanded):
+            footprint = Footprint()
+            for name, operands in group:
+                try:
+                    self._record_accesses(
+                        self._isa._instructions[name], operands, registers, footprint
+                    )
+                except ValueError as error:
+                    raise ValueError(f"{name}: {error}") from error
+                calls[name] += 1
+            # A pair can start after its second command enters the execute queue.
+            timeline.schedule(
+                rule,
+                submitted_at + (len(group) - 1) * timing.issue_interval_cycles,
+                footprint,
+            )
+            submitted_at += len(group) * timing.issue_interval_cycles
+            latencies[group[-1][0]] += rule.latency_cycles
+
         return CostEstimate(
-            sum(cycles.values()),
+            timeline.cycles,
             {
-                name: InstructionCost(count, cycles[name])
+                name: InstructionCost(count, latencies[name])
                 for name, count in calls.items()
             },
         )
@@ -174,18 +205,16 @@ class Target:
             max_cycles=max_cycles,
         )
 
-    def _instruction_cycles(
+    def _record_accesses(
         self,
         definition: InstructionDefinition,
         operands: Iterable[Operand],
         registers: dict[Address, int],
-    ) -> int:
+        footprint: Footprint,
+    ) -> None:
         args = InstructionOperands(definition, operands, self._fields, registers.get)
         blocks = list(args.active_blocks(definition, _require))
-        if not any(block.equations for block in definition.blocks()):
-            raise ValueError("no timing rule for an instruction without equations")
 
-        total = 0
         writes = {}
         for target, expression in (
             eq for block in blocks for eq in args.active_equations(block)
@@ -193,19 +222,15 @@ class Target:
             dst = self._access(target, args)
             value = args.equation_value(expression)
             scalar_value = args.scalar_assignment(value, dst)
-            if scalar_value is not None:
-                check_element(scalar_value, dst.dtype)
-                cost = self._transfer_cycles(dst, write=True)
+            addresses = tuple(dst.addresses())
+            footprint.writes.update(addresses)
+            if scalar_value is None:
+                for read in bank_reads(value):
+                    footprint.reads.update(self._access(read, args).addresses())
             else:
-                cost = self._mac_cycles(definition.name, value, dst, args)
-                if cost is None:
-                    if _literal_shape(value) == (dst.rows, dst.columns):
-                        cost = self._transfer_cycles(dst, write=True)
-                    else:
-                        cost = self._copy_cycles(value, dst, args)
-            total += cost
+                check_element(scalar_value, dst.dtype)
             if len(self._fields[dst.bank].shape or ()) <= 1:
-                for address in dst.addresses():
+                for address in addresses:
                     if address not in writes:
                         writes[address] = scalar_value
                     elif writes[address] != scalar_value:
@@ -213,10 +238,15 @@ class Target:
                         # Costing can keep a value only if it knows both agree.
                         writes[address] = None
 
-        total += sum(
-            self._transfer_cycles(access, write=False) for access in args.scalar_reads
-        )
         clobbered = {bank for block in blocks for bank in block.clobbered_banks}
+        for access in args.scalar_reads:
+            self._require_memory(access.bank)
+            footprint.reads.update(access.addresses())
+        for bank in clobbered:
+            self._require_memory(bank)
+            footprint.writes.update(
+                (bank, index) for index in range(prod(self._fields[bank].shape or ()))
+            )
         if clobbered:
             for address in list(registers):
                 if address[0] in clobbered:
@@ -226,97 +256,15 @@ class Target:
                 registers.pop(address, None)
             else:
                 registers[address] = value
-        return total
-
-    def _copy_cycles(
-        self, value: Expression, dst: Access, operands: InstructionOperands
-    ) -> int:
-        resize = None
-        for kind in ("pad_tile", "crop_tile"):
-            args = call_arguments(value, kind, 3)
-            if args is not None:
-                value, rows, columns = args
-                resize = kind
-                rows = operands.integer(call_arguments(rows, "scalar", 1)[0])
-                columns = operands.integer(call_arguments(columns, "scalar", 1)[0])
-                break
-        if not isinstance(value, BankAccess):
-            raise ValueError(f"no timing rule for {str(value)!r}")
-        src = self._access(value, operands)
-        if resize is None:
-            rows, columns = src.rows, src.columns
-        elif resize == "pad_tile" and (src.rows > rows or src.columns > columns):
-            raise ValueError("padding cannot shrink a tile")
-        elif resize == "crop_tile" and (src.rows < rows or src.columns < columns):
-            raise ValueError("cropping cannot grow a tile")
-        if src.dtype != dst.dtype or (rows, columns) != (dst.rows, dst.columns):
-            raise ValueError(
-                "copy dimensions and element type must match the destination"
-            )
-        return self._transfer_cycles(src, write=False) + self._transfer_cycles(
-            dst, write=True
-        )
-
-    def _mac_cycles(
-        self,
-        instruction: str,
-        value: Expression,
-        dst: Access,
-        operands: InstructionOperands,
-    ) -> int | None:
-        operation = _mac_expression(value)
-        if operation is None:
-            return None
-        array = self._arrays.get(instruction)
-        if array is None:
-            raise ValueError("no MAC array mapped for this instruction")
-        left, right = (self._access(arg, operands) for arg in operation.inputs)
-        if operation.kind == "dot_int":
-            if (left.rows, left.columns) != (right.rows, right.columns) or (
-                dst.rows,
-                dst.columns,
-            ) != (1, 1):
-                raise ValueError("incompatible dot product dimensions")
-            return (
-                self._transfer_cycles(left, write=False)
-                + self._transfer_cycles(right, write=False)
-                + _ceildiv(left.rows * left.columns, array.macs_per_cycle)
-                + self._transfer_cycles(dst, write=True)
-            )
-        acc = operation.accumulator
-        if acc is not None and self._access(acc, operands) != dst:
-            raise ValueError("accumulation must read the destination tile")
-        if left.columns != right.rows or (left.rows, right.columns) != (
-            dst.rows,
-            dst.columns,
-        ):
-            raise ValueError("incompatible matrix tile dimensions")
-        return _ceildiv(left.rows * left.columns * right.columns, array.macs_per_cycle)
 
     def _access(self, node: Expression, operands: InstructionOperands) -> Access:
         bank, _ = bank_selection(node)
-        self._memory(bank)
+        self._require_memory(bank)
         return operands.access(node)
 
-    def _memory(self, bank: str) -> Memory:
-        if bank not in self._memories:
+    def _require_memory(self, bank: str) -> None:
+        if bank not in self._mapped_banks:
             raise ValueError(f"no memory mapped for bank {bank!r}")
-        return self._memories[bank]
-
-    def _transfer_cycles(self, access: Access, *, write: bool) -> int:
-        memory = self._memory(access.bank)
-        row_bytes = access.columns * access.dtype.bytes
-        if not row_bytes:
-            return 0
-        bandwidth = memory.bandwidth_bytes_per_cycle
-        if bandwidth is None:
-            raise ValueError(
-                f"memory mapped to {access.bank!r} has no transfer bandwidth"
-            )
-        latency = memory.write_latency_cycles if write else memory.read_latency_cycles
-        if access.stride == row_bytes:
-            return latency + _ceildiv(access.rows * row_bytes, bandwidth)
-        return access.rows * (latency + _ceildiv(row_bytes, bandwidth))
 
 
 def _require(condition: bool, message: str) -> None:
@@ -324,19 +272,10 @@ def _require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def _literal_shape(node: Expression) -> tuple[int, int] | None:
-    if not isinstance(node, TileLiteral):
-        return None
-    # The instruction DSL already validates that tile literals are rectangular.
-    return len(node.rows), len(node.rows[0])
-
-
 @dataclass(frozen=True)
 class MacExpression:
-    kind: str
     inputs: tuple[Expression, ...]
-    accumulator: Expression | None = None
-    output_dtype: IntegerType | None = None
+    output_dtype: IntegerType | None
 
 
 def _mac_expression(value: Expression) -> MacExpression | None:
@@ -346,10 +285,10 @@ def _mac_expression(value: Expression) -> MacExpression | None:
     for kind in ("matmul_int", "dot_int"):
         args = call_arguments(value, kind, 2)
         if args is not None:
-            return MacExpression(kind, args, output_dtype=output_dtype)
+            return MacExpression(args, output_dtype)
     if isinstance(value, Binary) and value.op == "+":
-        for product, acc in ((value.left, value.right), (value.right, value.left)):
+        for product in (value.left, value.right):
             args = call_arguments(product, "matmul_int", 2)
             if args is not None:
-                return MacExpression("matmul_int", args, acc, output_dtype)
+                return MacExpression(args, output_dtype)
     return None

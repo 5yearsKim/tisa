@@ -27,7 +27,7 @@ from .commands import (
 from .dtype import IntegerType, i8, i32, u16, u32, u64
 from .exporter import CExporter
 from .goals.decorator import portable_goal
-from .hardwares import MacArray, Memory, hardware
+from .hardwares import Engine, MacArray, Memory, OpTiming, TimingModel, hardware
 from .instructions import Width
 from .isa import ISA
 from .states import Location, StateFieldType, dims, state
@@ -35,13 +35,16 @@ from .verifier import ScheduleVerifier
 
 __all__ = [
     "CExporter",
+    "Engine",
     "ISA",
     "IntegerType",
     "Location",
     "MacArray",
     "Memory",
+    "OpTiming",
     "ScheduleVerifier",
     "StateFieldType",
+    "TimingModel",
     "Width",
     "base",
     "cast",

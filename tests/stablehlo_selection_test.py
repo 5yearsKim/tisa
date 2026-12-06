@@ -3,7 +3,8 @@ import runpy
 import unittest
 
 from examples.gemmini.goal import matmul
-from examples.gemmini.run import chip as gemmini_chip, gemmini, mapping as gemmini_mapping
+from examples.gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
+from examples.sample.hardware import sample_timing
 from examples.sample.run import chip as sample_chip, sample, mapping as sample_mapping
 from stablehlo_test import EXAMPLE, IMPORTER, TRANSPOSED
 
@@ -18,9 +19,14 @@ def workload(m, k, n):
 
 class StablehloSelectionTest(unittest.TestCase):
     def test_one_adapter_dispatches_to_both_targets(self):
+        gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
         targets = (
-            (sample.map_hardware(sample_chip, mapping=sample_mapping), None, "matmul_tiled"),
-            (gemmini.map_hardware(gemmini_chip, mapping=gemmini_mapping), matmul, "matmul_weight_stationary"),
+            (
+                sample.map_hardware(sample_chip, mapping=sample_mapping, timing=sample_timing),
+                None,
+                "matmul_tiled",
+            ),
+            (gemmini_hw, matmul, "matmul_weight_stationary"),
         )
         for target, goal, schedule in targets:
             with self.subTest(schedule=schedule):
@@ -29,8 +35,8 @@ class StablehloSelectionTest(unittest.TestCase):
                 self.assertEqual(result.winner.schedule.name, schedule)
 
     def test_adapter_defers_unmatched_or_inapplicable_workloads(self):
-        target = gemmini.map_hardware(gemmini_chip, mapping=gemmini_mapping)
-        self.assertIsNone(select_matmul(TRANSPOSED, target, goal=matmul))
+        gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
+        self.assertIsNone(select_matmul(TRANSPOSED, gemmini_hw, goal=matmul))
         accumulated = EXAMPLE.with_name("matmul_accumulate_i8.mlir").read_text()
-        self.assertIsNone(select_matmul(accumulated, target, goal=matmul))
-        self.assertIsNone(select_matmul(workload(5, 2, 2), target, goal=matmul).winner)
+        self.assertIsNone(select_matmul(accumulated, gemmini_hw, goal=matmul))
+        self.assertIsNone(select_matmul(workload(5, 2, 2), gemmini_hw, goal=matmul).winner)

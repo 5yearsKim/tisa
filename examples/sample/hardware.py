@@ -5,19 +5,22 @@ import tisa
 
 @tisa.hardware
 class ExampleChip:
-    dram = tisa.Memory(
-        capacity_bytes=1024,
-        read_latency_cycles=40,
-        write_latency_cycles=30,
-        bandwidth_bytes_per_cycle=16,
-    )
+    load = tisa.Engine()
+    execute = tisa.Engine()
+    store = tisa.Engine()
 
-    # Each SRAM transfers one full tile per cycle with no startup latency.
-    sram0 = tisa.Memory(capacity_bytes=8, bandwidth_bytes_per_cycle=4)
-    sram1 = tisa.Memory(capacity_bytes=32, bandwidth_bytes_per_cycle=16)
+    dram = tisa.Memory(capacity_bytes=1024)
+    sram0 = tisa.Memory(capacity_bytes=8)
+    sram1 = tisa.Memory(capacity_bytes=32)
+    array = tisa.MacArray(input_dtype=tisa.i8, accumulator_dtype=tisa.i32)
 
-    array = tisa.MacArray(
-        input_dtype=tisa.i8,
-        accumulator_dtype=tisa.i32,
-        macs_per_cycle=2,
-    )
+
+# Illustrative timings for the sample instruction stream.
+sample_timing = tisa.TimingModel(
+    operations={
+        "load": tisa.OpTiming(ExampleChip.load, latency_cycles=42, interval_cycles=4),
+        "zero": tisa.OpTiming(ExampleChip.execute, latency_cycles=1, interval_cycles=1),
+        "mma": tisa.OpTiming(ExampleChip.execute, latency_cycles=4, interval_cycles=4),
+        "store": tisa.OpTiming(ExampleChip.store, latency_cycles=32, interval_cycles=4),
+    }
+)

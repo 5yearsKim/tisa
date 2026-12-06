@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import tisa
 from examples.sample.hardware import ExampleChip as chip
+from examples.sample.hardware import sample_timing
 from examples.sample.instructions import sample
 from examples.sample.run import mapping
 from examples.sample.schedule import matmul_tiled
@@ -14,68 +15,92 @@ from tisa.schedules.definition import Invocation
 SHAPE = {"M": 3, "K": 3, "N": 3}
 
 
-def make_target(*, dram=chip.dram, array=chip.array):
-    @tisa.hardware
-    class Chip:
-        host = dram
-        spad = chip.sram0
-        acc = chip.sram1
-        mac = array
-
-    return sample.map_hardware(Chip, mapping={
-        **mapping, "host_i8": Chip.host, "host_i32": Chip.host, "mma": Chip.mac,
-    })
-
-
 class CostTest(unittest.TestCase):
-    def test_instruction_cost_uses_structured_expressions(self):
-        with patch("ast.parse", side_effect=AssertionError("unexpected expression parsing")):
-            target = make_target()
-            self.assertEqual(target._instruction_cycles(sample._instructions["mma"], [0, 0, 1], {}), 4)
-            self.assertEqual(target._instruction_cycles(sample._instructions["zero"], [0], {}), 1)
+    def test_engine_overlap_and_scratchpad_reuse(self):
+        rules = {
+            "load": tisa.OpTiming(chip.load, 8, 3),
+            "mma": tisa.OpTiming(chip.execute, 6, 3),
+            "store": tisa.OpTiming(chip.store, 5, 3),
+        }
+        target = sample.map_hardware(chip, mapping=mapping, timing=tisa.TimingModel(rules))
+
+        def call(name, *args):
+            return Invocation(name, tuple(map(Constant, args)))
+
+        load_a = call("load", 0, 0, 2, 2, 2)
+        load_b = call("load", 1, 4, 2, 2, 2)
+        compute_a = call("mma", 0, 0, 0)
+        compute_b = call("mma", 1, 1, 1)
+        store_a = call("store", 0, 0, 2, 2, 2)
+        store_b = call("store", 1, 4, 2, 2, 2)
+        separate = replace(
+            matmul_tiled,
+            body=(load_a, compute_a, load_b, compute_b, store_a, store_b),
+        )
+        self.assertEqual(target.build(separate, shape=SHAPE).cycles, 22)
+
+        reuse = replace(separate, body=(
+            load_a, compute_a, call("load", 0, 4, 2, 2, 2),
+            call("mma", 1, 0, 0), store_a, store_b,
+        ))
+        self.assertEqual(target.build(reuse, shape=SHAPE).cycles, 33)
+
+        same_destination = replace(separate, body=(load_a, load_a))
+        self.assertEqual(target.build(same_destination, shape=SHAPE).cycles, 16)
+
+        paired_rules = {**rules, ("load", "mma"): tisa.OpTiming(chip.execute, 6, 3)}
+        paired = sample.map_hardware(
+            chip, mapping=mapping, timing=tisa.TimingModel(paired_rules, issue_interval_cycles=3)
+        )
+        estimate = paired.build(replace(separate, body=(load_a, compute_a, store_a)), shape=SHAPE)
+        self.assertEqual(estimate.cycles, 14)
+        self.assertEqual(estimate.by_instruction["load"].count, 1)
+        self.assertEqual(estimate.by_instruction["mma"].cycles, 6)
 
     def test_tiled_schedule(self):
+        target = sample.map_hardware(chip, mapping=mapping, timing=sample_timing)
         with patch("ast.parse", side_effect=AssertionError("unexpected expression parsing")):
-            result = make_target().build(matmul_tiled, shape=SHAPE)
-        self.assertEqual(result.cycles, 1226)
+            result = target.build(matmul_tiled, shape=SHAPE)
+        self.assertEqual(result.cycles, 433)
         self.assertEqual(
             {name: (cost.count, cost.cycles) for name, cost in result.by_instruction.items()},
-            {"zero": (4, 4), "load": (16, 1000), "mma": (8, 32), "store": (4, 190)},
+            {"zero": (4, 4), "load": (16, 672), "mma": (8, 32), "store": (4, 128)},
         )
-
-        faster = make_target(array=replace(chip.array, macs_per_cycle=4))
-        self.assertEqual(faster.build(matmul_tiled, shape=SHAPE).by_instruction["mma"].cycles, 16)
-
-        slower = make_target(dram=replace(chip.dram, read_latency_cycles=41))
-        result = slower.build(matmul_tiled, shape=SHAPE)
-        self.assertEqual(result.by_instruction["load"].cycles, 1024)
-        self.assertEqual(result.by_instruction["mma"].cycles, 32)
-        self.assertEqual(result.by_instruction["store"].cycles, 190)
-
-    def test_memory_transfer_uses_actual_grid_and_full_sram_tile(self):
-        # At one byte per cycle the difference in payload is visible in the total.
-        target = make_target(dram=replace(chip.dram, bandwidth_bytes_per_cycle=1))
-        for stride, rows, columns, expected in ((2, 2, 2, 45), (3, 2, 2, 85), (3, 1, 1, 42)):
-            with self.subTest(stride=stride, rows=rows, columns=columns):
-                call = Invocation("load", tuple(map(Constant, (0, 0, stride, rows, columns))))
-                schedule = replace(matmul_tiled, body=(call,))
-                self.assertEqual(target.build(schedule, shape=SHAPE).cycles, expected)
+        faster_timing = replace(
+            sample_timing,
+            operations={**sample_timing.operations, "load": tisa.OpTiming(chip.load, 8, 4)},
+        )
+        faster = sample.map_hardware(chip, mapping=mapping, timing=faster_timing)
+        self.assertLess(faster.build(matmul_tiled, shape=SHAPE).cycles, result.cycles)
 
     def test_resource_validation(self):
         with self.assertRaisesRegex(ValueError, "state bank"):
-            sample.map_hardware(chip, mapping={"misspelled": chip.sram0})
+            sample.map_hardware(chip, mapping={"misspelled": chip.sram0}, timing=sample_timing)
         with self.assertRaisesRegex(ValueError, "resource on ExampleChip"):
-            sample.map_hardware(chip, mapping={"spad": replace(chip.sram0)})
+            sample.map_hardware(chip, mapping={"spad": replace(chip.sram0)}, timing=sample_timing)
         with self.assertRaisesRegex(ValueError, "require 72 bytes"):
-            sample.map_hardware(chip, mapping={"host_i8": chip.sram0, "spad": chip.sram0})
+            sample.map_hardware(
+                chip, mapping={"host_i8": chip.sram0, "spad": chip.sram0}, timing=sample_timing
+            )
         with self.assertRaisesRegex(ValueError, "no supported matrix operation"):
-            sample.map_hardware(chip, mapping={"load": chip.array})
+            sample.map_hardware(chip, mapping={"load": chip.array}, timing=sample_timing)
+
+        @tisa.hardware
+        class IncompatibleChip:
+            array = replace(chip.array, input_dtype=tisa.i32)
+
         with self.assertRaisesRegex(ValueError, "tile dtypes do not match"):
-            make_target(array=replace(chip.array, input_dtype=tisa.i32))
-        with self.assertRaisesRegex(ValueError, "mma: no MAC array"):
-            without_array = {name: resource for name, resource in mapping.items() if name != "mma"}
-            target = sample.map_hardware(chip, mapping=without_array)
-            target.build(matmul_tiled, shape=SHAPE)
-        with self.assertRaisesRegex(ValueError, "load:.*no transfer bandwidth"):
-            target = make_target(dram=replace(chip.dram, bandwidth_bytes_per_cycle=None))
-            target.build(matmul_tiled, shape=SHAPE)
+            sample.map_hardware(
+                IncompatibleChip,
+                mapping={"mma": IncompatibleChip.array},
+                timing=tisa.TimingModel({}),
+            )
+
+    def test_target_requires_timing_on_its_own_engines(self):
+        with self.assertRaisesRegex(TypeError, "required.*timing"):
+            sample.map_hardware(chip, mapping=mapping)
+        with self.assertRaisesRegex(TypeError, "timing must be a TimingModel"):
+            sample.map_hardware(chip, mapping=mapping, timing=None)
+        invalid_timing = tisa.TimingModel({"load": tisa.OpTiming(tisa.Engine(), 1, 1)})
+        with self.assertRaisesRegex(ValueError, "must use an engine on ExampleChip"):
+            sample.map_hardware(chip, mapping=mapping, timing=invalid_timing)

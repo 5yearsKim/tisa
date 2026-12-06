@@ -7,7 +7,7 @@ from typing import TypeVar, overload
 from .exporter import CExporter
 from .goals.compile import compile_goal
 from .goals.definition import GoalDefinition
-from .hardwares import MacArray, Memory
+from .hardwares import MacArray, Memory, TimingModel
 from .hardwares.cost import Target
 from .instructions import compile_instruction
 from .instructions.definition import InstructionDefinition
@@ -38,10 +38,14 @@ class ISA:
         self._schedules: dict[str, ScheduleDefinition] = {}
 
     def map_hardware(
-        self, chip: type, *, mapping: Mapping[str, Memory | MacArray]
+        self,
+        chip: type,
+        *,
+        mapping: Mapping[str, Memory | MacArray],
+        timing: TimingModel,
     ) -> Target:
-        """Bind state banks and instructions to the chip's resources."""
-        return Target(self, chip, mapping)
+        """Bind state banks and instructions to chip resources and timing."""
+        return Target(self, chip, mapping, timing=timing)
 
     @overload
     def instruction(self, function: InstructionFunction) -> InstructionFunction: ...

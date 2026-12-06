@@ -5,8 +5,8 @@ from tempfile import TemporaryDirectory
 
 import tisa
 from examples.gemmini.goal import conv2d
+from examples.gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 from examples.gemmini.schedule import conv2d_weight_stationary
-from examples.gemmini.target import gemmini, make_target
 from tisa.instructions.simulation import Simulation
 from tisa.nodes import Constant
 from tisa.schedules.definition import Invocation, Loop, Overwrite
@@ -17,9 +17,11 @@ class GemminiConvTest(unittest.TestCase):
     def test_overlapping_windows_and_saturated_store(self):
         shape = dict(H=3, W=4, K=2, OH=2, OW=3)
         schedule = conv2d_weight_stationary
-        selected = make_target().select(conv2d, shape=shape).winner
+        gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
+        selected = gemmini_hw.select(conv2d, shape=shape).winner
         self.assertIs(selected.schedule, schedule)
         self.assertEqual(selected.estimate.by_instruction["loop_conv_ws"].count, 6)
+        self.assertEqual(selected.estimate.cycles, 180)
         fields = gemmini.state.__tisa_fields__
         placements = place_tensors(schedule, shape, fields)
         execution = Simulation(fields)
@@ -129,7 +131,7 @@ class GemminiConvTest(unittest.TestCase):
             self.assertFalse(path.exists())
 
     def test_pointwise_kernel_and_unsupported_tiles(self):
-        target = make_target()
+        gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
         for h, w, k, fits in [
             (1, 1, 1, True),
             (3, 5, 1, True),
@@ -138,5 +140,5 @@ class GemminiConvTest(unittest.TestCase):
         ]:
             shape = dict(H=h, W=w, K=k, OH=h - k + 1, OW=w - k + 1)
             self.assertEqual(
-                target.select(conv2d, shape=shape).winner is not None, fits
+                gemmini_hw.select(conv2d, shape=shape).winner is not None, fits
             )

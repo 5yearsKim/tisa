@@ -41,7 +41,7 @@ void symbol(const int8_t *a, const int8_t *b, int32_t *c);
 `(K, N)`, and `(M, N)`. The kernel must finish writing `c` before returning.
 An SDK shim can use the vendor's existing launch and synchronization calls.
 Link the returned files and any SDK libraries with the TVM build. Use the
-same backend when partitioning and exporting. [Gemmini hook](../../examples/gemmini/target.py)
+same backend when partitioning and exporting. [Gemmini hook](src/tvm_gemmini/backend.py)
 
 ## Convolution
 

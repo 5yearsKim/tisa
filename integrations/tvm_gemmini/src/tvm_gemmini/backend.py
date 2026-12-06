@@ -1,10 +1,13 @@
 """TVM Relax BYOC adapter for TISA's native integer matmul ABI."""
 
+from collections.abc import Mapping
 from importlib.resources import files
 from pathlib import Path
 from string import Template
 
+from tisa.schedules.definition import ScheduleDefinition
 from tisa.utils import validate_identifier
+from tisa_adapter.native import NativeMatmulBackend
 from tvm import ir, relax, tirx
 from tvm.relax.backend.patterns import make_matmul_pattern
 from tvm_ffi import get_global_func, register_global_func
@@ -13,11 +16,25 @@ from tvm_ffi import get_global_func, register_global_func
 CODEGEN = "tisa_matmul"
 
 
+def _export_matmul(
+    schedule: ScheduleDefinition, shape: Mapping[str, int], directory: Path, symbol: str
+) -> tuple[Path, ...]:
+    path = directory / f"{symbol}.c"
+    schedule.export(path, shape=shape, symbol=symbol)
+    return (path,)
+
+
+def make_backend() -> NativeMatmulBackend:
+    from gemmini.goal import matmul
+    from gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
+
+    gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
+    return NativeMatmulBackend("gemmini", gemmini_hw, _export_matmul, goal=matmul)
+
+
 def _resolve_backend(backend):
     if backend is not None:
         return backend
-    from gemmini.target import make_backend
-
     return make_backend()
 
 

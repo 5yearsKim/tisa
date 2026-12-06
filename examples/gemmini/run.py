@@ -6,12 +6,11 @@ from pathlib import Path
 from tisa.goal_achiever import GoalAchiever
 
 from .goal import conv2d, matmul
+from .hardware_mapping import chip, gemmini, gemmini_timing, mapping
 from .schedule import matmul_candidates
-from .target import chip, gemmini, make_target, mapping
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def get_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     parser.add_argument("--op", choices=("matmul", "conv2d"), default="matmul")
     parser.add_argument(
         "--shape",
@@ -34,25 +33,31 @@ def main() -> None:
         help="select a named candidate from the matmul comparison",
     )
     args = parser.parse_args()
+    if args.op == "conv2d" and (args.compare or args.schedule is not None):
+        parser.error("--compare and --schedule are available for matmul")
+    return args
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    args = get_args(parser)
     if args.op == "conv2d":
-        if args.compare or args.schedule is not None:
-            parser.error("--compare and --schedule are available for matmul")
         h, w, k = args.shape or (3, 3, 2)
         shape = dict(H=h, W=w, K=k, OH=h - k + 1, OW=w - k + 1)
         goal = conv2d
     else:
         shape = dict(zip(("M", "K", "N"), args.shape or (3, 3, 3)))
         goal = matmul
-    target = make_target()
-    try:
-        if args.compare or args.schedule is not None:
-            selection = GoalAchiever.achieve(
-                target, goal, matmul_candidates(), shape=shape
-            )
-        else:
-            selection = target.select(goal, shape=shape)
-    except ValueError as error:
-        parser.error(str(error))
+    gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
+
+    if args.compare or args.schedule is not None:
+        selection = GoalAchiever.achieve(
+            gemmini_hw, goal, matmul_candidates(), shape=shape
+        )
+    else:
+        selection = gemmini_hw.select(goal, shape=shape)
+
+    print("Using illustrative Gemmini engine timings")
     if args.compare:
         for item in selection.candidates:
             if item.status == "eligible":
@@ -83,6 +88,8 @@ def main() -> None:
     print(f"Verified {schedule.name} for {dimensions}")
     result = chosen.estimate
     print(f"Estimated cycles: {result.cycles}")
+    if args.op == "matmul":
+        print("Operation latencies overlap. Each preload/compute pair is charged to compute.")
 
     for name, cost in result.by_instruction.items():
         print(f"  {name}: {cost.count} calls, {cost.cycles} cycles")

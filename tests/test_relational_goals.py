@@ -191,9 +191,14 @@ class RelationalGoalTest(unittest.TestCase):
 
         @tisa.hardware
         class Chip:
-            ram = tisa.Memory(capacity_bytes=8, bandwidth_bytes_per_cycle=4)
+            ram = tisa.Memory(capacity_bytes=8)
+            execute = tisa.Engine()
 
-        target = mixed.map_hardware(Chip, mapping={"bytes": Chip.ram, "words": Chip.ram})
+        target = mixed.map_hardware(
+            Chip,
+            mapping={"bytes": Chip.ram, "words": Chip.ram},
+            timing=tisa.TimingModel({"run": tisa.OpTiming(Chip.execute, 3, 1)}),
+        )
         self.assertIs(target.select(copy_and_count).winner.schedule, copy_with_length)
         self.assertTrue(schedule_verifier.test(copy_with_length, inputs={"X": [-8, 10]}))
 

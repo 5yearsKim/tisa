@@ -280,10 +280,10 @@ cycle budget. The result includes the shape, each candidate's outcome, and
 
 ```python
 from examples.gemmini.goal import matmul
-from examples.gemmini.run import chip, gemmini, mapping
+from examples.gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 
-target = gemmini.map_hardware(chip, mapping=mapping)
-selection = target.select(matmul, shape={"M": 3, "K": 3, "N": 3})
+gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
+selection = gemmini_hw.select(matmul, shape={"M": 3, "K": 3, "N": 3})
 if selection.winner is not None:
     print(selection.winner.schedule.name, selection.winner.estimate.cycles)
 ```
@@ -292,24 +292,31 @@ To rank an explicit set of candidates, import `GoalAchiever` from
 `tisa.goal_achiever` and call `GoalAchiever.achieve(target, goal, candidates, shape=shape)`.
 Use `target.build` to estimate a specific schedule independently of verification.
 
-Declare memories and MAC arrays in a `@tisa.hardware` class. Bind state bank
-names to memories and matrix instruction names to arrays with a Python
-dictionary. [Chip declaration](examples/sample/hardware.py) · [Mapping](examples/sample/run.py)
+Declare memories, MAC arrays, and engines in a `@tisa.hardware` class. Bind
+state bank names to memories and matrix instruction names to arrays with a
+Python dictionary. Supply a `tisa.TimingModel` when mapping the hardware.
+[Chip declaration](examples/sample/hardware.py) · [Mapping](examples/sample/run.py)
 
 ```python
-target = sample.map_hardware(chip, mapping=mapping)
+from examples.sample.hardware import sample_timing
+from examples.sample.run import chip, mapping, sample
+from examples.sample.schedule import matmul_tiled
+
+target = sample.map_hardware(chip, mapping=mapping, timing=sample_timing)
 result = target.build(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 print(result.cycles, result.by_instruction)
 ```
 
-The Python estimator expands the schedule for the given shape and derives
-memory traffic and MAC counts from instruction equations. It sums instruction
-cycles serially, merges contiguous rows into one memory transaction, and charges
-separate transactions for strided rows. The array's MAC rate includes local
-operand delivery and accumulator updates. Use `ScheduleVerifier.verify` for goal verification.
+Map opcodes to `tisa.OpTiming(engine, latency_cycles, interval_cycles)`. A pair
+of adjacent opcodes may share one timing rule. The estimator expands each
+schedule and uses its issue order, engine start intervals, and dependencies
+between resolved state accesses to calculate the last completion cycle. It
+assumes unlimited queues. A candidate with an opcode missing from the profile
+is reported as `unpriced`. Use `ScheduleVerifier.verify` for goal verification.
+[Gemmini timing profile](examples/gemmini/hardware_mapping.py)
 
 ```bash
-uv run python -m examples.sample.run
+uv run python -m examples.sample.run --shape 3 3 3
 ```
 
 ## Gemmini example
@@ -340,7 +347,8 @@ a `GARBAGE` source, followed by `matmul_compute_accumulated(a, depth)` to use
 the retained weights. The exporter emits each preload in schedule order and
 packs its six fields into Gemmini's two 64-bit operands. The example supports
 positive tile extents, full-width accumulator outputs, and the weight-stationary
-compute path with zero bias. Its cycle estimates model serial execution.
+compute path with zero bias. The matmul runner models overlap between engines
+with illustrative timings.
 [Gemmini ISA](https://github.com/ucb-bar/gemmini#preloading) · [Hardware](examples/gemmini/hardware.py)
 
 ```bash
