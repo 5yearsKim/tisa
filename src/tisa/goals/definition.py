@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 class Tensor:
     name: str
     layout: StateFieldType
+    bank: str | None = None
 
 
 @dataclass(frozen=True)

@@ -13,10 +13,14 @@ from ..goals.definition import GoalDefinition, Tensor
 from ..nodes import BankAccess, Binary, Call, Comparison, Constant, Name
 from ..parser import ParsedFunction, TisaParser
 from ..parser.operators import ARITHMETIC, COMPARISONS
-from ..states.definition import Dimension
+from ..states.definition import Dimension, StateFieldType
 from ..states.location import Location
+from ..tile_ir.rules import Form, Operation
+from ..tile_ir.types import Bank, LocatedType, Locations
+from ..tile_ir.views import Slot, TileName, TileSlice, ViewExpression
 from ..utils import validate_identifier
 from .definition import (
+    Conditional,
     Invocation,
     Local,
     Loop,
@@ -26,6 +30,9 @@ from .definition import (
     ScheduleDefinition,
     StateFieldReference,
     Statement,
+    TileCall,
+    TileRuleCall,
+    ViewBinding,
 )
 
 if TYPE_CHECKING:
@@ -33,11 +40,18 @@ if TYPE_CHECKING:
 
 
 def compile_schedule(
-    isa: ISA, name: str, goal: GoalDefinition, function: FunctionType | ParsedFunction
+    isa: ISA,
+    name: str,
+    goal: GoalDefinition,
+    function: FunctionType | ParsedFunction,
+    *,
+    tile_ir_only: bool = False,
 ) -> ScheduleDefinition:
     source = TisaParser.parse(function)
     source.validate_commands(Part.SCHEDULE)
-    parameters = tuple(inspect.signature(source.function).parameters.values())
+    parameters = tuple(
+        inspect.signature(source.function, eval_str=True).parameters.values()
+    )
     tensors = (*goal.inputs, *goal.outputs)
     if len(parameters) != len(tensors) or any(
         parameter.name != tensor.name
@@ -53,7 +67,9 @@ def compile_schedule(
         raise source.error(
             source.node, "schedule parameters must match the goal signature"
         )
-    body = ScheduleBody(isa, goal, source)
+    body = ScheduleBody(isa, goal, source, tile_ir_only=tile_ir_only)
+    for parameter, tensor in zip(parameters, tensors, strict=True):
+        body.parameter(parameter, tensor)
     statements = body.compile(
         source.node.body, {tensor.name: tensor for tensor in tensors}
     )
@@ -69,19 +85,63 @@ def compile_schedule(
         tuple(body.placements),
         statements,
         tuple(body.requirements),
+        tile_ir_only,
     )
 
 
 class ScheduleBody:
-    def __init__(self, isa: ISA, goal: GoalDefinition, source: ParsedFunction) -> None:
+    def __init__(
+        self,
+        isa: ISA,
+        goal: GoalDefinition,
+        source: ParsedFunction,
+        *,
+        tile_ir_only: bool,
+    ) -> None:
         self.isa = isa
         self.goal = goal
         self.source = source
+        self.tile_ir_only = tile_ir_only
         self.state = object()
         self.placements = []
         self.placed = set()
         self.requirements = []
         self.loop_labels: set[str] = set()
+
+    def parameter(self, parameter: inspect.Parameter, tensor: Tensor) -> None:
+        annotation = parameter.annotation
+        if isinstance(annotation, LocatedType):
+            if annotation.layout != tensor.layout:
+                raise self.source.error(
+                    self.source.node,
+                    f"{tensor.name}: dtype and shape must match the goal",
+                )
+            try:
+                bank = annotation.argument_bank(self.isa)
+            except ValueError as error:
+                raise self.source.error(
+                    self.source.node, f"{tensor.name}: {error}"
+                ) from error
+            self.place_tensor(tensor, bank, self.source.node)
+        elif isinstance(annotation, StateFieldType) and annotation != tensor.layout:
+            raise self.source.error(
+                self.source.node, f"{tensor.name}: dtype and shape must match the goal"
+            )
+        elif tensor.bank is not None:
+            self.place_tensor(tensor, tensor.bank, self.source.node)
+
+    def place_tensor(
+        self, tensor: Tensor, bank: str, node: ast.stmt | ast.expr
+    ) -> None:
+        if tensor.name in self.placed:
+            raise self.source.error(node, f"duplicate placement for {tensor.name!r}")
+        if tensor.bank is not None and tensor.bank != bank:
+            raise self.source.error(
+                node, f"{tensor.name}: goal requires bank {tensor.bank!r}"
+            )
+        kind = "output" if tensor in self.goal.outputs else "input"
+        self.placements.append(Placement(kind, (tensor.name,), bank))
+        self.placed.add(tensor.name)
 
     def require_shape(self, call: ast.Call) -> None:
         if not call.args or call.keywords:
@@ -108,6 +168,12 @@ class ScheduleBody:
             constant = self.source.names.get(node.id)
             if type(constant) is int:
                 return Constant(constant)
+            if constant is self.isa.locations:
+                return constant
+            if constant is self.isa:
+                return constant
+            if isinstance(constant, Bank) and constant.isa is self.isa:
+                return constant
         if isinstance(node, ast.Constant) and type(node.value) is int:
             return Constant(node.value)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
@@ -116,15 +182,23 @@ class ScheduleBody:
             left = self.scalar(node.left, names)
             right = self.scalar(node.right, names)
             return Binary(left, ARITHMETIC[type(node.op)], right)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.FloorDiv):
+            return Binary(
+                self.scalar(node.left, names), "//", self.scalar(node.right, names)
+            )
         if isinstance(node, ast.Tuple):
             return tuple(self.value(item, names) for item in node.elts)
         if isinstance(node, ast.Attribute):
             owner = self.value(node.value, names)
+            if owner is self.isa and node.attr == "locations":
+                return self.isa.locations
             if isinstance(owner, Tensor) and node.attr == "shape":
                 return tuple(
                     Name(size.name) if isinstance(size, Dimension) else Constant(size)
                     for size in owner.layout.shape
                 )
+            if isinstance(owner, Locations) and node.attr in owner.banks:
+                return owner.banks[node.attr]
             if owner is self.state:
                 if (
                     self.isa.state is None
@@ -139,6 +213,28 @@ class ScheduleBody:
             if isinstance(field, StateFieldReference):
                 index = self.scalar(node.slice, names)
                 return Location(BankAccess(field.name, index))
+            if isinstance(field, Bank):
+                return Slot(field, self.scalar(node.slice, names))
+            if isinstance(field, (Tensor, ViewExpression)):
+                axes = (
+                    node.slice.elts
+                    if isinstance(node.slice, ast.Tuple)
+                    else (node.slice,)
+                )
+                bounds = []
+                for axis in axes:
+                    if not isinstance(axis, ast.Slice) or axis.step is not None:
+                        raise self.source.error(
+                            axis, "expected a tile slice without a step"
+                        )
+                    bounds.append(
+                        tuple(
+                            None if bound is None else self.scalar(bound, names)
+                            for bound in (axis.lower, axis.upper)
+                        )
+                    )
+                base = TileName(field.name) if isinstance(field, Tensor) else field
+                return TileSlice(base, tuple(bounds))
         if isinstance(node, ast.Call) and not node.keywords:
             command = self.source.command(node)
             if command == "get_state" and not node.args:
@@ -168,7 +264,7 @@ class ScheduleBody:
 
     def assign(
         self, target: ast.expr, value: object, names: dict[str, object]
-    ) -> Iterator[Local]:
+    ) -> Iterator[Local | ViewBinding]:
         if (
             isinstance(target, ast.Tuple)
             and isinstance(value, tuple)
@@ -184,6 +280,10 @@ class ScheduleBody:
             if isinstance(value.node, BankAccess):
                 names[name] = Location(Name(name))
                 yield Local(name, value.node)
+        elif isinstance(value, ViewExpression):
+            name = self.bind(target, value, names)
+            names[name] = TileName(name)
+            yield ViewBinding(name, value)
         elif isinstance(value, ScalarExpression):
             if isinstance(target, ast.Name) and target.id in self.goal.dimensions:
                 self.bind(target, value, names)
@@ -204,6 +304,8 @@ class ScheduleBody:
                 call, "expected place(tensor, ..., in_bank=state.field)"
             )
         field = self.value(call.keywords[0].value, names)
+        if isinstance(field, Bank):
+            field = StateFieldReference(field.name)
         tensors = tuple(self.value(argument, names) for argument in call.args)
         if not isinstance(field, StateFieldReference) or any(
             not isinstance(tensor, Tensor) for tensor in tensors
@@ -218,6 +320,10 @@ class ScheduleBody:
             if tensor.name in self.placed:
                 raise self.source.error(
                     call, f"duplicate placement for {tensor.name!r}"
+                )
+            if tensor.bank is not None and tensor.bank != field.name:
+                raise self.source.error(
+                    call, f"{tensor.name}: goal requires bank {tensor.bank!r}"
                 )
             self.placed.add(tensor.name)
         tensor_names = tuple(tensor.name for tensor in tensors)
@@ -238,6 +344,10 @@ class ScheduleBody:
         definition = self.isa._instructions.get(name)
         if definition is None:
             raise self.source.error(call, f"unknown instruction {name!r}")
+        if self.tile_ir_only:
+            raise self.source.error(
+                call, f"tile_ir_only schedule cannot call instruction {name!r} directly"
+            )
         if any(isinstance(arg, ast.Starred) for arg in call.args):
             raise self.source.error(call, "instruction calls require explicit operands")
         keywords = {}
@@ -258,12 +368,103 @@ class ScheduleBody:
             value = self.value(argument, names)
             if isinstance(value, Location) and isinstance(argument, ast.Name):
                 value = value.node
-            if not isinstance(value, ScalarExpression):
+            if not isinstance(value, (ScalarExpression, Slot, TileName)):
                 raise self.source.error(
                     argument, "expected a scalar or local tile alias"
                 )
             operands.append(value)
         return Invocation(name, tuple(operands))
+
+    def operation(
+        self, call: ast.expr, names: Mapping[str, object]
+    ) -> Operation | None:
+        if not isinstance(call, ast.Call):
+            return None
+        target = call.func
+        if isinstance(target, ast.Name) and target.id not in names:
+            value = self.source.names.get(target.id)
+            if isinstance(value, Operation):
+                return value
+        if (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Attribute)
+            and target.value.attr == "ops"
+            and isinstance(target.value.value, ast.Name)
+            and target.value.value.id not in names
+            and self.source.names.get(target.value.value.id) is self.isa
+        ):
+            try:
+                return getattr(self.isa.ops, target.attr)
+            except AttributeError as error:
+                raise self.source.error(call, str(error)) from error
+        return None
+
+    def tile_call(
+        self,
+        operation: Operation,
+        statement: ast.stmt,
+        call: ast.Call,
+        names: dict[str, object],
+        target: ast.expr | None,
+        form: Form,
+    ) -> TileCall:
+        if operation.isa is not self.isa:
+            raise self.source.error(call, "tile operation belongs to a different ISA")
+        existing = isinstance(target, ast.Name) and target.id in names
+        expected_form = "call" if form == "set" and not existing else form
+        wants_result = target is not None and expected_form == "call"
+        if expected_form == "add" and not existing:
+            raise self.source.error(
+                statement, "tile accumulation requires a bound destination"
+            )
+        kwargs = {keyword.arg: keyword.value for keyword in call.keywords}
+        if (
+            None in kwargs
+            or len(kwargs) != len(call.keywords)
+            or any(isinstance(argument, ast.Starred) for argument in call.args)
+        ):
+            raise self.source.error(
+                call, "tile calls require explicit, unique operands"
+            )
+        alternatives = []
+        failures = []
+        for rule in self.isa.ops._rules[operation.name]:
+            if rule.form != expected_form or (rule.result is not None) != wants_result:
+                continue
+            try:
+                captures = rule.capture(call.args, kwargs, target)
+            except TypeError as error:
+                failures.append(str(error))
+                continue
+            operands = []
+            for name, node in captures.items():
+                value = self.value(node, names)
+                if isinstance(value, Tensor):
+                    value = TileName(value.name)
+                if not isinstance(value, (ViewExpression, ScalarExpression)):
+                    raise self.source.error(
+                        node, "expected a tile view or integer operand"
+                    )
+                operands.append((name, value))
+            alternatives.append(TileRuleCall(rule, tuple(operands)))
+        if not alternatives:
+            reason = f": {failures[0]}" if failures else ""
+            if form == "set" and not existing and not failures:
+                reason = "; an overwrite rule requires a bound destination"
+            raise self.source.error(
+                call, f"no matching {operation.name} tile rule{reason}"
+            )
+        result = None
+        if wants_result:
+            result = self.bind(target, None, names)
+            names[result] = TileName(result)
+        return TileCall(
+            operation.name,
+            tuple(alternatives),
+            result,
+            ast.unparse(statement),
+            f"{self.source.path}:{statement.lineno}",
+        )
 
     def loop(self, statement: ast.For, names: dict[str, object]) -> Loop:
         call = statement.iter
@@ -321,17 +522,75 @@ class ScheduleBody:
         lowered = []
         for statement in statements:
             if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+                operation = self.operation(statement.value, names)
+                if operation is not None:
+                    lowered.append(
+                        self.tile_call(
+                            operation,
+                            statement,
+                            statement.value,
+                            names,
+                            statement.targets[0],
+                            "set",
+                        )
+                    )
+                    continue
                 value = self.value(statement.value, names)
                 lowered.extend(self.assign(statement.targets[0], value, names))
                 continue
             if isinstance(statement, ast.For):
                 lowered.append(self.loop(statement, names))
                 continue
+            if isinstance(statement, ast.If):
+                test = statement.test
+                if (
+                    not isinstance(test, ast.Compare)
+                    or len(test.ops) != 1
+                    or type(test.ops[0]) not in COMPARISONS
+                ):
+                    raise self.source.error(
+                        test, "expected a schedule scalar comparison"
+                    )
+                condition = Comparison(
+                    self.scalar(test.left, names),
+                    COMPARISONS[type(test.ops[0])],
+                    self.scalar(test.comparators[0], names),
+                )
+                lowered.append(
+                    Conditional(
+                        condition,
+                        self.compile(statement.body, names.copy(), inside_loop=True),
+                        self.compile(statement.orelse, names.copy(), inside_loop=True),
+                    )
+                )
+                continue
+            if isinstance(statement, ast.AugAssign) and isinstance(
+                statement.op, ast.Add
+            ):
+                operation = self.operation(statement.value, names)
+                if operation is not None:
+                    lowered.append(
+                        self.tile_call(
+                            operation,
+                            statement,
+                            statement.value,
+                            names,
+                            statement.target,
+                            "add",
+                        )
+                    )
+                    continue
             if not isinstance(statement, ast.Expr) or not isinstance(
                 statement.value, ast.Call
             ):
                 raise self.source.error(statement, "unsupported schedule statement")
             call = statement.value
+            operation = self.operation(call, names)
+            if operation is not None:
+                lowered.append(
+                    self.tile_call(operation, statement, call, names, None, "call")
+                )
+                continue
             command = self.source.command(call)
             if command == "named":
                 raise self.source.error(call, "use named as the iterable of a for loop")
@@ -355,6 +614,10 @@ class ScheduleBody:
                     ):
                         locations.append(value.node)
                     elif isinstance(value, StateFieldReference):
+                        locations.append(value)
+                    elif isinstance(value, Bank):
+                        locations.append(StateFieldReference(value.name))
+                    elif isinstance(value, (Slot, TileName)):
                         locations.append(value)
                     else:
                         raise self.source.error(

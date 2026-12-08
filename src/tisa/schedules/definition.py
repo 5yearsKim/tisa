@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from ..goals.definition import GoalDefinition
 from ..nodes import BankAccess, Binary, Call, Choice, Comparison, Constant, Name
+from ..tile_ir.rules import Rule
+from ..tile_ir.views import Slot, TileName, ViewExpression
 
 if TYPE_CHECKING:
     from ..isa import ISA
@@ -36,12 +38,12 @@ class Local:
 @dataclass(frozen=True)
 class Invocation:
     name: str
-    operands: tuple[ScalarExpression, ...]
+    operands: tuple[ScalarExpression | Slot | TileName, ...]
 
 
 @dataclass(frozen=True)
 class Overwrite:
-    locations: tuple[StateFieldReference | Name, ...]
+    locations: tuple[StateFieldReference | Name | Slot | TileName, ...]
 
 
 @dataclass(frozen=True)
@@ -64,7 +66,44 @@ class UnrolledIterations:
     body: "tuple[Statement, ...]"
 
 
-Statement = Local | Invocation | Overwrite | Loop | UnrolledIterations
+@dataclass(frozen=True)
+class Conditional:
+    condition: Comparison
+    when_true: "tuple[Statement, ...]"
+    when_false: "tuple[Statement, ...]"
+
+
+@dataclass(frozen=True)
+class ViewBinding:
+    name: str
+    view: ViewExpression
+
+
+@dataclass(frozen=True)
+class TileRuleCall:
+    rule: Rule
+    operands: tuple[tuple[str, ViewExpression | ScalarExpression], ...]
+
+
+@dataclass(frozen=True)
+class TileCall:
+    name: str
+    alternatives: tuple[TileRuleCall, ...]
+    result: str | None
+    text: str
+    location: str
+
+
+Statement = (
+    Local
+    | Invocation
+    | Overwrite
+    | Loop
+    | UnrolledIterations
+    | Conditional
+    | ViewBinding
+    | TileCall
+)
 
 
 @dataclass(frozen=True)
@@ -75,6 +114,7 @@ class ScheduleDefinition:
     placements: tuple[Placement, ...]
     body: tuple[Statement, ...]
     requirements: tuple[Comparison, ...] = ()
+    tile_ir_only: bool = False
 
     def find_loop(self, region: str, *, index: str | None = None) -> Loop:
         """Find a region's outer loop or one uniquely named index inside it."""

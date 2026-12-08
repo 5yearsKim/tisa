@@ -9,18 +9,21 @@ from .goal import OH, OW, H, K, M, N, W, conv2d, matmul
 from .instructions import gemmini
 from .state import ACC, ACCUMULATE, GARBAGE, TILE_SIZE
 
+s = gemmini.locations
+
 
 @gemmini.schedule(implements=matmul)
 def matmul_weight_stationary(
-    A: tisa.i8[M, K], B: tisa.i8[K, N], *, C: tisa.i32[M, N]
+    A: tisa.i8[M, K] @ s.dram_i8,
+    B: tisa.i8[K, N] @ s.dram_i8,
+    *,
+    C: tisa.i32[M, N] @ s.dram_i32,
 ) -> None:
     M, K = A.shape
     _, N = B.shape
     s = tisa.get_state()
 
     tisa.requires(M <= 4, K <= 4, N <= 4)
-    tisa.place(A, B, in_bank=s.dram_i8)
-    tisa.place(C, in_bank=s.dram_i32)
     a, b = s.spad[0], s.spad[1]
     tisa.may_overwrite(
         a,
@@ -65,15 +68,16 @@ def matmul_weight_stationary(
 
 @gemmini.schedule(implements=matmul)
 def matmul_output_stationary(
-    A: tisa.i8[M, K], B: tisa.i8[K, N], *, C: tisa.i32[M, N]
+    A: tisa.i8[M, K] @ s.dram_i8,
+    B: tisa.i8[K, N] @ s.dram_i8,
+    *,
+    C: tisa.i32[M, N] @ s.dram_i32,
 ) -> None:
     M, K = A.shape
     _, N = B.shape
     s = tisa.get_state()
 
     tisa.requires(M <= 4, K <= 4, N <= 4)
-    tisa.place(A, B, in_bank=s.dram_i8)
-    tisa.place(C, in_bank=s.dram_i32)
     a, b, c = s.spad[0], s.spad[1], s.acc[0]
     tisa.may_overwrite(
         a,
@@ -128,15 +132,16 @@ def matmul_candidates() -> tuple[ScheduleDefinition, ...]:
 
 @gemmini.schedule(implements=conv2d)
 def conv2d_weight_stationary(
-    X: tisa.i8[H, W], F: tisa.i8[K, K], *, Y: tisa.i8[OH, OW]
+    X: tisa.i8[H, W] @ s.dram_i8,
+    F: tisa.i8[K, K] @ s.dram_i8,
+    *,
+    Y: tisa.i8[OH, OW] @ s.dram_i8,
 ) -> None:
     H, W = X.shape
     K, _ = F.shape
     OH, OW = Y.shape
     s = tisa.get_state()
     tisa.requires(K <= 2, H * W + K * K + OH * OW <= 32)
-    tisa.place(X, F, in_bank=s.dram_i8)
-    tisa.place(Y, in_bank=s.dram_i8)
     tisa.may_overwrite(
         s.spad,
         s.acc,

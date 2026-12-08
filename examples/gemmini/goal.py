@@ -7,14 +7,15 @@ from .instructions import gemmini
 __all__ = ["H", "K", "M", "N", "OH", "OW", "W", "conv2d", "matmul"]
 
 M, K, N = tisa.dims("M K N")
+s = gemmini.locations
 
 
 @gemmini.goal
 def matmul(
-    A: tisa.i8[M, K],
-    B: tisa.i8[K, N],
+    A: tisa.i8[M, K] @ s.dram_i8,
+    B: tisa.i8[K, N] @ s.dram_i8,
     *,
-    C: tisa.i32[M, N],
+    C: tisa.i32[M, N] @ s.dram_i32,
 ) -> None:
     for i in range(M):
         for j in range(N):
@@ -26,7 +27,12 @@ H, W, OH, OW = tisa.dims("H W OH OW")
 
 
 @gemmini.goal
-def conv2d(X: tisa.i8[H, W], F: tisa.i8[K, K], *, Y: tisa.i8[OH, OW]) -> None:
+def conv2d(
+    X: tisa.i8[H, W] @ s.dram_i8,
+    F: tisa.i8[K, K] @ s.dram_i8,
+    *,
+    Y: tisa.i8[OH, OW] @ s.dram_i8,
+) -> None:
     # Valid single-channel cross-correlation with identity output scaling.
     tisa.requires(OH + K == H + 1, OW + K == W + 1)
     for y in range(OH):

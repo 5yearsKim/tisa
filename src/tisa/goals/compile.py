@@ -13,6 +13,7 @@ from ..nodes import Binary, Cast, Comparison, Constant, Element, Name, Sum
 from ..parser import ParsedFunction, TisaParser
 from ..parser.operators import ARITHMETIC, COMPARISONS
 from ..states.definition import Dimension, StateFieldType
+from ..tile_ir.types import LocatedType
 from ..utils import validate_identifier
 from .definition import Condition, GoalDefinition, Tensor
 from .expression import Expression, operands
@@ -33,6 +34,13 @@ def compile_goal(
         source.function, eval_str=True
     ).parameters.values():
         layout = parameter.annotation
+        bank = None
+        if isinstance(layout, LocatedType):
+            try:
+                bank = layout.argument_bank(isa)
+            except ValueError as error:
+                raise source.error(source.node, f"{parameter.name}: {error}") from error
+            layout = layout.layout
         if (
             parameter.kind
             not in (
@@ -56,7 +64,7 @@ def compile_goal(
                     source.node,
                     "tensor dimensions must be positive integers or symbolic dimensions",
                 )
-        tensor = Tensor(validate_identifier(parameter.name), layout)
+        tensor = Tensor(validate_identifier(parameter.name), layout, bank)
         if parameter.kind == parameter.KEYWORD_ONLY:
             outputs.append(tensor)
         else:

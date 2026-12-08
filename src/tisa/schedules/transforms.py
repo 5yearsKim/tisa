@@ -6,13 +6,16 @@ from dataclasses import replace
 from ..nodes import Binary, Call, Choice, Comparison, Constant, Name
 from ..utils import validate_identifier
 from .definition import (
+    Conditional,
     Invocation,
     Local,
     Loop,
     ScalarExpression,
     ScheduleDefinition,
     Statement,
+    TileCall,
     UnrolledIterations,
+    ViewBinding,
 )
 
 
@@ -21,6 +24,9 @@ def walk(body: tuple[Statement, ...]) -> Iterator[Statement]:
         yield statement
         if isinstance(statement, (Loop, UnrolledIterations)):
             yield from walk(statement.body)
+        elif isinstance(statement, Conditional):
+            yield from walk(statement.when_true)
+            yield from walk(statement.when_false)
 
 
 def find_loop(schedule: ScheduleDefinition, region: str, index: str | None) -> Loop:
@@ -63,6 +69,14 @@ def edit(
                 result.extend(replacement)
             elif isinstance(statement, (Loop, UnrolledIterations)):
                 result.append(replace(statement, body=edit_body(statement.body)))
+            elif isinstance(statement, Conditional):
+                result.append(
+                    replace(
+                        statement,
+                        when_true=edit_body(statement.when_true),
+                        when_false=edit_body(statement.when_false),
+                    )
+                )
             else:
                 result.append(statement)
         return tuple(result)
@@ -85,8 +99,10 @@ def block_loop(schedule: ScheduleDefinition, loop: Loop, factor: int) -> Loop:
     for statement in walk(schedule.body):
         if isinstance(statement, (Loop, UnrolledIterations)):
             names.add(statement.index)
-        elif isinstance(statement, Local):
+        elif isinstance(statement, (Local, ViewBinding)):
             names.add(statement.name)
+        elif isinstance(statement, TileCall) and statement.result is not None:
+            names.add(statement.result)
     index = f"{loop.index}_outer"
     while index in names:
         index += "_"
@@ -265,6 +281,10 @@ def replace_loop(
     replacement = tuple(rewrite(loop))
     for statement in walk(replacement):
         if isinstance(statement, Invocation):
+            if schedule.tile_ir_only:
+                raise ValueError(
+                    "tile_ir_only schedule cannot add a direct instruction"
+                )
             definition = schedule.isa._instructions.get(statement.name)
             if definition is None:
                 raise ValueError(f"unknown replacement instruction {statement.name!r}")
@@ -272,9 +292,12 @@ def replace_loop(
                 raise ValueError(
                     f"incorrect operand count for replacement instruction {statement.name!r}"
                 )
-        elif not isinstance(statement, (Local, Loop, UnrolledIterations)):
+        elif not isinstance(
+            statement,
+            (Local, Loop, UnrolledIterations, Conditional, ViewBinding, TileCall),
+        ):
             raise ValueError(
-                "replacement must contain loop, local, or instruction statements"
+                "replacement must contain loop, local, tile, or instruction statements"
             )
     candidate = edit(schedule, loop, replacement, f"replace_{loop.index}", name=name)
     labels = set()

@@ -13,6 +13,8 @@ from .instructions import compile_instruction
 from .instructions.definition import InstructionDefinition
 from .schedules.compile import compile_schedule
 from .schedules.definition import ScheduleDefinition
+from .tile_ir.rules import Operations
+from .tile_ir.types import Locations
 from .utils import validate_identifier
 
 InstructionFunction = TypeVar("InstructionFunction", bound=FunctionType)
@@ -36,6 +38,10 @@ class ISA:
         self._instructions: dict[str, InstructionDefinition] = {}
         self._goals: dict[str, GoalDefinition] = {}
         self._schedules: dict[str, ScheduleDefinition] = {}
+        self.locations = Locations(
+            self, state.__tisa_fields__ if state is not None else {}
+        )
+        self.ops = Operations(self)
 
     def map_hardware(
         self,
@@ -77,8 +83,19 @@ class ISA:
         self._goals[name] = definition
         return definition
 
+    def tile_ir(
+        self, *, pattern: str
+    ) -> Callable[[InstructionFunction], InstructionFunction]:
+        """Register a typed tile operation and its instruction expansion."""
+
+        def register(function: InstructionFunction) -> InstructionFunction:
+            self.ops._register(pattern, function)
+            return function
+
+        return register
+
     def schedule(
-        self, *, implements: GoalDefinition
+        self, *, implements: GoalDefinition, tile_ir_only: bool = False
     ) -> Callable[[FunctionType], ScheduleDefinition]:
         if not isinstance(implements, GoalDefinition):
             raise ValueError("implements must be a TISA goal")
@@ -94,7 +111,9 @@ class ISA:
             name = validate_identifier(function.__name__)
             if name in self._schedules:
                 raise ValueError(f"duplicate schedule {name}")
-            definition = compile_schedule(self, name, implements, function)
+            definition = compile_schedule(
+                self, name, implements, function, tile_ir_only=tile_ir_only
+            )
             self._schedules[name] = definition
             return definition
 

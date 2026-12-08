@@ -91,6 +91,13 @@ def scalar(
         if type(value) is int and type(mask) is int:
             return value & mask
         raise RuntimeError("symbolic bit masks require concrete operands")
+    if isinstance(node, Binary) and node.op == "//":
+        left, right = evaluate(node.left), evaluate(node.right)
+        if type(left) is int and type(right) is int and right != 0:
+            return left // right
+        raise ValueError(
+            "floor division requires concrete integers and a nonzero divisor"
+        )
     if isinstance(node, Binary) and node.op in _ARITHMETIC:
         return _ARITHMETIC[node.op](evaluate(node.left), evaluate(node.right))
     if isinstance(node, BankAccess) and read is not None:

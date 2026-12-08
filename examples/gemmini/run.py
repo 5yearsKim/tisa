@@ -51,8 +51,13 @@ def main() -> None:
     gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
 
     if args.compare or args.schedule is not None:
+        from .schedule_tile_ir import matmul_weight_stationary_tile_ir
+
         selection = GoalAchiever.achieve(
-            gemmini_hw, goal, matmul_candidates(), shape=shape
+            gemmini_hw,
+            goal,
+            (*matmul_candidates(), matmul_weight_stationary_tile_ir),
+            shape=shape,
         )
     else:
         selection = gemmini_hw.select(goal, shape=shape)
