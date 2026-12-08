@@ -26,7 +26,7 @@ class Adapter(ABC):
         source = (
             "from pathlib import Path\n\n"
             f"from {cls.__module__} import {cls.__name__}\n"
-            "from tisa_integrations.runtime import Bundle\n\n"
+            "from tisa_adapter.runtime import Bundle\n\n"
             f"PATTERNS = {pformat(records, sort_dicts=False)}\n\n\n"
             "def install(vendor):\n"
             "    bundle = Bundle(Path(__file__).parent, vendor, records=PATTERNS)\n"

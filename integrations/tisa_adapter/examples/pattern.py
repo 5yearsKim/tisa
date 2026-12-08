@@ -4,9 +4,9 @@ Repeated dimension names require equal sizes. B is a batch axis and may be 1.
 Vendors check kernel limits such as tile alignment during schedule selection.
 """
 
-from tisa_integrations import GoalGenerator, GraphPattern, TensorSpec
-from tisa_integrations.graph import TensorNode
-from tisa_integrations.ops import matmul, nn
+from tisa_adapter import GoalGenerator, GraphPattern, TensorSpec
+from tisa_adapter.graph import TensorNode
+from tisa_adapter.ops import matmul, nn
 
 
 def matmul_relu(a: TensorNode, b: TensorNode) -> TensorNode:

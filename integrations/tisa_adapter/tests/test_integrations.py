@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 import tvm
-from tisa_integrations import (
+from tisa_adapter import (
     GraphPattern,
     TensorGraph,
     TensorSpec,
@@ -15,10 +15,10 @@ from tisa_integrations import (
     load_module,
     pattern,
 )
-from tisa_integrations.demo import conv_bias_relu, mm, model, signatures, tvm_model
-from tisa_integrations.gemmini import vendor_source
-from tisa_integrations.ops import matmul, nn
-from tisa_integrations.runtime import Bundle, Kernel
+from tisa_adapter.demo import conv_bias_relu, mm, model, signatures, tvm_model
+from tisa_adapter.gemmini import vendor_source
+from tisa_adapter.ops import matmul, nn
+from tisa_adapter.runtime import Bundle, Kernel
 from tvm import relax
 
 
@@ -367,7 +367,7 @@ def test_tvm_partial_shape_and_unsupported_shape(tmp_path):
 
 
 def test_gemmini_declines_regions_without_hardware_products(tmp_path):
-    from tisa_integrations.gemmini import Gemmini
+    from tisa_adapter.gemmini import Gemmini
 
     @pattern
     def activation(x):

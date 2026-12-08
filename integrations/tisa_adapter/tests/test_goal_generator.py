@@ -6,7 +6,7 @@ from types import ModuleType
 
 import pytest
 import torch
-from tisa_integrations import (
+from tisa_adapter import (
     GoalGenerator,
     GraphPattern,
     TensorGraph,
@@ -15,7 +15,7 @@ from tisa_integrations import (
     generate_goals,
     load_module,
 )
-from tisa_integrations.ops import add, matmul, nn
+from tisa_adapter.ops import add, matmul, nn
 
 import tisa
 from tisa.goals.evaluation import GoalEvaluation

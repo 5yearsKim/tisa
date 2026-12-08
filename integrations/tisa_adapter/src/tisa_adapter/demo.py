@@ -69,7 +69,7 @@ def main():
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--params", type=Path, required=True)
     parser.add_argument("--simulator", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=Path("build/unified"))
+    parser.add_argument("--output", type=Path, default=Path("build/tisa_adapter"))
     args = parser.parse_args()
     vendor = Gemmini(
         compiler=args.compiler,

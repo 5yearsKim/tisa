@@ -4,7 +4,7 @@ A pattern author describes a computation once using Torch operators. The generat
 
 ## Implemented first version
 
-The implementation is under [unified](unified/README.md). It generates concrete-shape portable goals and Torch/Relax registrations for integer matmul, convolution, tensor add and ReLU patterns. Both generated adapters run multiple patterns through the same Gemmini vendor and return actual simulator outputs to their frameworks. Host regression tests exercise integer limits, overlap, shared intermediates, attribute guards and fallback. The end-to-end demo checks both independent compiler pipelines on two input sets. The reference vendor uses scalar Gemmini products and RISC-V epilogues. Symbolic signatures and a high-performance tiled vendor implementation remain extensions to this version.
+The implementation is under [tisa_adapter](tisa_adapter/README.md). It generates concrete-shape portable goals and Torch/Relax registrations for integer matmul, convolution, tensor add and ReLU patterns. Both generated adapters run multiple patterns through the same Gemmini vendor and return actual simulator outputs to their frameworks. Host regression tests exercise integer limits, overlap, shared intermediates, attribute guards and fallback. The end-to-end demo checks both independent compiler pipelines on two input sets. The reference vendor uses scalar Gemmini products and RISC-V epilogues. Symbolic signatures and a high-performance tiled vendor implementation remain extensions to this version.
 
 ## Proposed author interface
 
@@ -30,7 +30,7 @@ generate(
 
 Each signature declares input ranks, dtypes, named dimensions, and relevant preconditions. For the fused example, define the bias shape as `[1, C_out, 1, 1]` for NCHW output. A bare `[C_out]` in a separate add follows trailing-axis broadcasting and can change the result. Generated registrations take the vendor target when installed in a compiler. The same generated files can therefore be used with different vendor packages.
 
-Keep the shared language, operator mappings, generator, and compiler adapters under `integrations/unified/`. Emit one importable goals module and a registration module for each requested compiler. Keep Gemmini instructions, schedules, memory placements, and kernel export in the vendor package. A new combination of supported operators should require just a pattern and signature from the author and a schedule from the vendor.
+Keep the shared language, operator mappings, generator, and compiler adapters under `integrations/tisa_adapter/`. Emit one importable goals module and a registration module for each requested compiler. Keep Gemmini instructions, schedules, memory placements, and kernel export in the vendor package. A new combination of supported operators should require just a pattern and signature from the author and a schedule from the vendor.
 
 ## Implementation order
 

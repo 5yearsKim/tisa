@@ -6,7 +6,7 @@ Define a pattern with Torch functions, supply an explicit tensor signature, and 
 
 ```python
 import torch
-from tisa_integrations import TensorSpec, generate, load_module, pattern
+from tisa_adapter import TensorSpec, generate, load_module, pattern
 
 @pattern
 def mm(a, b):
@@ -32,7 +32,7 @@ generate(
 
 The generated directory contains `patterns.json`, `goals.py`, `torch_adapter.py`, and `tvm_adapter.py`. Goals have concrete shapes and preserve the dtype of each intermediate, including integer wrapping. Their identities include the typed graph and attributes. Regenerate for another signature.
 
-For patterns authored with `tisa_integrations.ops`, construct concrete `TensorGraph` objects and pass them to `generate_bundle(graphs, compilers=["torch", "tvm"], output_dir="build/generated")`. `TorchAdapter.generate(graphs, path=...)` and `TVMAdapter.generate(graphs, path=...)` can also write an adapter module next to the portable `goals.py` for those same graphs.
+For patterns authored with `tisa_adapter.ops`, construct concrete `TensorGraph` objects and pass them to `generate_bundle(graphs, compilers=["torch", "tvm"], output_dir="build/generated")`. `TorchAdapter.generate(graphs, path=...)` and `TVMAdapter.generate(graphs, path=...)` can also write an adapter module next to the portable `goals.py` for those same graphs.
 
 ```python
 backend = load_module("build/generated/torch_adapter.py").install(vendor)
@@ -53,12 +53,12 @@ Import `tvm` and `from tvm import relax` for the second example. `relax_module` 
 From the repository root, use the checked-in environment lock and your RISC-V toolchain. The following paths match the existing simulator artifacts in this workspace. The compiler path is supplied by the caller.
 
 ```sh
-uv run --project integrations/unified --locked --python 3.11 tisa-integrations \
+uv run --project integrations/tisa_adapter --locked --python 3.11 tisa_adapter \
   --compiler /path/to/riscv64-unknown-elf-gcc \
   --sdk build/gemmini-calibration/chipyard/generators/gemmini/software/gemmini-rocc-tests \
   --params build/gemmini-calibration/include/gemmini_params.h \
   --simulator build/gemmini-calibration/chipyard/sims/verilator/simulator-chipyard.harness-HwisaGemminiDim2Config-debug \
-  --output build/unified
+  --output build/tisa_adapter
 ```
 
 The demo generates both patterns, compiles a Torch model and a separately authored Relax model, and invokes each twice with different inputs. Both models combine the two accelerator results using ordinary framework operations. It checks the final outputs against eager Torch and requires eight successful simulator executions. Missing files, build errors, simulator failures and malformed results surface as errors.
@@ -69,11 +69,11 @@ This reference Gemmini lowering uses the existing verified 1×1 matmul for each 
 
 ## Add a vendor
 
-Implement `prepare(record, goal)`. It receives the typed pattern graph and canonical portable `GoalDefinition`. Return `None` when unsupported, or return a `tisa_integrations.runtime.Kernel` containing a schedule implementing that goal and a synchronous `run(arrays)` callback. The callback receives ordered, compact NumPy input buffers and must return one NumPy output with the declared shape and dtype.
+Implement `prepare(record, goal)`. It receives the typed pattern graph and canonical portable `GoalDefinition`. Return `None` when unsupported, or return a `tisa_adapter.runtime.Kernel` containing a schedule implementing that goal and a synchronous `run(arrays)` callback. The callback receives ordered, compact NumPy input buffers and must return one NumPy output with the declared shape and dtype.
 
 The shared runtime verifies the schedule before enabling its call. A wrong contract or invalid schedule raises an error. An inapplicable or inconclusive schedule uses framework fallback. Verification covers every valid input at the generated shape under the vendor instruction semantics. The C lowering and device conformance are also exercised by execution tests.
 
-See [the Gemmini vendor](src/tisa_integrations/gemmini.py) for an implementation. Its composite ISA describes the scalar host operations and Gemmini product calls used by the executable. It generates one candidate schedule per contract and supplies a synchronous launcher. The compiler registrations have no Gemmini dependencies.
+See [the Gemmini vendor](src/tisa_adapter/gemmini.py) for an implementation. Its composite ISA describes the scalar host operations and Gemmini product calls used by the executable. It generates one candidate schedule per contract and supplies a synchronous launcher. The compiler registrations have no Gemmini dependencies.
 
 ## Supported patterns and fallback
 
@@ -84,8 +84,8 @@ Compiler matching checks types, shapes and semantic attributes. Unmatched operat
 ## Tests
 
 ```sh
-uv run --project integrations/unified --locked --python 3.11 --group dev \
-  python -m pytest -q integrations/unified/tests
+uv run --project integrations/tisa_adapter --locked --python 3.11 --group dev \
+  python -m pytest -q integrations/tisa_adapter/tests
 ```
 
 Host tests verify generated schedules against their goals, then exercise both compiler adapters with a reference vendor. They include integer overflow, multiple registrations, partial shapes, missing schedules, overlapping patterns and shared intermediates. The Gemmini demo above separately checks real accelerator execution. [Implementation plan](../PLAN.md)
