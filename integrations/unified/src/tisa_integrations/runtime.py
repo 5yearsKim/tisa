@@ -1,8 +1,11 @@
 """Compiler-independent selection and synchronous vendor execution."""
 
+import importlib.util
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 
@@ -10,7 +13,15 @@ import tisa
 from tisa.schedules.evaluation import ScheduleNotApplicable
 from tisa.verifier.symbolic_execution import VerificationInconclusive
 
-from .generate import load_module
+
+def load_module(path: str | Path) -> ModuleType:
+    path = Path(path).resolve()
+    spec = importlib.util.spec_from_file_location(
+        f"tisa_generated_{path.stem}_{abs(hash(str(path)))}", path
+    )
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(path.read_text(), str(path), "exec"), module.__dict__)
+    return module
 
 
 @dataclass
@@ -21,9 +32,13 @@ class Kernel:
 
 
 class Bundle:
-    def __init__(self, directory, vendor):
+    def __init__(self, directory, vendor, *, records: list[dict] | None = None):
         self.directory = Path(directory)
-        self.records = json.loads((self.directory / "patterns.json").read_text())
+        self.records = (
+            json.loads((self.directory / "patterns.json").read_text())
+            if records is None
+            else deepcopy(records)
+        )
         self.goals = load_module(self.directory / "goals.py")
         self.vendor = vendor
         self.report = []
@@ -33,6 +48,8 @@ class Bundle:
         name = record["name"]
         if name not in self.kernels:
             goal = getattr(self.goals, name)
+            if goal.name != record["contract"]:
+                raise ValueError(f"{name}: matcher and goal have different contracts")
             reason = None
             try:
                 kernel = self.vendor.prepare(record, goal)

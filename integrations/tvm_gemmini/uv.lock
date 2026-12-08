@@ -235,17 +235,6 @@ wheels = [
 ]
 
 [[package]]
-name = "tisa-adapter"
-version = "0.1.0"
-source = { editable = "../../src/tisa_adapter" }
-dependencies = [
-    { name = "tisa-dsl" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "tisa-dsl", editable = "../../" }]
-
-[[package]]
 name = "tisa-dsl"
 version = "0.1.0"
 source = { editable = "../../" }
@@ -278,7 +267,7 @@ dependencies = [
     { name = "apache-tvm" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "tisa-adapter" },
+    { name = "tisa-dsl" },
     { name = "tisa-gemmini-example" },
 ]
 
@@ -291,7 +280,7 @@ dev = [
 requires-dist = [
     { name = "apache-tvm", specifier = "==0.27.0.post1" },
     { name = "numpy" },
-    { name = "tisa-adapter", editable = "../../src/tisa_adapter" },
+    { name = "tisa-dsl", editable = "../../" },
     { name = "tisa-gemmini-example", editable = "../../examples" },
 ]
 

@@ -7,10 +7,16 @@ from gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 import numpy as np
 import pytest
 import tvm
-from tisa_adapter.native import NativeMatmulBackend
 from tvm import relax, tirx
 
-from tvm_gemmini.backend import CODEGEN, emit_kernels, lower, partition, partition_with_report
+from tvm_gemmini.backend import (
+    CODEGEN,
+    NativeMatmulBackend,
+    emit_kernels,
+    lower,
+    partition,
+    partition_with_report,
+)
 from tvm_gemmini.model import make_graph
 
 

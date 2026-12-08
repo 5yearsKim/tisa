@@ -1,21 +1,47 @@
 """TVM Relax BYOC adapter for TISA's native integer matmul ABI."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from string import Template
 
 from tisa import i8, i32
 from tisa.goal_achiever import GoalAchiever
+from tisa.goals.definition import GoalDefinition
+from tisa.hardwares.cost import Target
 from tisa.schedules.definition import ScheduleDefinition
 from tisa.utils import validate_identifier
-from tisa_adapter.native import NativeMatmulBackend
 from tvm import ir, relax, tirx
 from tvm.relax.backend.patterns import make_matmul_pattern
 from tvm_ffi import get_global_func, register_global_func
 
 
 CODEGEN = "tisa_matmul"
+
+
+@dataclass(frozen=True)
+class NativeMatmulBackend:
+    """Select schedules and export link inputs for the native matmul ABI.
+
+    Set goal when the target defines its own signed i8 to i32 matmul.
+    By default the adapter selects the portable matmul goal.
+
+    The export hook receives the selected schedule, its concrete shape, the
+    output directory, and the required symbol name. The emitted link inputs
+    must provide a synchronous C function with two dense signed i8 inputs
+    and a separate dense signed i32 output, all accessible from the host.
+    """
+
+    name: str
+    target: Target
+    export: Callable[
+        [ScheduleDefinition, Mapping[str, int], Path, str], tuple[Path, ...]
+    ]
+    goal: GoalDefinition | None = None
+
+    def __post_init__(self) -> None:
+        validate_identifier(self.name)
 
 
 def _export_matmul(

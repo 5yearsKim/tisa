@@ -6,9 +6,18 @@ import numpy as np
 import pytest
 import torch
 import tvm
-from tisa_integrations import TensorSpec, generate, load_module, pattern
+from tisa_integrations import (
+    GraphPattern,
+    TensorGraph,
+    TensorSpec,
+    generate,
+    generate_bundle,
+    load_module,
+    pattern,
+)
 from tisa_integrations.demo import conv_bias_relu, mm, model, signatures, tvm_model
 from tisa_integrations.gemmini import vendor_source
+from tisa_integrations.ops import matmul, nn
 from tisa_integrations.runtime import Bundle, Kernel
 from tvm import relax
 
@@ -79,6 +88,55 @@ def test_both_compilers_multiple_patterns_and_integer_boundaries(generated):
     assert sorted(vendor.launches) == ["conv_bias_relu"] * 4 + ["mm"] * 4
 
 
+def test_generate_bundle_from_tensor_graph(tmp_path):
+    def fused(a, b):
+        return nn.relu(matmul(a, b))
+
+    graph = TensorGraph(
+        GraphPattern(
+            "fused", fused, {"a": TensorSpec((2, 1, 2)), "b": TensorSpec((2, 1))}
+        )
+    )
+    generated = generate_bundle(
+        [graph], compilers=["torch", "tvm"], output_dir=tmp_path
+    )
+    # The new adapters carry their generated matcher records in the module.
+    (generated / "patterns.json").unlink()
+    vendor = ReferenceVendor(generated)
+    backend = load_module(generated / "torch_adapter.py").install(vendor)
+    partition = load_module(generated / "tvm_adapter.py").install(vendor)
+
+    def torch_model(a, b):
+        return torch.relu(torch.matmul(a, b))
+
+    a = torch.tensor([[[100, 100]], [[3, 4]]], dtype=torch.int8)
+    b = torch.tensor([[1], [1]], dtype=torch.int8)
+    expected = torch_model(a, b)
+    torch.testing.assert_close(
+        torch.compile(torch_model, backend=backend, fullgraph=True)(a, b), expected
+    )
+
+    builder = relax.BlockBuilder()
+    lhs = relax.Var("a", relax.TensorType(tuple(a.shape), "int8"))
+    rhs = relax.Var("b", relax.TensorType(tuple(b.shape), "int8"))
+    with builder.function("main", [lhs, rhs]):
+        with builder.dataflow():
+            product = builder.emit(relax.op.matmul(lhs, rhs, out_dtype="int8"))
+            out = builder.emit_output(relax.op.nn.relu(product))
+        builder.emit_func_output(out)
+    vm = relax.VirtualMachine(
+        relax.build(partition(builder.get()), target="llvm"), tvm.cpu()
+    )
+    np.testing.assert_array_equal(
+        vm["main"](
+            tvm.runtime.tensor(a.numpy()), tvm.runtime.tensor(b.numpy())
+        ).numpy(),
+        expected.numpy(),
+    )
+    assert vendor.launches == ["fused", "fused"]
+    assert backend.bundle.report[0]["goal"] == partition.bundle.report[0]["goal"]
+
+
 def test_missing_schedule_falls_back_in_both_compilers(generated):
     vendor = ReferenceVendor(generated, missing=("mm", "conv_bias_relu"))
     backend = load_module(generated / "torch_adapter.py").install(vendor)
@@ -103,11 +161,16 @@ def test_missing_schedule_falls_back_in_both_compilers(generated):
 def test_changed_contract_has_new_identity(tmp_path):
     path = generate([mm], [signatures()[0]], ["torch"], tmp_path)
     first = json.loads((path / "patterns.json").read_text())[0]["contract"]
+    old_adapter = path / "old_torch_adapter.py"
+    old_adapter.write_text((path / "torch_adapter.py").read_text())
     path = generate(
         [mm], [dict(a=TensorSpec((1, 2)), b=TensorSpec((2, 3)))], ["torch"], tmp_path
     )
     second = json.loads((path / "patterns.json").read_text())[0]["contract"]
     assert first != second
+    stale_bundle = load_module(old_adapter).install(vendor=None).bundle
+    with pytest.raises(ValueError, match="matcher and goal have different contracts"):
+        stale_bundle.select(stale_bundle.records[0])
 
 
 def test_partial_shape_and_unsupported_shape(tmp_path):

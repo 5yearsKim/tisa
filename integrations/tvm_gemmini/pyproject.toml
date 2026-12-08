@@ -2,10 +2,10 @@
 name = "tvm-gemmini-sample"
 version = "0.1.0"
 requires-python = ">=3.11,<3.14"
-dependencies = ["apache-tvm==0.27.0.post1", "numpy", "tisa-adapter==0.1.0", "tisa-gemmini-example==0.1.0"]
+dependencies = ["apache-tvm==0.27.0.post1", "numpy", "tisa-dsl==0.1.0", "tisa-gemmini-example==0.1.0"]
 
 [tool.uv.sources]
-tisa-adapter = { path = "../../src/tisa_adapter", editable = true }
+tisa-dsl = { path = "../..", editable = true }
 tisa-gemmini-example = { path = "../../examples", editable = true }
 
 [project.scripts]

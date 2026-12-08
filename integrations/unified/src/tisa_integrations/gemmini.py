@@ -7,6 +7,8 @@ integer narrowing and ReLU execute on the RISC-V host inside the delegated kerne
 import hashlib
 import subprocess
 import tempfile
+from collections.abc import Sequence
+from dataclasses import replace
 from math import prod
 from pathlib import Path
 
@@ -15,7 +17,10 @@ import numpy as np
 import tisa
 
 from .generate import load_module
-from .patterns import coordinates, flat_index, scalar_expression
+from .goal_generator.generator import goal_parameters
+from .graph import TensorSpec
+from .graph.lowering import CONCRETE_TISA_EXPRESSIONS, Index, ScalarEmitter, coordinates
+from .graph.records import record_input, record_operation
 from .runtime import Kernel
 
 
@@ -146,10 +151,48 @@ class Gemmini:
         return np.array(values, dtype=np.int8).reshape(output["shape"])
 
 
+def flat_index(shape: Sequence[Index], index: tuple[Index, ...]) -> int:
+    return sum(int(i) * prod(map(int, shape[j + 1 :])) for j, i in enumerate(index))
+
+
 def vendor_source(record):
-    lookup = {n["name"]: n for n in record["nodes"]}
-    inputs = [n for n in record["nodes"] if n["op"] == "input"]
+    slots = {node["name"]: record_input(node) for node in record["nodes"]}
+    inputs = {
+        n["name"]: slots[n["name"]] for n in record["nodes"] if n["op"] == "input"
+    }
     output = record["nodes"][-1]
+    output_name = output["name"]
+    intermediates = [
+        n for n in record["nodes"] if n["op"] != "input" and n is not output
+    ]
+    pointers = {name: name for name in inputs}
+    pointers.update({n["name"]: f"buf_{n['name']}" for n in intermediates})
+    pointers[output_name] = "Y"
+    parameters = ", ".join(pointers.values())
+    c_parameters = ", ".join(
+        f"{'const ' if name in inputs else ''}int8_t *{pointer}"
+        for name, pointer in pointers.items()
+    )
+
+    def read_bank(name: str, spec: TensorSpec, index: tuple[Index, ...]) -> str:
+        return f"s.b_{name}[tisa.grid({flat_index(spec.shape, index)}, 1, 1, 1)]"
+
+    def read_buffer(name: str, spec: TensorSpec, index: tuple[Index, ...]) -> str:
+        return f"{pointers[name]}[{flat_index(spec.shape, index)}]"
+
+    # Each source uses the same operator and indexes its already-materialized operands.
+    instruction_emitter = replace(
+        CONCRETE_TISA_EXPRESSIONS,
+        read=read_bank,
+        multiply=lambda a, b: f"tisa.dot_int({a}, {b})",
+    )
+    c_emitter = ScalarEmitter(
+        read=read_buffer,
+        multiply=lambda a, b: f"(uint32_t)product({a}, {b})",
+        narrow=lambda value, dtype: f"narrow((uint32_t)({value}))",
+        nonnegative=lambda value: f"positive({value})",
+        unroll=True,
+    )
     # One state bank per tensor makes ownership and intermediate clobbers explicit.
     lines = ["import tisa", "from tisa import u16", "@tisa.state", "class State:"]
     lines += [
@@ -161,25 +204,9 @@ def vendor_source(record):
         if node["op"] == "input":
             continue
         name = node["name"]
-
-        def read(parent, index):
-            return f"s.b_{parent['name']}[tisa.grid({flat_index(parent['shape'], index)}, 1, 1, 1)]"
-
-        def cast(v, dtype):
-            return f"tisa.cast(({v}), dtype='i8', overflow='wrap')"
-
-        def positive(v):
-            return f"tisa.cast(({v}), dtype='u32', overflow='saturate')"
-
-        parameters = ", ".join(
-            [n["name"] for n in inputs]
-            + [
-                f"buf_{n['name']}"
-                for n in record["nodes"]
-                if n["op"] != "input" and n is not output
-            ]
-            + ["Y"]
-        )
+        operation = record_operation(node, slots)
+        instruction = operation.lower(instruction_emitter)
+        c_expression = operation.lower(c_emitter)
         calls.append(f"    isa.op_{name}({prod(node['shape'])})")
         lines += [
             f'@isa.instruction(c="op_{name}({parameters});")',
@@ -187,74 +214,13 @@ def vendor_source(record):
             f"    tisa.requires(extent == {prod(node['shape'])})",
             "    s = tisa.get_state()",
         ]
-        for index in coordinates(node["shape"]):
-            value = scalar_expression(
-                node,
-                index,
-                lookup,
-                read,
-                cast,
-                positive,
-                lambda a, b: f"tisa.dot_int({a}, {b})",
-            )
-            lines.append(
-                f"    s.b_{name}.next[tisa.grid({flat_index(node['shape'], index)}, 1, 1, 1)] = {value}"
-            )
-
-        def pointer(n):
-            return (
-                n["name"]
-                if n["op"] == "input"
-                else ("Y" if n is output else f"buf_{n['name']}")
-            )
-
-        def c_read(n, index):
-            return f"{pointer(n)}[{flat_index(n['shape'], index)}]"
-
         body = []
-        for index in coordinates(node["shape"]):
-            # Use a hardware multiply for every term, preserving byte input semantics.
-            if node["op"] in ("matmul", "conv2d"):
-                a, b = [lookup[k] for k in node["inputs"]]
-                if node["op"] == "matmul":
-                    terms = [
-                        (c_read(a, (index[0], k)), c_read(b, (k, index[1])))
-                        for k in range(a["shape"][1])
-                    ]
-                else:
-                    batch, channel, y, x = index
-                    terms = [
-                        (
-                            c_read(a, (batch, c, y + r, x + s)),
-                            c_read(b, (channel, c, r, s)),
-                        )
-                        for c in range(b["shape"][1])
-                        for r in range(b["shape"][2])
-                        for s in range(b["shape"][3])
-                    ]
-                value = " + ".join(f"(uint32_t)product({a}, {b})" for a, b in terms)
-                value = f"narrow({value})"
-            else:
-                value = scalar_expression(
-                    node,
-                    index,
-                    lookup,
-                    c_read,
-                    lambda v, d: f"narrow((uint32_t)({v}))",
-                    lambda v: f"positive({v})",
-                )
-            body.append(
-                f"{pointer(node)}[{flat_index(node['shape'], index)}] = {value};"
-            )
-        c_parameters = ", ".join(
-            [f"const int8_t *{n['name']}" for n in inputs]
-            + [
-                f"int8_t *buf_{n['name']}"
-                for n in record["nodes"]
-                if n["op"] != "input" and n is not output
-            ]
-            + ["int8_t *Y"]
-        )
+        for index in coordinates(instruction.axes):
+            flat = flat_index(operation.spec.shape, index)
+            value = instruction.element(index, iter(()))
+            lines.append(f"    s.b_{name}.next[tisa.grid({flat}, 1, 1, 1)] = {value}")
+            value = c_expression.element(index, iter(()))
+            body.append(f"{pointers[name]}[{flat}] = {value};")
         c_functions.append(
             f"static void op_{name}({c_parameters}) {{ {' '.join(body)} }}"
         )
@@ -265,9 +231,7 @@ def vendor_source(record):
         + "\n".join(c_functions)
     )
     prologue = tuple(
-        f"int8_t buf_{n['name']}[{prod(n['shape'])}];"
-        for n in record["nodes"]
-        if n["op"] != "input" and n is not output
+        f"int8_t buf_{n['name']}[{prod(n['shape'])}];" for n in intermediates
     )
     lines += [
         f"isa.exporter = tisa.CExporter(preamble={preamble!r}, prologue={prologue!r})",
@@ -276,23 +240,16 @@ def vendor_source(record):
         "    @isa.schedule(implements=goal)",
     ]
 
-    def annotation(n):
-        return f"tisa.i8[{', '.join(map(str, n['shape']))}]"
-
-    params = [f"{n['name']}: {annotation(n)}" for n in inputs] + [
-        "*",
-        f"Y: {annotation(output)}",
-    ]
+    params = goal_parameters(inputs, slots[output_name])
     lines += [
-        f"    def implementation({', '.join(params)}):",
+        f"    def implementation({params}):",
         "        s = isa.locations",
     ]
-    for n in inputs:
-        lines.append(f"        tisa.place({n['name']}, in_bank=s.b_{n['name']})")
-    lines.append(f"        tisa.place(Y, in_bank=s.b_{output['name']})")
-    for n in record["nodes"]:
-        if n["op"] != "input" and n is not output:
-            lines.append(f"        tisa.may_overwrite(s.b_{n['name']})")
+    for name in inputs:
+        lines.append(f"        tisa.place({name}, in_bank=s.b_{name})")
+    lines.append(f"        tisa.place(Y, in_bank=s.b_{output_name})")
+    for n in intermediates:
+        lines.append(f"        tisa.may_overwrite(s.b_{n['name']})")
     lines += ["    " + call for call in calls]
     lines += ["    schedule = implementation"]
     return "\n".join(lines) + "\n"

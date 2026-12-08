@@ -32,6 +32,8 @@ generate(
 
 The generated directory contains `patterns.json`, `goals.py`, `torch_adapter.py`, and `tvm_adapter.py`. Goals have concrete shapes and preserve the dtype of each intermediate, including integer wrapping. Their identities include the typed graph and attributes. Regenerate for another signature.
 
+For patterns authored with `tisa_integrations.ops`, construct concrete `TensorGraph` objects and pass them to `generate_bundle(graphs, compilers=["torch", "tvm"], output_dir="build/generated")`. `TorchAdapter.generate(graphs, path=...)` and `TVMAdapter.generate(graphs, path=...)` can also write an adapter module next to the portable `goals.py` for those same graphs.
+
 ```python
 backend = load_module("build/generated/torch_adapter.py").install(vendor)
 compiled_model = torch.compile(model, backend=backend, fullgraph=True)
