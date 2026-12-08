@@ -45,18 +45,17 @@ vendor's weight-reuse loop and allows it to use multiple accumulator tiles to
 generate `matmul_reuse_weights`. Each candidate is verified independently at the
 requested shape. The report shows estimated cycles and tile loads, and an
 explicit `--schedule` lets you export any verified candidate for measurement.
-For `3 3 3`, keeping one output tile costs 143 estimated cycles and 16 tile
-loads in either traversal order. Weight reuse costs 122 estimated cycles and
+For `3 3 3`, keeping one output tile costs 264 estimated cycles and 16 tile
+loads in either traversal order. Weight reuse costs 250 estimated cycles and
 12 tile loads.
 
-The [Gemmini timing profile](hardware_mapping.py) uses illustrative load, execute, and
-store latencies and start intervals. Engines overlap when the modeled state
+The [Gemmini timing profile](hardware_mapping.py) uses measured DMA timings and
+preload/compute latency. Engines overlap when the modeled state
 accesses allow it. The timing model assumes unlimited queues and releases state
 accesses at operation completion. Each paired preload/compute counts as two
 commands at submission and contributes its latency to the compute opcode in
 the breakdown. The estimate for the whole schedule is the last completion cycle.
-Use the [Chipyard setup](#build-and-benchmark-with-chipyard) to calibrate these
-inputs against the configured simulator.
+See [Measure engine timing](#measure-engine-timing) for the probe and validation.
 
 ## Native convolution loop
 
@@ -108,3 +107,68 @@ accumulator hazards the fix addresses.
 
 The [TVM/Gemmini integration](../../integrations/tvm_gemmini/README.md) runs
 matmul and ReLU on this simulator using a kernel exported from a TISA schedule.
+
+## Measure engine timing
+
+The calibration used Chipyard `a7946ede`, Gemmini `b82d49cc` with the
+[DIM=2 patch](hardware/chipyard-dim2.patch), and Verilator 5.022.
+The [probe](calibration/probe.c) verifies its results and sweeps 1×1 through
+2×2 DMA tiles, legal strides through four elements, and two offsets with warm
+buffers. It also verifies isolated preload/compute pairs for every tile shape
+and depth, with fresh or reused weights and with or without accumulator addition.
+
+DMA service starts at command-tracker allocation. Execute service starts when
+the execute controller begins the pair. Latency ends when the reservation station
+sees completion. Queue wait is measured from reservation-station acceptance to
+service start, using the second accepted command for a pair. Start spacing is
+measured with an independent DMA command already admitted before the previous
+one starts.
+
+| Operation | Tile rows | Service latency | Start interval | Isolated queue wait |
+|---|---:|---:|---:|---:|
+| `mvin` | 1 | 20 | 2 | 2 |
+| `mvin` | 2 | 21 | 2 | 2 |
+| `mvout` | 1 | 2 | 4 | 2 |
+| `mvout` | 2 | 3 | 5 | 2 |
+| Preload/compute pair | 1 or 2 | 10 | — | 3 |
+
+The timing profile uses the measured DMA values and pair latency. Two-row
+loads occasionally took 22 cycles across the two waveform runs, with a median
+of 21. The model's 3-cycle execute interval and its timings for configuration,
+standalone execute commands, and convolution are illustrative. Queue wait is reported separately
+from service latency. A store's completion here is the reservation-station
+event. Host-visible kernel timing also includes the final fence and store drain.
+
+After applying the patch and installing the config as above, run from the
+repository root with `chipyard` set to the checkout path.
+
+```sh
+work="$PWD/build/gemmini-calibration"
+sdk="$chipyard/generators/gemmini/software/gemmini-rocc-tests"
+sim_dir="$chipyard/sims/verilator"
+(cd "$chipyard" && source env.sh && make -C sims/verilator debug CONFIG=HwisaGemminiDim2Config)
+mkdir -p "$work/include"
+cp "$sdk/include/gemmini_params_hwisa_dim2.h" "$work/include/gemmini_params.h"
+"$chipyard/.conda-env/riscv-tools/bin/riscv64-unknown-elf-gcc" \
+  -O2 -ffunction-sections -fdata-sections -march=rv64gc -mabi=lp64d \
+  -specs=htif.specs -Wl,--gc-sections -I"$work" -I"$sdk" \
+  examples/gemmini/calibration/probe.c -o "$work/probe.elf"
+(cd "$sim_dir" && ./simulator-chipyard.harness-HwisaGemminiDim2Config-debug \
+  +permissive +max-cycles=1000000 "+loadmem=$work/probe.elf" \
+  "+vcdfile=$work/probe.vcd" +permissive-off "$work/probe.elf") > "$work/probe.log" 2>&1
+uv run --locked python -m examples.gemmini.calibration.measure \
+  "$work/probe.vcd" "$work/probe.log" > "$work/measurements.json"
+```
+
+The following validation runs used the exported kernels with warm buffers.
+The waveform count runs from acceptance of the first load configuration to
+the last command completion. The output checks passed for all kernels.
+
+| Shape | Schedule | Original estimate | Calibrated estimate | Waveform |
+|---|---|---:|---:|---:|
+| 3×3×3 | Either output traversal | 143 | 264 | 307 |
+| 3×3×3 | Weight reuse | 122 | 250 | 264 |
+| 4×4×4 | Either output traversal | 143 | 269 | 312 |
+| 4×4×4 | Weight reuse | 122 | 255 | 268 |
+| 1×2×3 | Output-stationary schedule | 41 | 70 | 92 |
+| 1×2×3 | Weight-stationary schedule | 41 | 68 | 90 |

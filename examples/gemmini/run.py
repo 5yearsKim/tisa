@@ -62,7 +62,7 @@ def main() -> None:
     else:
         selection = gemmini_hw.select(goal, shape=shape)
 
-    print("Using illustrative Gemmini engine timings")
+    print("Using Gemmini engine timings")
     if args.compare:
         for item in selection.candidates:
             if item.status == "eligible":

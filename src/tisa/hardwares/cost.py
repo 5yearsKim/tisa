@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from math import prod
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from ..dtype import IntegerType
@@ -22,7 +23,7 @@ from ..schedules.definition import ScheduleDefinition
 from ..schedules.evaluation import Operand, expand_schedule, place_tensors
 from ..states.access import Access, Address
 from .definition import MacArray, Memory
-from .timing import Footprint, Timeline, TimingModel
+from .timing import Footprint, OpTiming, Timeline, TimingFunction, TimingModel
 
 if TYPE_CHECKING:
     from ..isa import ISA
@@ -69,8 +70,9 @@ class Target:
             for name in names:
                 if name not in isa._instructions:
                     raise ValueError(f"{name!r} is not an instruction on {isa.name}")
-            if rule.engine not in resources:
+            if isinstance(rule, OpTiming) and rule.engine not in resources:
                 raise ValueError(f"{key!r} must use an engine on {chip.__name__}")
+        self._resources = frozenset(resources)
         self._timing = timing
 
         self._mapped_banks: set[str] = set()
@@ -160,22 +162,29 @@ class Target:
 
         for group, rule in timing.group(expanded):
             footprint = Footprint()
+            operand_maps = []
             for name, operands in group:
                 try:
-                    self._record_accesses(
+                    named_operands = self._record_accesses(
                         self._isa._instructions[name], operands, registers, footprint
                     )
                 except ValueError as error:
                     raise ValueError(f"{name}: {error}") from error
+                operand_maps.append(named_operands)
                 calls[name] += 1
+            op_timing = (
+                rule
+                if isinstance(rule, OpTiming)
+                else self._resolve_timing(rule, group, operand_maps)
+            )
             # A pair can start after its second command enters the execute queue.
             timeline.schedule(
-                rule,
+                op_timing,
                 submitted_at + (len(group) - 1) * timing.issue_interval_cycles,
                 footprint,
             )
             submitted_at += len(group) * timing.issue_interval_cycles
-            latencies[group[-1][0]] += rule.latency_cycles
+            latencies[group[-1][0]] += op_timing.latency_cycles
 
         return CostEstimate(
             timeline.cycles,
@@ -184,6 +193,27 @@ class Target:
                 for name, count in calls.items()
             },
         )
+
+    def _resolve_timing(
+        self,
+        rule: TimingFunction,
+        group: tuple[ExpandedCall, ...],
+        operand_maps: Iterable[dict[str, int]],
+    ) -> OpTiming:
+        opcodes = " + ".join(name for name, _ in group)
+        try:
+            timing = rule(*(MappingProxyType(operands) for operands in operand_maps))
+        except (KeyError, ValueError) as error:
+            raise ValueError(
+                f"{opcodes}: timing function could not price operands: {error}"
+            ) from error
+        if not isinstance(timing, OpTiming):
+            raise ValueError(f"{opcodes}: timing function must return an OpTiming")
+        if timing.engine not in self._resources:
+            raise ValueError(
+                f"{opcodes}: timing function must use an engine on the target chip"
+            )
+        return timing
 
     def schedules(self, goal: GoalDefinition) -> tuple[ScheduleDefinition, ...]:
         """List the schedules registered for a goal on this target."""
@@ -211,7 +241,7 @@ class Target:
         operands: Iterable[Operand],
         registers: dict[Address, int],
         footprint: Footprint,
-    ) -> None:
+    ) -> dict[str, int]:
         args = InstructionOperands(definition, operands, self._fields, registers.get)
         blocks = list(args.active_blocks(definition, _require))
 
@@ -256,6 +286,7 @@ class Target:
                 registers.pop(address, None)
             else:
                 registers[address] = value
+        return args.values
 
     def _access(self, node: Expression, operands: InstructionOperands) -> Access:
         bank, _ = bank_selection(node)

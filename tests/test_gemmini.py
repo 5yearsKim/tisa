@@ -30,10 +30,10 @@ class GemminiTest(unittest.TestCase):
             ).stdout
             source = output.read_text()
 
-        self.assertIn("Using illustrative Gemmini engine timings", report)
-        self.assertIn("matmul_output_stationary: 143 estimated cycles, 16 tile loads", report)
-        self.assertIn("matmul_output_by_column: 143 estimated cycles, 16 tile loads", report)
-        self.assertIn("matmul_reuse_weights: 122 estimated cycles, 12 tile loads", report)
+        self.assertIn("Using Gemmini engine timings", report)
+        self.assertIn("matmul_output_stationary: 264 estimated cycles, 16 tile loads", report)
+        self.assertIn("matmul_output_by_column: 264 estimated cycles, 16 tile loads", report)
+        self.assertIn("matmul_reuse_weights: 250 estimated cycles, 12 tile loads", report)
         self.assertIn("Verified matmul_output_by_column", report)
         # Column-first traversal stores the lower-left tile before the upper-right.
         stores = [line for line in source.splitlines() if "gemmini_extended_mvout" in line]
@@ -127,16 +127,16 @@ class GemminiTest(unittest.TestCase):
         self.assertTrue(schedule_verifier.verify(matmul_weight_stationary, shape=shape))
         gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
         estimate = gemmini_hw.build(matmul_weight_stationary, shape=shape)
-        self.assertEqual(estimate.cycles, 122)
+        self.assertEqual(estimate.cycles, 250)
         self.assertEqual(
             {name: (cost.count, cost.cycles) for name, cost in estimate.by_instruction.items()},
             {
                 "config_mvin": (2, 2),
-                "mvin": (12, 96),
+                "mvin": (12, 246),
                 "matmul_preload": (8, 0),
-                "matmul_compute_preloaded": (4, 24),
-                "matmul_compute_accumulated": (4, 24),
-                "mvout": (4, 20),
+                "matmul_compute_preloaded": (4, 40),
+                "matmul_compute_accumulated": (4, 40),
+                "mvout": (4, 10),
             },
         )
 

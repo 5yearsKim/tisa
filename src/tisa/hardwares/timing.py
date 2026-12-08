@@ -1,6 +1,6 @@
 """Engine timing and state dependencies for command streams with unlimited queues."""
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
@@ -26,45 +26,50 @@ class OpTiming:
         _check_integer("interval_cycles", self.interval_cycles, 1)
 
 
+# A timing function receives one named operand mapping per opcode in the rule.
+TimingFunction = Callable[..., OpTiming]
+TimingRule = OpTiming | TimingFunction
+
+
 @dataclass(frozen=True)
 class TimingModel:
-    """Time individual opcodes or pairs of adjacent opcodes on a target."""
+    """Time opcodes or adjacent opcode pairs using fixed or operand-based rules."""
 
-    operations: Mapping[str | OpcodePair, OpTiming]
+    operations: Mapping[str | OpcodePair, TimingRule]
     issue_interval_cycles: int = 1
 
     def __post_init__(self) -> None:
         _check_integer("issue_interval_cycles", self.issue_interval_cycles, 1)
         operations = dict(self.operations)
-        for key, timing in operations.items():
+        for key, rule in operations.items():
             if not isinstance(key, str) and (
                 not isinstance(key, tuple)
                 or len(key) != 2
                 or not all(isinstance(name, str) for name in key)
             ):
                 raise TypeError("expected an opcode or a pair of opcodes")
-            if not isinstance(timing, OpTiming):
-                raise TypeError(f"{key!r} must be assigned an OpTiming")
+            if not isinstance(rule, OpTiming) and not callable(rule):
+                raise TypeError(f"{key!r} must be assigned an OpTiming or timing function")
         object.__setattr__(self, "operations", MappingProxyType(operations))
 
     def group(
         self, calls: Iterable[ExpandedCall]
-    ) -> Iterator[tuple[tuple[ExpandedCall, ...], OpTiming]]:
+    ) -> Iterator[tuple[tuple[ExpandedCall, ...], TimingRule]]:
         """Prefer a pair rule when both opcodes occur consecutively."""
         pending = iter(calls)
         call = next(pending, None)
         while call is not None:
             following = next(pending, None)
             if following is not None:
-                timing = self.operations.get((call[0], following[0]))
-                if timing is not None:
-                    yield (call, following), timing
+                rule = self.operations.get((call[0], following[0]))
+                if rule is not None:
+                    yield (call, following), rule
                     call = next(pending, None)
                     continue
-            timing = self.operations.get(call[0])
-            if timing is None:
+            rule = self.operations.get(call[0])
+            if rule is None:
                 raise ValueError(f"{call[0]}: no operation in target timing model")
-            yield (call,), timing
+            yield (call,), rule
             call = following
 
 

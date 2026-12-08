@@ -307,12 +307,18 @@ result = target.build(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 print(result.cycles, result.by_instruction)
 ```
 
-Map opcodes to `tisa.OpTiming(engine, latency_cycles, interval_cycles)`. A pair
-of adjacent opcodes may share one timing rule. The estimator expands each
-schedule and uses its issue order, engine start intervals, and dependencies
-between resolved state accesses to calculate the last completion cycle. It
-assumes unlimited queues. A candidate with an opcode missing from the profile
-is reported as `unpriced`. Use `ScheduleVerifier.verify` for goal verification.
+Map opcodes to `tisa.OpTiming(engine, latency_cycles, interval_cycles)` or to a
+function that returns an `OpTiming`. The function receives a read-only mapping
+of operand names to concrete values. For example, an `mvin` rule can look up a
+measured `OpTiming` by `(operands["rows"], operands["cols"])`. A pair of adjacent
+opcodes may share one timing rule. A function for a pair receives two operand
+mappings in instruction order.
+
+The estimator expands each schedule and uses its issue order, engine start
+intervals, and dependencies between resolved state accesses to calculate the
+last completion cycle. It assumes unlimited queues. A candidate with a missing
+opcode rule or missing operand lookup is reported as `unpriced`.
+Use `ScheduleVerifier.verify` for goal verification.
 [Gemmini timing profile](examples/gemmini/hardware_mapping.py)
 
 ```bash
@@ -348,7 +354,7 @@ the retained weights. The exporter emits each preload in schedule order and
 packs its six fields into Gemmini's two 64-bit operands. The example supports
 positive tile extents, full-width accumulator outputs, and the weight-stationary
 compute path with zero bias. The matmul runner models overlap between engines
-with illustrative timings.
+using [timings measured on the patched DIM=2 simulator](examples/gemmini/README.md#measure-engine-timing).
 [Gemmini ISA](https://github.com/ucb-bar/gemmini#preloading) · [Hardware](examples/gemmini/hardware.py)
 
 ```bash

@@ -29,11 +29,22 @@ mapping = {
     "matmul_compute_accumulated": chip.mesh,
 }
 
-# Illustrative timings for matmul and native convolution.
+# Warm-memory service timings measured on the patched DIM=2 build.
+_mvin_by_rows = {
+    1: OpTiming(chip.load, latency_cycles=20, interval_cycles=2),
+    2: OpTiming(chip.load, latency_cycles=21, interval_cycles=2),
+}
+_mvout_by_rows = {
+    1: OpTiming(chip.store, latency_cycles=2, interval_cycles=4),
+    2: OpTiming(chip.store, latency_cycles=3, interval_cycles=5),
+}
+# The pair latency was measured in isolation. The start interval is illustrative.
+_execute_pair = OpTiming(chip.execute, latency_cycles=10, interval_cycles=3)
+
 gemmini_timing = TimingModel(
     operations={
         "config_mvin": OpTiming(chip.load, latency_cycles=1, interval_cycles=1),
-        "mvin": OpTiming(chip.load, latency_cycles=8, interval_cycles=3),
+        "mvin": lambda operands: _mvin_by_rows[operands["rows"]],
         "matmul_preload": OpTiming(chip.execute, latency_cycles=2, interval_cycles=1),
         "matmul_compute_preloaded": OpTiming(
             chip.execute, latency_cycles=6, interval_cycles=3
@@ -41,13 +52,9 @@ gemmini_timing = TimingModel(
         "matmul_compute_accumulated": OpTiming(
             chip.execute, latency_cycles=6, interval_cycles=3
         ),
-        ("matmul_preload", "matmul_compute_preloaded"): OpTiming(
-            chip.execute, latency_cycles=6, interval_cycles=3
-        ),
-        ("matmul_preload", "matmul_compute_accumulated"): OpTiming(
-            chip.execute, latency_cycles=6, interval_cycles=3
-        ),
-        "mvout": OpTiming(chip.store, latency_cycles=5, interval_cycles=3),
+        ("matmul_preload", "matmul_compute_preloaded"): _execute_pair,
+        ("matmul_preload", "matmul_compute_accumulated"): _execute_pair,
+        "mvout": lambda operands: _mvout_by_rows[operands["rows"]],
         **{
             f"loop_conv_ws_config_{index}": OpTiming(
                 chip.execute, latency_cycles=1, interval_cycles=1

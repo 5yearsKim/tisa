@@ -40,8 +40,8 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(result, self.gemmini_hw.select(goal, shape=shape))
         self.assertIs(result.winner.schedule, matmul_weight_stationary)
         estimates = {item.schedule.name: item.estimate.cycles for item in result.candidates}
-        self.assertEqual(estimates[matmul_weight_stationary.name], 122)
-        self.assertEqual(estimates[matmul_output_stationary.name], 143)
+        self.assertEqual(estimates[matmul_weight_stationary.name], 250)
+        self.assertEqual(estimates[matmul_output_stationary.name], 264)
         self.assertIs(
             self.gemmini_hw.select(
                 gemmini_matmul, shape={"M": 2, "K": 2, "N": 2}

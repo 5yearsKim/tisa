@@ -34,7 +34,7 @@ def test_host_baseline():
 @pytest.mark.parametrize(("shape", "schedule"), [
     ((2, 2, 2), "matmul_output_stationary"),
     ((3, 3, 3), "matmul_weight_stationary"),
-    ((1, 2, 3), "matmul_output_stationary"),
+    ((1, 2, 3), "matmul_weight_stationary"),
 ])
 def test_offloads_only_matmul(shape, schedule, tmp_path):
     mod = partition(make_graph(*shape))
