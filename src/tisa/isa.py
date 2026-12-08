@@ -6,6 +6,7 @@ from typing import TypeVar, overload
 
 from .exporter import CExporter
 from .goals.compile import compile_goal
+from .goals.composition import matches_composed_goal
 from .goals.definition import GoalDefinition
 from .hardwares import MacArray, Memory, TimingModel
 from .hardwares.cost import Target
@@ -133,5 +134,7 @@ class ISA:
             ):
                 if contract != goal:
                     raise ValueError(f"conflicting definitions for goal {goal.name!r}")
+                candidates.append(schedule)
+            elif goal.isa is None and matches_composed_goal(contract, goal):
                 candidates.append(schedule)
         return tuple(candidates)

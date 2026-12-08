@@ -24,7 +24,21 @@ from .commands import (
     write_if,
     writes_within,
 )
-from .dtype import IntegerType, i8, i32, u16, u32, u64
+from .dtype import (
+    FloatingPoint,
+    FloatingType,
+    Integer,
+    IntegerType,
+    Numeric,
+    f16,
+    f32,
+    f64,
+    i8,
+    i32,
+    u16,
+    u32,
+    u64,
+)
 from .exporter import CExporter
 from .goals.decorator import portable_goal
 from .hardwares import Engine, MacArray, Memory, OpTiming, TimingModel, hardware
@@ -38,6 +52,13 @@ __all__ = [
     "Engine",
     "ISA",
     "IntegerType",
+    "Integer",
+    "Numeric",
+    "FloatingPoint",
+    "FloatingType",
+    "f16",
+    "f32",
+    "f64",
     "Location",
     "MacArray",
     "Memory",

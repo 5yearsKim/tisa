@@ -73,6 +73,7 @@ class GoalDefinition:
     objective: str | None
     postconditions: tuple[Condition, ...]
     preconditions: tuple[Condition, ...]
+    calls: tuple["GoalDefinition", ...] = ()
 
     @property
     def output(self) -> Tensor:

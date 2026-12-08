@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from ..dtype import IntegerType
+from ..dtype import DType, resolve_dtype
 from ..utils import validate_identifier
 
 
@@ -25,11 +25,11 @@ def dims(names: str) -> tuple[Dimension, ...]:
 
 @dataclass(frozen=True)
 class StateFieldType:
-    dtype: IntegerType
+    dtype: DType
     shape: tuple[int | Dimension, ...] | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "dtype", IntegerType(self.dtype))
+        object.__setattr__(self, "dtype", resolve_dtype(self.dtype))
 
     def __getitem__(
         self, dimensions: int | Dimension | tuple[int | Dimension, ...]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from fractions import Fraction
 from itertools import product
 from typing import TYPE_CHECKING
 
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     from .instructions.definition import InstructionBranch, InstructionDefinition
 
 
-ScalarValue = int | ArithRef
+ScalarValue = int | float | Fraction | ArithRef
 ConditionValue = bool | BoolRef
 MergeScalar = Callable[[ConditionValue, ScalarValue, ScalarValue], ScalarValue]
 
@@ -152,7 +153,7 @@ def tile_alternatives(
             yield Binary(left, node.op, right)
     elif isinstance(node, Cast):
         for operand in tile_alternatives(node.operand, branches):
-            yield Cast(operand, node.dtype, node.overflow)
+            yield Cast(operand, node.dtype, node.overflow, node.integer_overflow)
     elif isinstance(node, Call) and node.name != "scalar":
         for arguments in product(
             *(tile_alternatives(arg, branches) for arg in node.arguments)

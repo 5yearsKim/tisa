@@ -238,7 +238,22 @@ def select_matmul(
     m, k = workload.lhs_shape
     _, n = workload.rhs_shape
     if goal is None:
-        from tisa.goals.library.matmul import matmul_i8_i32
+        from tisa.goals.library.matmul import matmul
 
-        goal = matmul_i8_i32
-    return target.select(goal, shape={"M": m, "K": k, "N": n}, max_cycles=max_cycles)
+        goal = matmul
+    from tisa import i8, i32
+    from tisa.goal_achiever import GoalAchiever
+
+    candidates = tuple(
+        schedule
+        for schedule in target.schedules(goal)
+        if tuple(tensor.layout.dtype for tensor in schedule.goal.inputs) == (i8, i8)
+        and tuple(tensor.layout.dtype for tensor in schedule.goal.outputs) == (i32,)
+    )
+    return GoalAchiever.achieve(
+        target,
+        goal,
+        candidates,
+        shape={"M": m, "K": k, "N": n},
+        max_cycles=max_cycles,
+    )

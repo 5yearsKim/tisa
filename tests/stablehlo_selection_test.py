@@ -1,11 +1,16 @@
 import re
 import runpy
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
+
+import tisa
 
 from examples.gemmini.goal import matmul
 from examples.gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 from examples.sample.hardware import sample_timing
 from examples.sample.run import chip as sample_chip, sample, mapping as sample_mapping
+from examples.sample.schedule import matmul_tiled
 from stablehlo_test import EXAMPLE, IMPORTER, TRANSPOSED
 
 
@@ -18,6 +23,40 @@ def workload(m, k, n):
 
 
 class StablehloSelectionTest(unittest.TestCase):
+    def test_general_goal_selection_filters_incompatible_dtypes(self):
+        target = sample.map_hardware(
+            sample_chip, mapping=sample_mapping, timing=sample_timing
+        )
+        goal = matmul_tiled.goal
+        wrong_inputs = replace(
+            matmul_tiled,
+            name="float_inputs",
+            goal=replace(
+                goal,
+                inputs=tuple(
+                    replace(tensor, layout=tisa.f32[tensor.layout.shape])
+                    for tensor in goal.inputs
+                ),
+            ),
+        )
+        wrong_output = replace(
+            matmul_tiled,
+            name="narrow_output",
+            goal=replace(
+                goal,
+                outputs=(replace(goal.output, layout=tisa.i8[goal.output.layout.shape]),),
+            ),
+        )
+        with patch.object(
+            target, "schedules", return_value=(wrong_inputs, wrong_output, matmul_tiled)
+        ):
+            result = select_matmul(workload(2, 2, 2), target)
+        self.assertEqual(
+            tuple(candidate.schedule for candidate in result.candidates),
+            (matmul_tiled,),
+        )
+        self.assertIs(result.winner.schedule, matmul_tiled)
+
     def test_one_adapter_dispatches_to_both_targets(self):
         gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
         targets = (

@@ -59,13 +59,15 @@ See [Measure engine timing](#measure-engine-timing) for the probe and validation
 
 ## Native convolution loop
 
-The `conv2d` goal computes valid, stride-one CNN cross-correlation of a signed
-int8 image and square filter. Each output is the signed sum of the products,
-clipped to [−128, 127]. The schedule supports one batch, one input and output
+The `conv2d` goal calls the portable convolution contract with signed int8
+tensors bound to Gemmini's DRAM state bank. It computes valid, stride-one CNN
+cross-correlation of an image and square filter. Each output is the signed sum
+of the products, clipped to [−128, 127]. The schedule supports one batch, one input and output
 channel, 1×1 or 2×2 filters, identity scaling, and no bias, activation, or pooling.
 The input, filter, and output together must fit the 32-byte modeled DRAM bank.
 A 2×2 window and its filter use eight scratchpad rows, exactly half of the
 DIM=2 scratchpad available for double buffering.
+[Portable convolution](../../src/tisa/goals/library/conv2d.py)
 
 Run from the repository root with input height, input width, and filter size.
 

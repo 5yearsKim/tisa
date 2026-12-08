@@ -6,9 +6,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
-from .dtype import IntegerType
+from .dtype import DType
 
-CastOverflow = Literal["wrap", "saturate"]
+CastOverflow = Literal["wrap", "saturate", "round", "auto"]
 
 
 def element_name(name: str, coordinates: Iterable[object]) -> str:
@@ -52,13 +52,32 @@ class Binary:
 
 
 @dataclass(frozen=True)
-class Cast:
-    operand: Expression
-    dtype: IntegerType
-    overflow: CastOverflow
+class TensorDType:
+    name: str
 
     def __str__(self) -> str:
-        return f"cast({self.operand}, dtype={self.dtype.value!r}, overflow={self.overflow!r})"
+        return f"{self.name}.dtype"
+
+
+@dataclass(frozen=True)
+class Cast:
+    operand: Expression
+    dtype: DType | TensorDType
+    overflow: CastOverflow
+    integer_overflow: CastOverflow | None = None
+
+    def __str__(self) -> str:
+        dtype = (
+            str(self.dtype)
+            if isinstance(self.dtype, TensorDType)
+            else repr(self.dtype.value)
+        )
+        policy = (
+            f"integer_overflow={self.integer_overflow!r}"
+            if self.integer_overflow is not None
+            else f"overflow={self.overflow!r}"
+        )
+        return f"cast({self.operand}, dtype={dtype}, {policy})"
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,8 @@ from importlib.resources import files
 from pathlib import Path
 from string import Template
 
+from tisa import i8, i32
+from tisa.goal_achiever import GoalAchiever
 from tisa.schedules.definition import ScheduleDefinition
 from tisa.utils import validate_identifier
 from tisa_adapter.native import NativeMatmulBackend
@@ -41,9 +43,9 @@ def _resolve_backend(backend):
 def _matmul_goal(backend):
     goal = getattr(backend, "goal", None)
     if goal is None:
-        from tisa.goals.library.matmul import matmul_i8_i32
+        from tisa.goals.library.matmul import matmul
 
-        return matmul_i8_i32
+        return matmul
     return goal
 
 
@@ -114,7 +116,16 @@ def _partition(mod, backend, decisions=None):
             return False
 
         if dims not in selections:
-            selections[dims] = backend.target.select(_matmul_goal(backend), shape=_shape(dims))
+            goal = _matmul_goal(backend)
+            candidates = tuple(
+                schedule
+                for schedule in backend.target.schedules(goal)
+                if tuple(tensor.layout.dtype for tensor in schedule.goal.inputs) == (i8, i8)
+                and tuple(tensor.layout.dtype for tensor in schedule.goal.outputs) == (i32,)
+            )
+            selections[dims] = GoalAchiever.achieve(
+                backend.target, goal, candidates, shape=_shape(dims)
+            )
         result = selections[dims]
         winner = result.winner
         if decisions is not None:

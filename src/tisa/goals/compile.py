@@ -8,13 +8,15 @@ from collections.abc import Iterable, Mapping
 from types import FunctionType
 from typing import TYPE_CHECKING
 
-from ..commands import Part, cycles, resolve_cast_dtype
-from ..nodes import Binary, Cast, Comparison, Constant, Element, Name, Sum
+from ..commands import Part, cycles, make_cast
+from ..dtype import NumericFamily
+from ..nodes import Binary, Cast, Comparison, Constant, Element, Name, Sum, TensorDType
 from ..parser import ParsedFunction, TisaParser
 from ..parser.operators import ARITHMETIC, COMPARISONS
 from ..states.definition import Dimension, StateFieldType
 from ..tile_ir.types import LocatedType
 from ..utils import validate_identifier
+from .composition import instantiate
 from .definition import Condition, GoalDefinition, Tensor
 from .expression import Expression, operands
 
@@ -23,7 +25,9 @@ if TYPE_CHECKING:
 
 
 def compile_goal(
-    isa: ISA | None, name: str, function: FunctionType | ParsedFunction
+    isa: ISA | None,
+    name: str,
+    function: FunctionType | ParsedFunction,
 ) -> GoalDefinition:
     source = TisaParser.parse(function)
     source.validate_commands(Part.GOAL)
@@ -94,6 +98,7 @@ def compile_goal(
         body.objective,
         tuple(body.postconditions),
         tuple(body.preconditions),
+        tuple(body.calls),
     )
 
 
@@ -109,6 +114,7 @@ class GoalBody:
         self.tensors = tensors
         self.dimensions = dimensions
         self.outputs = outputs
+        self.calls = []
         self.indices = set()
         self.locals = {}
         self.requirements = []
@@ -200,26 +206,100 @@ class GoalBody:
         raise self.source.error(node, "unsupported goal expression")
 
     def cast(self, node: ast.Call) -> Cast:
-        options = {
-            option.arg: option.value.value
-            for option in node.keywords
-            if isinstance(option.value, ast.Constant)
-            and isinstance(option.value.value, str)
-        }
+        options = {option.arg: option.value for option in node.keywords}
         if (
             len(node.args) != 1
-            or len(node.keywords) != 2
-            or options.keys() != {"dtype", "overflow"}
+            or len(options) != len(node.keywords)
+            or "dtype" not in options
+            or options.keys() - {"dtype", "overflow", "integer_overflow"}
         ):
             raise self.source.error(
-                node, 'expected cast(value, dtype="...", overflow="...")'
+                node, "expected cast(value, dtype=..., overflow=...)"
             )
-        overflow = options["overflow"]
+        dtype_node = options["dtype"]
+        overflow_node = options.get("overflow", ast.Constant(value="auto"))
+        overflow = (
+            overflow_node.value if isinstance(overflow_node, ast.Constant) else None
+        )
+        if (
+            isinstance(dtype_node, ast.Attribute)
+            and dtype_node.attr == "dtype"
+            and isinstance(dtype_node.value, ast.Name)
+            and dtype_node.value.id in self.tensors
+        ):
+            tensor = self.tensors[dtype_node.value.id]
+            dtype = (
+                TensorDType(tensor.name)
+                if isinstance(tensor.layout.dtype, NumericFamily)
+                else tensor.layout.dtype
+            )
+        else:
+            dtype = dtype_node.value if isinstance(dtype_node, ast.Constant) else None
+        integer_overflow = None
+        if "integer_overflow" in options:
+            policy = options["integer_overflow"]
+            if not isinstance(policy, ast.Constant) or policy.value not in (
+                "wrap",
+                "saturate",
+            ):
+                raise self.source.error(
+                    node, "integer_overflow must be 'wrap' or 'saturate'"
+                )
+            integer_overflow = policy.value
         try:
-            dtype = resolve_cast_dtype(options["dtype"], overflow)
+            return make_cast(
+                self.expression(node.args[0]), dtype, overflow, integer_overflow
+            )
         except ValueError as error:
             raise self.source.error(node, str(error)) from error
-        return Cast(self.expression(node.args[0]), dtype, overflow)
+
+    def goal_call(self, node: ast.Call, goal: GoalDefinition) -> None:
+        if goal.isa is not None:
+            raise self.source.error(node, "goal calls require a portable goal")
+        if len(node.args) > len(goal.inputs):
+            raise self.source.error(
+                node, "goal call inputs must match the portable signature"
+            )
+        arguments = {
+            formal.name: actual for formal, actual in zip(goal.inputs, node.args)
+        }
+        expected = {t.name for t in (*goal.inputs, *goal.outputs)}
+        for keyword in node.keywords:
+            if keyword.arg not in expected or keyword.arg in arguments:
+                raise self.source.error(
+                    node,
+                    "goal call inputs and outputs must match the portable signature",
+                )
+            arguments[keyword.arg] = keyword.value
+        if arguments.keys() != expected:
+            raise self.source.error(
+                node, "goal call inputs and outputs must match the portable signature"
+            )
+        actuals = {}
+        for formal in (*goal.inputs, *goal.outputs):
+            actual = arguments[formal.name]
+            if not isinstance(actual, ast.Name) or actual.id not in self.tensors:
+                raise self.source.error(node, "goal arguments must be caller tensors")
+            if (formal in goal.outputs) != (actual.id in self.outputs):
+                raise self.source.error(
+                    node, f"{formal.name}: input/output role must match the called goal"
+                )
+            actuals[formal.name] = self.tensors[actual.id]
+        if len({t.name for t in actuals.values() if t.name in self.outputs}) != len(
+            goal.outputs
+        ):
+            raise self.source.error(node, "goal outputs must be distinct tensors")
+        try:
+            instance = instantiate(
+                goal, actuals, self.local_names | self.dimensions.keys()
+            )
+        except ValueError as error:
+            raise self.source.error(node, str(error)) from error
+        self.requirements.extend(instance.requirements)
+        self.preconditions.extend(instance.preconditions)
+        self.postconditions.extend(instance.postconditions)
+        self.referenced_outputs.update(t.name for t in instance.outputs)
+        self.calls.append(goal)
 
     def reduction(self, node: ast.expr) -> Sum:
         if not isinstance(node, ast.GeneratorExp) or len(node.generators) != 1:
@@ -302,6 +382,19 @@ class GoalBody:
             ):
                 call = statement.value
                 command = self.source.command(call)
+                callee = (
+                    self.source.names.get(call.func.id)
+                    if isinstance(call.func, ast.Name)
+                    and call.func.id not in self.local_names
+                    else None
+                )
+                if isinstance(callee, GoalDefinition):
+                    if loops:
+                        raise self.source.error(
+                            call, "whole-tensor goal calls must be at top level"
+                        )
+                    self.goal_call(call, callee)
+                    continue
                 if (
                     command in ("requires", "ensure")
                     and call.args

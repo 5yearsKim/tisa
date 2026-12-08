@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from enum import Enum
 from typing import TYPE_CHECKING, NoReturn, TypeVar
 
-from .dtype import IntegerType
+from .dtype import DType, FloatingType, NumericFamily, resolve_dtype
 from .nodes import (
     BankAccess,
     Call,
@@ -14,6 +14,7 @@ from .nodes import (
     CastOverflow,
     Choice,
     Expression,
+    TensorDType,
     TileChoice,
     TileLiteral,
 )
@@ -181,27 +182,62 @@ def dot_int(a: Expression | Location, b: Expression | Location) -> Call:
     return Call("dot_int", (tile_node(a), tile_node(b)))
 
 
-def resolve_cast_dtype(dtype: object, overflow: object) -> IntegerType:
-    if not isinstance(dtype, str):
-        raise ValueError(f"unsupported cast dtype {dtype!r}")
+def resolve_cast_dtype(dtype: object, overflow: object) -> DType:
     try:
-        integer_type = IntegerType(dtype)
-    except ValueError as error:
+        concrete = resolve_dtype(dtype)
+    except (ValueError, TypeError) as error:
         raise ValueError(f"unsupported cast dtype {dtype!r}") from error
-    if not isinstance(overflow, str) or overflow not in ("wrap", "saturate"):
+    if isinstance(concrete, NumericFamily):
+        raise ValueError("cast requires a concrete dtype or tensor.dtype")
+    policies = (
+        ("auto", "round")
+        if isinstance(concrete, FloatingType)
+        else ("auto", "wrap", "saturate")
+    )
+    if overflow not in policies:
+        raise ValueError(f"unsupported cast overflow {overflow!r} for {concrete}")
+    return concrete
+
+
+def make_cast(
+    operand: Expression,
+    dtype: object,
+    overflow: CastOverflow = "auto",
+    integer_overflow: CastOverflow | None = None,
+) -> Cast:
+    """Resolve numeric conversion policies, retaining unresolved tensor dtypes."""
+    if integer_overflow is not None:
+        if integer_overflow not in ("wrap", "saturate"):
+            raise ValueError("integer_overflow must be 'wrap' or 'saturate'")
+        if overflow != "auto":
+            raise ValueError("specify either overflow or integer_overflow")
+    if overflow not in ("auto", "wrap", "saturate", "round"):
         raise ValueError(f"unsupported cast overflow {overflow!r}")
-    return integer_type
+    if isinstance(dtype, TensorDType):
+        return Cast(operand, dtype, overflow, integer_overflow)
+    concrete = resolve_cast_dtype(dtype, overflow)
+    if overflow == "auto":
+        overflow = (
+            "round"
+            if isinstance(concrete, FloatingType)
+            else (integer_overflow or "wrap")
+        )
+    return Cast(operand, concrete, overflow)
 
 
 @valid_in(Part.GOAL, Part.INSTRUCTION)
 def cast(
-    value: Expression | Location, /, *, dtype: str, overflow: CastOverflow
+    value: Expression | Location,
+    /,
+    *,
+    dtype: str | DType,
+    overflow: CastOverflow = "auto",
+    integer_overflow: CastOverflow | None = None,
 ) -> Cast:
-    """Convert each integer to a dtype by wrapping or saturating on overflow."""
+    """Convert elements with integer overflow or floating-point rounding semantics."""
     from .instructions.validation import tile_node
 
-    integer_type = resolve_cast_dtype(dtype, overflow)
-    return Cast(tile_node(value), integer_type, overflow)
+    return make_cast(tile_node(value), dtype, overflow, integer_overflow)
 
 
 @valid_in(Part.INSTRUCTION)

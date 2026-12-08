@@ -3,7 +3,6 @@ import shutil
 import subprocess
 import sys
 
-from gemmini.goal import matmul
 from gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 import numpy as np
 import pytest
@@ -145,7 +144,7 @@ void {symbol}(const int8_t* a, const int8_t* b, int32_t* c) {{
         return (output,)
 
     gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
-    backend = NativeMatmulBackend("host_sdk", gemmini_hw, export, goal=matmul)
+    backend = NativeMatmulBackend("host_sdk", gemmini_hw, export)
     mod = partition(make_graph(), backend=backend)
     with pytest.raises(ValueError, match="partition expects backend"):
         emit_kernels(mod, tmp_path)

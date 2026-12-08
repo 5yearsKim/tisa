@@ -4,11 +4,23 @@ from __future__ import annotations
 
 import operator
 from collections.abc import Iterator, Mapping
+from fractions import Fraction
 from itertools import product
+from math import isfinite
 from typing import TYPE_CHECKING
 
 from ..evaluation import ConditionValue, ScalarValue
-from ..nodes import Binary, Cast, Constant, Element, Expression, Name, Sum, element_name
+from ..nodes import (
+    Binary,
+    Cast,
+    Constant,
+    Element,
+    Expression,
+    Name,
+    Sum,
+    TensorDType,
+    element_name,
+)
 
 if TYPE_CHECKING:
     from ..instructions.simulation import Simulation
@@ -56,6 +68,10 @@ def evaluate(
                 evaluate(left, values, indices), evaluate(right, values, indices)
             )
         case Cast(operand, dtype, overflow):
+            if isinstance(dtype, TensorDType):
+                raise ValueError(
+                    "evaluate a concrete caller goal to resolve tensor.dtype"
+                )
             return values.execution.cast(
                 evaluate(operand, values, indices), dtype, overflow
             )
@@ -96,7 +112,10 @@ class GoalEvaluation:
             choices = [gather(child, axis + 1) for child in elements]
             return self.execution.select_value(index, choices)
 
-        return gather(self.tensors[name], 0)
+        value = gather(self.tensors[name], 0)
+        return (
+            Fraction(value) if isinstance(value, float) and isfinite(value) else value
+        )
 
     def preconditions(
         self, goal: GoalDefinition, shape: Mapping[str, int]

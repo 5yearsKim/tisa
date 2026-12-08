@@ -1,8 +1,9 @@
 """Check Python schedules against their declared goals."""
 
 from collections.abc import Iterator, Mapping, Sequence
-from numbers import Integral
+from numbers import Integral, Real
 
+from ..dtype import FloatingType
 from ..goals.definition import Tensor
 from ..goals.evaluation import GoalEvaluation
 from ..instructions.simulation import Simulation, check_element
@@ -104,9 +105,16 @@ def _input_elements(
     value: object,
     shape: tuple[int, ...],
     coordinates: tuple[int, ...] = (),
-) -> Iterator[int]:
+) -> Iterator[int | float]:
     axis = len(coordinates)
     if axis == len(shape):
+        if isinstance(tensor.layout.dtype, FloatingType):
+            if isinstance(value, bool) or not isinstance(value, Real):
+                raise ValueError(
+                    f"{element_name(tensor.name, coordinates)} must be a real number"
+                )
+            yield check_element(float(value), tensor.layout.dtype)
+            return
         if isinstance(value, bool) or not isinstance(value, Integral):
             raise ValueError(
                 f"{element_name(tensor.name, coordinates)} must be an integer"

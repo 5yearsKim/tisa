@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 import z3
 from z3.z3util import get_vars
 
-from ..dtype import IntegerType
+from ..dtype import FloatingType, IntegerType
 from ..evaluation import ConditionValue, ScalarValue
 from ..goals.evaluation import GoalCheck
 from ..instructions.simulation import Simulation
@@ -40,6 +40,10 @@ class SymbolicExecution(Simulation):
     merge_scalar = staticmethod(z3.If)
 
     def __init__(self, fields: Mapping[str, StateFieldType]) -> None:
+        if any(isinstance(field.dtype, FloatingType) for field in fields.values()):
+            raise VerificationInconclusive(
+                "symbolic verification of floating-point state is unavailable"
+            )
         super().__init__(fields)
         self.context = z3.Context()
         self._solver = z3.Solver(ctx=self.context)

@@ -29,7 +29,7 @@ class GoalScheduleTest(unittest.TestCase):
         self.assertEqual([(tensor.name, tensor.layout.shape) for tensor in matmul.inputs],
                          [("A", (M, K)), ("B", (K, N))])
         self.assertEqual((matmul.output.name, matmul.output.layout.shape), ("C", (M, N)))
-        self.assertEqual(matmul.name, "tisa.matmul.i8_i32")
+        self.assertEqual(matmul.name, "matmul")
         self.assertIn("sum k in 0..K", format_goal(matmul))
 
     def test_vector_to_batched_tensor_and_back(self):

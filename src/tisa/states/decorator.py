@@ -4,7 +4,7 @@ import inspect
 from types import MappingProxyType
 from typing import TypeVar
 
-from ..dtype import IntegerType
+from ..dtype import FloatingType, IntegerType, NumericFamily
 from ..utils import validate_identifier
 from .definition import StateFieldType
 
@@ -21,6 +21,8 @@ def _validate_field(owner: str, name: str, layout: object) -> None:
         raise ValueError(f"{field_name}: reserved class attribute")
     if not isinstance(layout, StateFieldType):
         raise TypeError(f"{field_name}: expected a TISA state field type")
+    if isinstance(layout.dtype, NumericFamily):
+        raise TypeError(f"{field_name}: state banks require a concrete dtype")
     shape = layout.shape
     if shape is None:
         return
@@ -35,7 +37,9 @@ def state(cls: StateClass) -> StateClass:
     if not isinstance(cls, type):
         raise TypeError("@tisa.state expects a class")
     fields = {
-        name: StateFieldType(layout) if isinstance(layout, IntegerType) else layout
+        name: StateFieldType(layout)
+        if isinstance(layout, (IntegerType, FloatingType))
+        else layout
         for name, layout in inspect.get_annotations(cls, eval_str=True).items()
     }
     if not fields:

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import struct
 from collections.abc import Iterable, Mapping
-from math import prod
+from fractions import Fraction
+from math import isfinite, isnan, prod
 
-from ..dtype import IntegerType
+import z3
+
+from ..dtype import FloatingType, IntegerType
 from ..evaluation import ConditionValue, ScalarValue, call_arguments
 from ..nodes import BankAccess, Binary, Cast, CastOverflow, Expression, TileLiteral
 from ..schedules.evaluation import Operand
@@ -15,11 +19,34 @@ from .definition import InstructionDefinition
 from .operands import InstructionOperands
 
 
-def check_element(value: ScalarValue, dtype: IntegerType) -> int:
+def check_element(value: ScalarValue, dtype: IntegerType | FloatingType) -> int | float:
+    if isinstance(dtype, FloatingType):
+        if type(value) is not float:
+            raise ValueError(f"{value!r} is outside {dtype}")
+        rounded = round_float(value, dtype)
+        if rounded != value and not (isnan(rounded) and isnan(value)):
+            raise ValueError(f"{value!r} is outside {dtype}")
+        return value
     minimum, maximum = dtype.bounds
     if type(value) is not int or not minimum <= value <= maximum:
         raise ValueError(f"{value!r} is outside {dtype}")
     return value
+
+
+def round_float(value: int | float | Fraction, dtype: FloatingType) -> float:
+    """Round once to an IEEE format using nearest, ties to even."""
+    if isinstance(value, float) and (not isfinite(value) or value == 0):
+        return value
+    fraction = Fraction(value)
+    exponent, significand = {16: (5, 11), 32: (8, 24), 64: (11, 53)}[dtype.bits]
+    sort = z3.FPSort(exponent, significand)
+    exact = z3.RealVal(f"{fraction.numerator}/{fraction.denominator}")
+    rounded = z3.simplify(z3.fpToFP(z3.RNE(), exact, sort))
+    bits = z3.simplify(z3.fpToIEEEBV(rounded)).as_long()
+    formats = {16: "e", 32: "f", 64: "d"}
+    return struct.unpack(">" + formats[dtype.bits], bits.to_bytes(dtype.bytes, "big"))[
+        0
+    ]
 
 
 class Simulation:
@@ -27,8 +54,15 @@ class Simulation:
 
     @classmethod
     def cast(
-        cls, value: ScalarValue, dtype: IntegerType, overflow: CastOverflow
+        cls,
+        value: ScalarValue,
+        dtype: IntegerType | FloatingType,
+        overflow: CastOverflow,
     ) -> ScalarValue:
+        if isinstance(dtype, FloatingType):
+            return round_float(value, dtype)
+        if isinstance(value, (float, Fraction)):
+            value = int(value)
         minimum, maximum = dtype.bounds
         if overflow == "wrap":
             return cls._wrap(value, minimum, maximum - minimum + 1)
@@ -46,7 +80,9 @@ class Simulation:
         self.fields = fields.__tisa_fields__ if isinstance(fields, type) else fields
         # A concrete nonzero initial state exposes accidental reliance on cleared tiles.
         self.banks = {
-            name: [1] * prod(field.shape or ()) for name, field in self.fields.items()
+            name: [1.0 if isinstance(field.dtype, FloatingType) else 1]
+            * prod(field.shape or ())
+            for name, field in self.fields.items()
         }
         self.written = set()
 
@@ -105,7 +141,7 @@ class Simulation:
 
     def _clobber_value(self, bank: str) -> ScalarValue:
         # One admissible concrete value. Symbolic execution covers every value.
-        return 0
+        return 0.0 if isinstance(self.fields[bank].dtype, FloatingType) else 0
 
     def _read_value(self, address: Address) -> ScalarValue:
         bank, index = address

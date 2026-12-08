@@ -200,8 +200,60 @@ a postcondition about only the diagonal leaves the other values unrestricted.
 Data-dependent tensor accesses are bounds-checked in simulation and proof.
 Declare index bounds before any input precondition that relies on them.
 
-The sample ISA uses the portable matmul goal. Gemmini defines its own matmul
-goal with `@gemmini.goal`. Both register their schedules using
+Portable contracts can use `tisa.Numeric`, `tisa.Integer`, or
+`tisa.FloatingPoint` as upper dtype bounds. `Numeric` accepts every supported
+integer and floating-point dtype, including `f16`, `f32`, and `f64`.
+Omitting `@` leaves a tensor's state placement unconstrained. ISA goals add
+concrete state banks with their element dtype and layout requirements.
+
+An ISA goal can call a portable goal using its own tensors. The compiler checks
+input/output roles, dtype bounds, shared dimensions, and bank compatibility,
+then substitutes the portable preconditions and postconditions into the caller.
+Whole-tensor goal calls appear at the top level of the goal body.
+
+```python
+from tisa.goals.library.matmul import matmul as portable_matmul
+
+s = gemmini.locations
+
+@gemmini.goal
+def matmul(
+    A: tisa.i8[M, K] @ s.dram_i8,
+    B: tisa.i8[K, N] @ s.dram_i8,
+    *,
+    C: tisa.i32[M, N] @ s.dram_i32,
+):
+    portable_matmul(A, B, C=C)
+```
+
+For finite inputs, the shared matmul computes an exact dot product and converts
+once to `C.dtype`.
+Integer outputs truncate fractional values toward zero and wrap on overflow.
+Floating-point outputs round to nearest, ties to even. This contract exposes
+intermediate rounding differences in implementations that accumulate in a
+limited floating-point format. Explicit integer casts can also request
+`overflow="saturate"`. Floating casts accept `overflow="round"`.
+
+The portable `conv2d` goal computes valid, stride-one, single-channel CNN
+cross-correlation with a square filter. It accepts `Numeric` tensors and
+requires `OH + K == H + 1` and `OW + K == W + 1`. Each exact dot product is
+converted once to `Y.dtype`. Its cast specifies `integer_overflow="saturate"`,
+which clips integer results and retains nearest-even rounding for floating-point
+outputs. Gemmini's convolution goal calls this contract with `i8` tensors in
+its DRAM state bank. [Portable convolution](src/tisa/goals/library/conv2d.py)
+
+Floating-point goals support type checking and concrete simulation. The current
+Z3 verifier reports floating-point state as inconclusive. Its proof machinery
+continues to operate on integer state. C export uses `_Float16`, `float`, and
+`double` for the corresponding floating-point tensor arguments.
+
+The sample and Gemmini examples declare concrete ISA goals that call the
+general portable `matmul`. Compiler adapters filter candidate schedules by
+the workload's concrete input and output dtypes.
+Schedules for compatible composed contracts can be discovered through their
+shared portable definition.
+
+The sample and Gemmini ISAs register their schedules using
 `@isa.schedule(implements=matmul)`. Put target-specific shape restrictions
 in top-level `tisa.requires(...)` comparisons inside the schedule, using the
 goal's dimension names. The decorators translate the Python source so loop

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..dtype import FloatingType
 from ..schedules.evaluation import TileSlot, expand_schedule, place_tensors
 from ..states.definition import StateFieldType
 from ..utils import validate_identifier
@@ -51,7 +52,10 @@ class CExporter:
         for tensor in (*schedule.goal.inputs, *schedule.goal.outputs):
             qualifier = "const " if tensor.name in inputs else ""
             dtype = tensor.layout.dtype
-            c_type = f"{'int' if dtype.signed else 'uint'}{dtype.bits}_t"
+            if isinstance(dtype, FloatingType):
+                c_type = {16: "_Float16", 32: "float", 64: "double"}[dtype.bits]
+            else:
+                c_type = f"{'int' if dtype.signed else 'uint'}{dtype.bits}_t"
             parameters.append(f"{qualifier}{c_type} *{tensor.name}")
         lines = ["#include <stdint.h>", ""]
         if self.preamble:

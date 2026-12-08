@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ..dtype import NumericFamily
 from ..states.definition import StateFieldType
 
 if TYPE_CHECKING:
@@ -42,7 +43,12 @@ class BankSet:
     def __rmatmul__(self, layout: StateFieldType) -> LocatedType:
         if not isinstance(layout, StateFieldType) or layout.shape is None:
             return NotImplemented
-        if any(bank.layout.dtype != layout.dtype for bank in self.banks):
+        if any(
+            not layout.dtype.accepts(bank.layout.dtype)
+            if isinstance(layout.dtype, NumericFamily)
+            else bank.layout.dtype != layout.dtype
+            for bank in self.banks
+        ):
             raise ValueError("tensor dtype must match its state banks")
         return LocatedType(layout, self.banks)
 
