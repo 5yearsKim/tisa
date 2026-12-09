@@ -85,7 +85,7 @@ load/execute registers used by the loop as clobbered. The timing profile prices
 each native launch as one execute operation with an illustrative fixed latency
 for the supported filter sizes.
 
-The [TVM convolution example](../../integrations/tvm_gemmini/README.md#convolution)
+The [TVM convolution example](../../labs/tvm_gemmini/README.md#convolution)
 links the exported C kernel to a Relax graph.
 
 ## Build and benchmark with Chipyard
@@ -107,7 +107,7 @@ fix to the Gemmini checkout before building the simulator. The
 [timing bug notes](hardware/hardware-bug.md) explain the stalls and
 accumulator hazards the fix addresses.
 
-The [TVM/Gemmini integration](../../integrations/tvm_gemmini/README.md) runs
+The [TVM/Gemmini lab](../../labs/tvm_gemmini/README.md) runs
 matmul and ReLU on this simulator using a kernel exported from a TISA schedule.
 
 ## Measure engine timing

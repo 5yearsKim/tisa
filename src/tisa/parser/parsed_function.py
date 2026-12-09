@@ -14,7 +14,6 @@ from ..commands import COMMAND_CONTEXTS, Part
 class ParsedFunction:
     node: ast.FunctionDef
     path: str
-    first_line: int
     names: ChainMap[str, object]
     function: FunctionType
     references: Mapping[ast.expr, str]

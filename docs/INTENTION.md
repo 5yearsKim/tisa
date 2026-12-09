@@ -141,10 +141,8 @@ adapter should pass these checks using the same vendor packages as the first.
    compatibility against the requirements above. Record any parts of the
    milestone that still need verification and use them to plan the next pass.
 
-The StableHLO importer selects the portable matmul goal for the sample ISA
-and takes Gemmini's local matmul goal via `goal=matmul`. The TVM adapter
-reuses the Gemmini target and links the selected
-kernel into the Chipyard test. The integration checks aligned and partial
-tiles against a scalar reference on Chipyard and checks an out-of-range
-workload through TVM's CPU fallback. The sample ISA currently exercises
-selection and proof through the StableHLO importer.
+[TISA Adapter](../tisa_adapter/README.md) compiles Torch and TVM models with
+external calls backed by portable goals. The [TVM/Gemmini lab](../labs/tvm_gemmini/README.md)
+reuses the Gemmini target and links the selected kernel into the Chipyard
+test. It checks aligned and partial tiles against a scalar reference on
+Chipyard and an out-of-range workload through TVM's CPU fallback.

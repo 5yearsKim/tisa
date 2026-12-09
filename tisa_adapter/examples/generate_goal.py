@@ -11,7 +11,7 @@ from tisa_adapter import (
     ops,
 )
 
-DEFAULT_WORK_DIR = Path("build/tisa_adapter")
+DEFAULT_WORK_DIR = Path(__file__).resolve().parents[2] / "build" / "tisa_adapter"
 
 
 def conv_bias_relu(

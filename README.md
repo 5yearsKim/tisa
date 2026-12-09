@@ -16,15 +16,9 @@ uv run --locked python -m examples.gemmini.run
 ```
 
 The package lives in `src/tisa/`, with examples in `examples/` and tests in
-`tests/`. The [TVM/Gemmini adapter](integrations/tvm_gemmini/README.md)
-has its own environment and links kernels exported by TISA.
-An optional [StableHLO importer](src/frontends/stablehlo/import_workload.py)
-extracts workload signatures and requests verified schedules for static
-signed integer matmul.
-
-```sh
-uv run --locked --with jaxlib==0.5.3 python -m unittest discover -s tests -p 'stablehlo*_test.py'
-```
+`tests/`. [TISA Adapter](tisa_adapter/README.md) generates Torch and TVM
+registrations from shared patterns. The [TVM/Gemmini lab](labs/tvm_gemmini/README.md)
+links kernels exported by TISA in a separate environment.
 
 ## State layout
 

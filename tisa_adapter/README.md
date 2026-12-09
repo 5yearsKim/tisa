@@ -58,14 +58,14 @@ Build `relax_module` with native Relax operators. The generated TVM matcher maps
 Run these three commands from the repository root. Use `torch` or `tvm` for the compiler in both of the last two commands. All three commands share `build/tisa_adapter` by default. Pass `--work-dir` to each command to use a different directory.
 
 ```sh
-uv run --project integrations/tisa_adapter --locked --python 3.11 \
-  python -m integrations.tisa_adapter.examples.generate_goal
+uv run --directory tisa_adapter --locked --python 3.11 \
+  python -m examples.generate_goal
 
-uv run --project integrations/tisa_adapter --locked --python 3.11 \
-  python -m integrations.tisa_adapter.examples.generate_adapter --compiler tvm
+uv run --directory tisa_adapter --locked --python 3.11 \
+  python -m examples.generate_adapter --compiler tvm
 
-uv run --project integrations/tisa_adapter --locked --python 3.11 \
-  python -m integrations.tisa_adapter.examples.compile_model --compiler tvm
+uv run --directory tisa_adapter --locked --python 3.11 \
+  python -m examples.compile_model --compiler tvm
 ```
 
 `generate_goal` writes `goals.py` for both patterns. `generate_adapter` checks those goals and writes `torch_adapter.py` or `tvm_adapter.py`. `compile_model` uses hardware-neutral reference schedules, checks that both patterns become external calls, and writes the native host artifact under `build/tisa_adapter/compiled/<compiler>/`.
@@ -105,8 +105,8 @@ Compiler matching checks types, shapes and semantic attributes. Unmatched operat
 ## Tests
 
 ```sh
-uv run --project integrations/tisa_adapter --locked --python 3.11 --group dev \
-  python -m pytest -q integrations/tisa_adapter/tests
+uv run --directory tisa_adapter --locked --python 3.11 --group dev \
+  python -m pytest -q tests
 ```
 
-Host tests verify generated schedules against their goals, then exercise both compiler adapters with a reference implementation. They include integer overflow, multiple registrations, partial shapes, missing schedules, overlapping patterns and shared intermediates. [Implementation plan](../PLAN.md)
+Host tests verify generated schedules against their goals, then exercise both compiler adapters with a reference implementation. They include integer overflow, multiple registrations, partial shapes, missing schedules, overlapping patterns and shared intermediates.

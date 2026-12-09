@@ -32,7 +32,7 @@ The fixture detects accidental narrowing to eight bits. Checking the intermediat
 
 ## Proposed commands and acceptance criteria
 
-Run from `integrations/tvm_gemmini/` once implemented. The environment variables below name local toolchain and hardware artifacts.
+Run from `labs/tvm_gemmini/` once implemented. The environment variables below name local toolchain and hardware artifacts.
 
 ```sh
 uv run --locked pytest -q tests

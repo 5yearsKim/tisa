@@ -4,13 +4,23 @@ from __future__ import annotations
 
 import ast
 import inspect
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from types import FunctionType
 from typing import TYPE_CHECKING
 
 from ..commands import Part, cycles, make_cast
 from ..dtype import NumericFamily
-from ..nodes import Binary, Cast, Comparison, Constant, Element, Name, Sum, TensorDType
+from ..nodes import (
+    Binary,
+    Cast,
+    Comparison,
+    Constant,
+    Element,
+    Expression,
+    Name,
+    Sum,
+    TensorDType,
+)
 from ..parser import ParsedFunction, TisaParser
 from ..parser.operators import ARITHMETIC, COMPARISONS
 from ..states.definition import Dimension, StateFieldType
@@ -18,10 +28,22 @@ from ..tile_ir.types import LocatedType
 from ..utils import validate_identifier
 from .composition import instantiate
 from .definition import Condition, GoalDefinition, Tensor
-from .expression import Expression, operands
 
 if TYPE_CHECKING:
     from ..isa import ISA
+
+
+def _expression_nodes(expression: Expression) -> Iterator[Expression]:
+    yield expression
+    match expression:
+        case Element(indices=indices):
+            for index in indices:
+                yield from _expression_nodes(index)
+        case Binary(left, _, right):
+            yield from _expression_nodes(left)
+            yield from _expression_nodes(right)
+        case Cast(operand=operand) | Sum(_, _, operand):
+            yield from _expression_nodes(operand)
 
 
 def compile_goal(
@@ -328,7 +350,7 @@ class GoalBody:
                 raise self.source.error(node, f"unsupported comparison in {command}")
             right = self.expression(operand)
             predicate = Binary(left, op, right)
-            nodes = tuple(operands(predicate))
+            nodes = tuple(_expression_nodes(predicate))
             outputs = self.outputs.intersection(
                 item.name for item in nodes if isinstance(item, Element)
             )

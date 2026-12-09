@@ -45,7 +45,6 @@ class TisaParser:
         return ParsedFunction(
             node=node,
             path=path,
-            first_line=first_line,
             names=names,
             function=function,
             references=find_references(node, names),

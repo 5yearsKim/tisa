@@ -9,6 +9,15 @@ if TYPE_CHECKING:
     from .states.definition import Dimension, StateFieldType
 
 
+def _tensor_layout(
+    dtype: DType, dimensions: int | Dimension | tuple[int | Dimension, ...]
+) -> StateFieldType:
+    from .states.definition import StateFieldType
+
+    shape = dimensions if isinstance(dimensions, tuple) else (dimensions,)
+    return StateFieldType(dtype, shape)
+
+
 class IntegerType(Enum):
     I8 = "i8"
     I32 = "i32"
@@ -40,10 +49,7 @@ class IntegerType(Enum):
     def __getitem__(
         self, dimensions: int | Dimension | tuple[int | Dimension, ...]
     ) -> StateFieldType:
-        from .states.definition import StateFieldType
-
-        shape = dimensions if isinstance(dimensions, tuple) else (dimensions,)
-        return StateFieldType(self, shape)
+        return _tensor_layout(self, dimensions)
 
 
 i8 = IntegerType.I8
@@ -72,10 +78,7 @@ class FloatingType(Enum):
     def __getitem__(
         self, dimensions: int | Dimension | tuple[int | Dimension, ...]
     ) -> StateFieldType:
-        from .states.definition import StateFieldType
-
-        shape = dimensions if isinstance(dimensions, tuple) else (dimensions,)
-        return StateFieldType(self, shape)
+        return _tensor_layout(self, dimensions)
 
 
 class NumericFamily(Enum):
@@ -96,10 +99,7 @@ class NumericFamily(Enum):
     def __getitem__(
         self, dimensions: int | Dimension | tuple[int | Dimension, ...]
     ) -> StateFieldType:
-        from .states.definition import StateFieldType
-
-        shape = dimensions if isinstance(dimensions, tuple) else (dimensions,)
-        return StateFieldType(self, shape)
+        return _tensor_layout(self, dimensions)
 
 
 Numeric = NumericFamily.NUMERIC

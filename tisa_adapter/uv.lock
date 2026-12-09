@@ -434,7 +434,7 @@ dev = [
 requires-dist = [
     { name = "apache-tvm", specifier = "==0.27.0.post1" },
     { name = "numpy" },
-    { name = "tisa-dsl", editable = "../../" },
+    { name = "tisa-dsl", editable = "../" },
     { name = "torch", specifier = "==2.15.0", index = "https://download.pytorch.org/whl/cpu" },
 ]
 
@@ -447,7 +447,7 @@ dev = [
 [[package]]
 name = "tisa-dsl"
 version = "0.1.0"
-source = { editable = "../../" }
+source = { editable = "../" }
 dependencies = [
     { name = "z3-solver" },
 ]

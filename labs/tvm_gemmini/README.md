@@ -79,7 +79,7 @@ uv run --locked tvm-gemmini --report-only --shape 5 2 2
 
 ## Host tests
 
-Run from `integrations/tvm_gemmini/`. uv uses Python 3.11 by default and installs
+Run from `labs/tvm_gemmini/`. uv uses Python 3.11 by default and installs
 the locked TVM and TISA dependencies.
 
 ```sh
@@ -100,7 +100,7 @@ Gemmini revision `b82d49cc` needs the DIM=2 execute-controller fix.
 · [DIM=2 timing notes](../../examples/gemmini/hardware/hardware-bug.md)
 
 For a Chipyard checkout alongside this repository, run the following from
-`integrations/tvm_gemmini/`. Adjust the Chipyard and toolchain paths for your
+`labs/tvm_gemmini/`. Adjust the Chipyard and toolchain paths for your
 installation.
 
 ```sh

@@ -24,16 +24,16 @@ from tisa_adapter.ops.nn.relu import Relu
 from tvm import relax
 from tvm_ffi import get_global_func
 
-from integrations.tisa_adapter.examples.compile_model import (
+from examples.compile_model import (
     torch_conv_bias_relu,
     torch_model,
     tvm_model,
 )
-from integrations.tisa_adapter.examples.generate_goal import (
+from examples.generate_goal import (
     CONV_BIAS_RELU_PATTERN,
     MM_PATTERN,
 )
-from integrations.tisa_adapter.examples.reference_schedule import (
+from examples.reference_schedule import (
     create_reference_implementation,
 )
 
