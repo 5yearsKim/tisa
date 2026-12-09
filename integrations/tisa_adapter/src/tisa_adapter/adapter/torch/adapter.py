@@ -1,11 +1,71 @@
 """Match registered patterns in torch.compile FX graphs."""
 
+import operator
 from collections.abc import Callable
+from functools import cache
 
 import torch
 
-from ...patterns import normalize_torch_call
+from ...ops.nn.conv2d import CONV2D_ATTRIBUTES
 from ..adapter import Adapter
+
+TORCH_OPERATIONS = {
+    torch.matmul: "matmul",
+    operator.matmul: "matmul",
+    torch.add: "add",
+    operator.add: "add",
+    torch.relu: "relu",
+    torch.nn.functional.relu: "relu",
+    torch.nn.functional.conv2d: "conv2d",
+}
+EXTERNAL_OPS = torch.library.Library("tisa", "FRAGMENT")
+
+
+@cache
+def external_operator(
+    symbol: str, input_count: int, shape: tuple[int, ...], dtype: str
+) -> torch._ops.OpOverload:
+    name = symbol.split("::", 1)[1]
+    parameters = ", ".join(f"Tensor arg{i}" for i in range(input_count))
+    EXTERNAL_OPS.define(f"{name}({parameters}) -> Tensor")
+
+    def infer(*inputs: torch.Tensor) -> torch.Tensor:
+        return inputs[0].new_empty(shape, dtype=getattr(torch, dtype))
+
+    torch.library.register_fake(symbol, infer, lib=EXTERNAL_OPS)
+    return getattr(torch.ops.tisa, name).default
+
+
+def normalize_torch_call(
+    node: torch.fx.Node,
+) -> tuple[str, tuple[torch.fx.Node, ...], dict[str, int]]:
+    """Read the operation, tensor operands, and attributes of a supported FX call."""
+    op = TORCH_OPERATIONS.get(node.target) if node.op == "call_function" else None
+    if op is None:
+        raise ValueError(f"unsupported Torch pattern node {node.op}: {node.target}")
+    count = 1 if op == "relu" else 2
+    inputs = node.args[:count]
+    if len(inputs) != count or not all(
+        isinstance(arg, torch.fx.Node) for arg in inputs
+    ):
+        raise ValueError("operator inputs must be tensors")
+
+    attrs = {}
+    if op == "conv2d":
+        options = dict(
+            zip(("bias", "stride", "padding", "dilation", "groups"), node.args[2:])
+        ) | dict(node.kwargs)
+        attrs = dict(CONV2D_ATTRIBUTES)
+        defaults = {"bias": None, **attrs}
+        for key, value in options.items():
+            expected = defaults.get(key)
+            if value != expected and value != (expected, expected):
+                raise ValueError(f"unsupported conv2d option {key}={value}")
+    elif len(node.args) != count or any(
+        k != "alpha" or v != 1 for k, v in node.kwargs.items()
+    ):
+        raise ValueError(f"unsupported {op} options")
+    return op, inputs, attrs
 
 
 def match(
@@ -67,7 +127,10 @@ class TorchAdapter(Adapter):
                     continue
                 for record in self.records:
                     found = match(record, root)
-                    if found is None or bundle.select(record) is None:
+                    if found is None:
+                        continue
+                    kernel = bundle.select(record)
+                    if kernel is None:
                         continue
                     bound, matched = found
                     removed.update(matched)
@@ -81,9 +144,20 @@ class TorchAdapter(Adapter):
                         arrays = [arg.detach().numpy() for arg in args]
                         return torch.from_numpy(bundle.execute(record, arrays))
 
-                    execute.__name__ = f"tisa_{record['name']}"
+                    if kernel.run is None:
+                        output = record["nodes"][-1]
+                        target = external_operator(
+                            bundle.external_symbol(record, "::"),
+                            len(inputs),
+                            tuple(output["shape"]),
+                            output["dtype"],
+                        )
+                    else:
+                        execute.__name__ = f"tisa_{record['name']}"
+                        target = execute
                     with gm.graph.inserting_before(root):
-                        replacement = gm.graph.call_function(execute, inputs)
+                        replacement = gm.graph.call_function(target, inputs)
+                    replacement.meta = root.meta.copy()
                     root.replace_all_uses_with(replacement)
                     for node in reversed(list(gm.graph.nodes)):
                         if node in matched:

@@ -61,7 +61,6 @@ def create_partition(
         add="relax.add",
         relu="relax.nn.relu",
     )
-    callbacks = {}
 
     def partition(mod: tvm.IRModule) -> tvm.IRModule:
         for record in records:
@@ -75,19 +74,19 @@ def create_partition(
                     )
                 )
             symbol = "tisa_unified_" + uuid.uuid4().hex
+            registered = False
 
             def callback(*args: tvm.runtime.Tensor, record: dict = record) -> None:
                 *inputs, output = args
                 result = bundle.execute(record, [value.numpy() for value in inputs])
                 output.copyfrom(result)
 
-            register_global_func(symbol, callback)
-            callbacks[symbol] = callback
             definitions, users = {}, {}
 
             def rewrite(
                 original: relax.Call, matched: Mapping[DFPattern, relax.Expr]
             ) -> relax.Expr:
+                nonlocal registered
                 matched_calls = {
                     matched[patterns[n["name"]]]
                     for n in record["nodes"]
@@ -119,15 +118,22 @@ def create_partition(
                             or int(a.groups) != attrs["groups"]
                         ):
                             return original
-                if bundle.select(record) is None:
+                kernel = bundle.select(record)
+                if kernel is None:
                     return original
+                target = symbol
+                if kernel.run is None:
+                    target = bundle.external_symbol(record, ".")
+                elif not registered:
+                    register_global_func(symbol, callback)
+                    registered = True
                 inputs = [
                     matched[patterns[n["name"]]]
                     for n in record["nodes"]
                     if n["op"] == "input"
                 ]
                 return relax.call_dps_packed(
-                    symbol, relax.Tuple(inputs), out_ty=original.ty
+                    target, relax.Tuple(inputs), out_ty=original.ty
                 )
 
             builder = relax.BlockBuilder(mod)
@@ -141,5 +147,4 @@ def create_partition(
         return mod
 
     partition.bundle = bundle
-    partition.callbacks = callbacks
     return partition

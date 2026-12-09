@@ -1,30 +1,30 @@
 # Generate Torch and TVM integrations
 
-Define a pattern with Torch functions, supply an explicit tensor signature, and generate a portable TISA goal plus Torch and TVM registrations. Both registrations accept the same vendor object. The included Gemmini vendor runs the exported kernel on the existing Chipyard simulator and returns its output to the running framework.
+Define a pattern with `tisa_adapter.ops`, supply an explicit tensor signature, and generate a portable TISA goal plus Torch and TVM registrations. Both registrations accept the same goal-to-kernel function. The demo compiles a model with external calls to the accelerator implementation.
 
 ## Define and generate
 
 ```python
-import torch
-from tisa_adapter import TensorSpec, generate, load_module, pattern
+from tisa_adapter import GraphPattern, TensorGraph, TensorSpec, generate_bundle
+from tisa_adapter import ops
 
-@pattern
-def mm(a, b):
-    return torch.matmul(a, b)
-
-@pattern
 def conv_bias_relu(x, weight, bias):
-    c = torch.nn.functional.conv2d(x, weight, bias=None, stride=1, padding=0)
-    return torch.relu(torch.add(c, bias))
+    return ops.nn.relu(ops.add(ops.nn.conv2d(x, weight), bias))
 
-generate(
-    patterns=[mm, conv_bias_relu],
-    signatures=[
-        dict(a=TensorSpec((2, 2)), b=TensorSpec((2, 2))),
-        dict(x=TensorSpec((1, 1, 3, 3)),
-             weight=TensorSpec((1, 1, 2, 2)),
-             bias=TensorSpec((1, 1, 1, 1))),
-    ],
+patterns = [
+    GraphPattern("mm", ops.matmul, {"a": TensorSpec((2, 2)), "b": TensorSpec((2, 2))}),
+    GraphPattern(
+        "conv_bias_relu",
+        conv_bias_relu,
+        {
+            "x": TensorSpec((1, 1, 3, 3)),
+            "weight": TensorSpec((1, 1, 2, 2)),
+            "bias": TensorSpec((1, 1, 1, 1)),
+        },
+    ),
+]
+generate_bundle(
+    [TensorGraph(pattern) for pattern in patterns],
     compilers=["torch", "tvm"],
     output_dir="build/generated",
 )
@@ -32,52 +32,73 @@ generate(
 
 The generated directory contains `patterns.json`, `goals.py`, `torch_adapter.py`, and `tvm_adapter.py`. Goals have concrete shapes and preserve the dtype of each intermediate, including integer wrapping. Their identities include the typed graph and attributes. Regenerate for another signature.
 
-For patterns authored with `tisa_adapter.ops`, construct concrete `TensorGraph` objects and pass them to `generate_bundle(graphs, compilers=["torch", "tvm"], output_dir="build/generated")`. `TorchAdapter.generate(graphs, path=...)` and `TVMAdapter.generate(graphs, path=...)` can also write an adapter module next to the portable `goals.py` for those same graphs.
+Use `generate_portable_goals(graphs, path=...)` to write the goals separately. `TorchAdapter.generate(graphs, path=..., goals=...)` and `TVMAdapter.generate(graphs, path=..., goals=...)` accept the loaded goals module and check its contracts before writing the adapter.
 
 ```python
-backend = load_module("build/generated/torch_adapter.py").install(vendor)
+import torch
+import tvm
+from tisa_adapter import load_module
+from tvm import relax
+
+backend = load_module("build/generated/torch_adapter.py").install(implementation)
 compiled_model = torch.compile(model, backend=backend, fullgraph=True)
 result = compiled_model(*torch_inputs)
 
-partition = load_module("build/generated/tvm_adapter.py").install(vendor)
+partition = load_module("build/generated/tvm_adapter.py").install(implementation)
 partitioned = partition(relax_module)
 executable = relax.build(partitioned, target="llvm")
 vm = relax.VirtualMachine(executable, tvm.cpu())
 result = vm["main"](*tvm_inputs)
 ```
 
-Import `tvm` and `from tvm import relax` for the second example. `relax_module` can be authored independently of the Torch model. The generated matcher maps the pattern into Relax operators. The Torch matcher operates on the FX graph received by a custom `torch.compile` backend. Both use a synchronous call boundary, copy noncontiguous inputs into compact host buffers, and validate returned shapes and dtypes. Read `backend.bundle.report` or `partition.bundle.report` for matched contracts, vendor schedule names and selection failures.
+Build `relax_module` with native Relax operators. The generated TVM matcher maps the pattern into Relax operators. The Torch matcher operates on the FX graph received by a custom `torch.compile` backend. Both use a synchronous call boundary, copy noncontiguous inputs into compact host buffers, and validate returned shapes and dtypes. Read `backend.bundle.report` or `partition.bundle.report` for matched contracts, selected schedules and selection failures.
 
-## Run on Gemmini
+## Compile the demo
 
-From the repository root, use the checked-in environment lock and your RISC-V toolchain. The following paths match the existing simulator artifacts in this workspace. The compiler path is supplied by the caller.
+Run these three commands from the repository root. Use `torch` or `tvm` for the compiler in both of the last two commands. All three commands share `build/tisa_adapter` by default. Pass `--work-dir` to each command to use a different directory.
 
 ```sh
-uv run --project integrations/tisa_adapter --locked --python 3.11 tisa_adapter \
-  --compiler /path/to/riscv64-unknown-elf-gcc \
-  --sdk build/gemmini-calibration/chipyard/generators/gemmini/software/gemmini-rocc-tests \
-  --params build/gemmini-calibration/include/gemmini_params.h \
-  --simulator build/gemmini-calibration/chipyard/sims/verilator/simulator-chipyard.harness-HwisaGemminiDim2Config-debug \
-  --output build/tisa_adapter
+uv run --project integrations/tisa_adapter --locked --python 3.11 \
+  python -m integrations.tisa_adapter.examples.generate_goal
+
+uv run --project integrations/tisa_adapter --locked --python 3.11 \
+  python -m integrations.tisa_adapter.examples.generate_adapter --compiler tvm
+
+uv run --project integrations/tisa_adapter --locked --python 3.11 \
+  python -m integrations.tisa_adapter.examples.compile_model --compiler tvm
 ```
 
-The demo generates both patterns, compiles a Torch model and a separately authored Relax model, and invokes each twice with different inputs. Both models combine the two accelerator results using ordinary framework operations. It checks the final outputs against eager Torch and requires eight successful simulator executions. Missing files, build errors, simulator failures and malformed results surface as errors.
+`generate_goal` writes `goals.py` for both patterns. `generate_adapter` checks those goals and writes `torch_adapter.py` or `tvm_adapter.py`. `compile_model` uses hardware-neutral reference schedules, checks that both patterns become external calls, and writes the native host artifact under `build/tisa_adapter/compiled/<compiler>/`.
 
-The driver embeds each call's actual tensor values into a temporary RISC-V executable. It prints output elements between explicit markers, and the launcher returns them to Torch or TVM. Concurrent invocations have separate driver and ELF paths. Compilation and simulator startup add substantial overhead.
+| Compiler | Model artifact | Inspection file |
+| --- | --- | --- |
+| TVM | `model.so`, a Relax VM library | `model.relax.py` |
+| Torch | `model.pt2`, an AOTInductor package | `model.fx.py` |
 
-This reference Gemmini lowering uses the existing verified 1×1 matmul for each product, with addition, narrowing and ReLU in the RISC-V host code inside the delegated kernel. Each complete matched region has one framework call and one simulator run. The implementation deliberately uses small kernels to validate correctness and data transport. Kernel performance requires a vendor schedule that tiles and fuses work efficiently.
+`externals.json` lists the exact names, argument order, shapes, and dtypes the vendor must implement. For TVM, provide a packed function for each `tisa.*` symbol. It takes the inputs followed by the output tensor and writes into that output. For Torch, register a custom operator for each `tisa::*` symbol. It takes the inputs and returns the output tensor. The vendor registers those functions before loading and executing the model. The demo ends after writing the artifacts.
 
-## Add a vendor
+## Supply an accelerator implementation
 
-Implement `prepare(record, goal)`. It receives the typed pattern graph and canonical portable `GoalDefinition`. Return `None` when unsupported, or return a `tisa_adapter.runtime.Kernel` containing a schedule implementing that goal and a synchronous `run(arrays)` callback. The callback receives ordered, compact NumPy input buffers and must return one NumPy output with the declared shape and dtype.
+Pass a function to `install()`. The function receives a portable `GoalDefinition` and returns a `Kernel` for any goal it can execute. For an accelerator with an existing schedule and launcher, the entire implementation can be a lookup.
 
-The shared runtime verifies the schedule before enabling its call. A wrong contract or invalid schedule raises an error. An inapplicable or inconclusive schedule uses framework fallback. Verification covers every valid input at the generated shape under the vendor instruction semantics. The C lowering and device conformance are also exercised by execution tests.
+```python
+from tisa_adapter import Kernel
 
-See [the Gemmini vendor](src/tisa_adapter/gemmini.py) for an implementation. Its composite ISA describes the scalar host operations and Gemmini product calls used by the executable. It generates one candidate schedule per contract and supplies a synchronous launcher. The compiler registrations have no Gemmini dependencies.
+kernels = {matmul_schedule.goal.name: Kernel(schedule=matmul_schedule, run=launch_matmul)}
+
+def implementation(goal):
+    return kernels.get(goal.name)
+```
+
+`launch_matmul(arrays)` receives ordered, contiguous NumPy input tensors and returns the output with the goal's declared shape and dtype. Use `Kernel(schedule=matmul_schedule)` to emit an external call for the vendor to bind later. Return `None` from `implementation` for goals the accelerator does not support.
+
+The shared runtime verifies the schedule before enabling its call. A wrong contract or invalid schedule raises an error. An inapplicable or inconclusive schedule uses framework fallback. Verification covers every valid input at the generated shape under the vendor instruction semantics.
+
+The demo uses [`create_reference_implementation(graphs, work_dir=...)`](examples/reference_schedule.py) to check compilation for any supported concrete pattern. It expresses the graph as one abstract instruction with input and output banks sized and typed from the graph. The saved schedules describe tensor semantics for verification. Vendors supply their own schedules and external kernels for deployment.
 
 ## Supported patterns and fallback
 
-The first version supports pure, single-output DAGs built from rank-two `torch.matmul`, rank-four NCHW/OIHW `torch.nn.functional.conv2d`, tensor `torch.add` (also `+`), and `torch.relu`. Convolution supports no built-in bias, unit stride and dilation, zero padding and one group. Express bias as a separate broadcast add. Signatures have fixed positive shapes and signed `int8` or `int32` dtypes. The reference Gemmini vendor supports patterns containing matmul or convolution with `int8` tensors up to 64 elements per tensor. Choose another signature or vendor implementation to extend those limits.
+Patterns support pure, single-output DAGs built from `ops.matmul`, `ops.nn.conv2d`, `ops.add`, and `ops.nn.relu`. Matmul accepts matrices and batched matrices with per-batch or shared weights. Convolution uses NCHW inputs, OIHW weights, unit stride and dilation, zero padding, and one group. Express bias as a separate broadcast add. Compiler registrations and the reference schedules require fixed positive shapes and signed `int8` or `int32` dtypes.
 
 Compiler matching checks types, shapes and semantic attributes. Unmatched operators and missing vendor schedules use the original framework path. Larger patterns have priority. A shared intermediate prevents replacing a region that would remove an observable value. If an unavailable larger pattern contains a registered shorter one, that shorter pattern can still be delegated. Add new combinations of supported operators through pattern declarations. Additional Torch spellings, operators and attributes require extending the shared operator rules and their compiler mappings.
 
@@ -88,4 +109,4 @@ uv run --project integrations/tisa_adapter --locked --python 3.11 --group dev \
   python -m pytest -q integrations/tisa_adapter/tests
 ```
 
-Host tests verify generated schedules against their goals, then exercise both compiler adapters with a reference vendor. They include integer overflow, multiple registrations, partial shapes, missing schedules, overlapping patterns and shared intermediates. The Gemmini demo above separately checks real accelerator execution. [Implementation plan](../PLAN.md)
+Host tests verify generated schedules against their goals, then exercise both compiler adapters with a reference implementation. They include integer overflow, multiple registrations, partial shapes, missing schedules, overlapping patterns and shared intermediates. [Implementation plan](../PLAN.md)

@@ -5,10 +5,11 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from pprint import pformat
 from tempfile import TemporaryDirectory
+from types import ModuleType
 
 from ..graph import TensorGraph
 from ..graph.records import compiler_pattern_records
-from ..runtime import Bundle
+from ..runtime import Bundle, goal_for_record
 
 
 class Adapter(ABC):
@@ -20,16 +21,25 @@ class Adapter(ABC):
         )
 
     @classmethod
-    def generate(cls, graphs: Iterable[TensorGraph], *, path: str | Path) -> Path:
-        """Write a registration module containing the supplied concrete patterns."""
+    def generate(
+        cls,
+        graphs: Iterable[TensorGraph],
+        *,
+        path: str | Path,
+        goals: ModuleType | None = None,
+    ) -> Path:
+        """Write a registration module, checking supplied goals against its patterns."""
         records = compiler_pattern_records(graphs)
+        if goals is not None:
+            for record in records:
+                goal_for_record(goals, record)
         source = (
             "from pathlib import Path\n\n"
             f"from {cls.__module__} import {cls.__name__}\n"
             "from tisa_adapter.runtime import Bundle\n\n"
             f"PATTERNS = {pformat(records, sort_dicts=False)}\n\n\n"
-            "def install(vendor):\n"
-            "    bundle = Bundle(Path(__file__).parent, vendor, records=PATTERNS)\n"
+            "def install(implementation):\n"
+            "    bundle = Bundle(Path(__file__).parent, implementation, records=PATTERNS)\n"
             f"    return {cls.__name__}(bundle).install()\n"
         )
         path = Path(path)

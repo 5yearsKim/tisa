@@ -1,6 +1,7 @@
 """Check symbolic goal generation, arithmetic, and ISA registration."""
 
 import sys
+from dataclasses import replace
 from importlib import import_module
 from types import ModuleType
 
@@ -11,7 +12,7 @@ from tisa_adapter import (
     GraphPattern,
     TensorGraph,
     TensorSpec,
-    generate,
+    generate_bundle,
     generate_goals,
     load_module,
 )
@@ -105,10 +106,12 @@ def test_fused_convolution_has_same_arithmetic_in_both_goal_formats(
         weight=TensorSpec(tuple(weight.shape)),
         bias=TensorSpec(tuple(bias.shape), "int32"),
     )
-    generated = generate(
-        [torch_conv_bias_relu], [concrete_inputs], ["torch"], tmp_path / "portable"
+    generated = generate_bundle(
+        [TensorGraph(replace(pattern, inputs=concrete_inputs))],
+        compilers=["torch"],
+        output_dir=tmp_path / "portable",
     )
-    portable = load_module(generated / "goals.py").torch_conv_bias_relu
+    portable = load_module(generated / "goals.py").conv_bias_relu
 
     values = GoalEvaluation(
         Simulation({}),

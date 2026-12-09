@@ -1,19 +1,19 @@
 """Generate TISA goals and compiler adapters from typed patterns."""
 
-from .generate import generate, generate_bundle
+from .generate import generate_bundle, generate_portable_goals
 from .goal_generator import GoalGenerator, generate_goals
 from .graph import GraphPattern, TensorGraph, TensorSpec
-from .patterns import pattern
-from .runtime import load_module
+from .runtime import Implementation, Kernel, load_module
 
 __all__ = [
     "GoalGenerator",
     "GraphPattern",
+    "Implementation",
+    "Kernel",
     "TensorGraph",
     "TensorSpec",
-    "generate",
     "generate_bundle",
     "generate_goals",
+    "generate_portable_goals",
     "load_module",
-    "pattern",
 ]

@@ -1,4 +1,4 @@
-"""Scalar source emission shared by goals and concrete vendor kernels."""
+"""Scalar TISA expressions shared by goals and schedule proofs."""
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass

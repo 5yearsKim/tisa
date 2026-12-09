@@ -3,8 +3,6 @@
 from dataclasses import dataclass
 from keyword import iskeyword
 
-import torch
-
 from tisa.utils import validate_identifier
 
 
@@ -21,8 +19,3 @@ class TensorSpec:
                 validate_identifier(size)
             elif type(size) is not int or size <= 0:
                 raise ValueError("expected positive integers or named dimensions")
-
-    def empty(self) -> torch.Tensor:
-        if any(isinstance(size, str) for size in self.shape):
-            raise ValueError("Torch pattern capture requires concrete input shapes")
-        return torch.zeros(self.shape, dtype=getattr(torch, self.dtype))

@@ -2,10 +2,10 @@
 name = "tisa_adapter"
 version = "0.1.0"
 requires-python = ">=3.11,<3.14"
-dependencies = ["torch==2.15.0", "apache-tvm==0.27.0.post1", "numpy", "tisa-gemmini-example==0.1.0"]
+dependencies = ["torch==2.15.0", "apache-tvm==0.27.0.post1", "numpy", "tisa-dsl==0.1.0"]
 
 [tool.uv.sources]
-tisa-gemmini-example = { path = "../../examples", editable = true }
+tisa-dsl = { path = "../..", editable = true }
 torch = { index = "pytorch-cpu" }
 
 [[tool.uv.index]]
@@ -14,7 +14,10 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [dependency-groups]
-dev = ["pytest>=8,<10"]
+dev = [
+    "pytest>=8,<10",
+    "ruff>=0.17.6",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -23,5 +26,14 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/tisa_adapter"]
 
-[project.scripts]
-tisa_adapter = "tisa_adapter.demo:main"
+[tool.ruff]
+include = ["src/**/*.py", "examples/**/*.py"]
+
+[tool.ruff.lint]
+select = ["ANN", "I"]
+ignore = [
+    "ANN401",  # Allow typing.Any
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["../.."]

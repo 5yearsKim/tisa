@@ -1,8 +1,8 @@
-"""Reconstruct tensor graphs from generated compiler bundle records."""
+"""Build concrete matcher records for compiler bundles."""
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from keyword import iskeyword
 
 from tisa.utils import validate_identifier
@@ -12,11 +12,9 @@ from ..ops.matmul import Matmul
 from ..ops.nn.conv2d import CONV2D_ATTRIBUTES, Conv2d
 from ..ops.nn.relu import Relu
 from .graph import TensorGraph
-from .node import InputNode, TensorNode
-from .spec import TensorSpec
+from .node import InputNode
 
-OPERATIONS = {"add": Add, "conv2d": Conv2d, "matmul": Matmul, "relu": Relu}
-OPERATION_NAMES = {operator: name for name, operator in OPERATIONS.items()}
+OPERATION_NAMES = {Add: "add", Conv2d: "conv2d", Matmul: "matmul", Relu: "relu"}
 
 
 def pattern_record(name: str, nodes: list[dict], output: str) -> dict:
@@ -72,38 +70,3 @@ def compiler_pattern_records(graphs: Iterable[TensorGraph]) -> list[dict]:
     ):
         raise ValueError("provide unique Python pattern names")
     return records
-
-
-def record_input(node: dict) -> InputNode:
-    """Describe a tensor slot from a generated bundle's pattern record."""
-    return InputNode(
-        name=node["name"], spec=TensorSpec(tuple(node["shape"]), node["dtype"])
-    )
-
-
-def record_operation(node: dict, values: Mapping[str, TensorNode]) -> TensorNode:
-    """Build the shared operator node for one recorded operation."""
-    operator = OPERATIONS[node["op"]]
-    result = operator(*(values[name] for name in node["inputs"]))
-    if result.spec != TensorSpec(tuple(node["shape"]), node["dtype"]):
-        raise ValueError(
-            f"{node['name']}: operator result disagrees with the recorded tensor type"
-        )
-    return result
-
-
-def convert_record_to_graph(record: dict) -> TensorGraph:
-    """Reconstruct a tensor graph from a concrete Torch pattern record."""
-    inputs = {}
-    values = {}
-    for node in record["nodes"]:
-        name = node["name"]
-        if node["op"] == "input":
-            value = record_input(node)
-            inputs[name] = value
-        else:
-            value = record_operation(node, values)
-        values[name] = value
-    return TensorGraph.from_nodes(
-        record["name"], inputs, values[record["output"]], named_nodes=values
-    )

@@ -3,7 +3,6 @@
 import inspect
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Self
 
 from .node import InputNode, TensorNode
 from .spec import TensorSpec
@@ -47,62 +46,18 @@ class TensorGraph:
             root = pattern.graph(*args, **kwargs)
         except (TypeError, ValueError) as error:
             raise ValueError(f"{pattern.name}: {error}") from error
-        self._set_nodes(pattern.name, inputs, root)
-
-    @classmethod
-    def from_nodes(
-        cls,
-        name: str,
-        inputs: Mapping[str, InputNode],
-        root: TensorNode,
-        *,
-        named_nodes: Mapping[str, TensorNode] | None = None,
-    ) -> Self:
-        """Build a graph from nodes that have already been constructed."""
-        graph = cls.__new__(cls)
-        graph._set_nodes(name, inputs, root, named_nodes=named_nodes)
-        return graph
-
-    def _set_nodes(
-        self,
-        name: str,
-        inputs: Mapping[str, InputNode],
-        root: TensorNode,
-        *,
-        named_nodes: Mapping[str, TensorNode] | None = None,
-    ) -> None:
         if not isinstance(root, TensorNode) or not root.operands:
-            raise ValueError(f"{name}: expected one tensor produced by an operation")
-        if any(
-            not isinstance(node, InputNode) or key != node.name
-            for key, node in inputs.items()
-        ):
-            raise ValueError(f"{name}: graph input names must match their input nodes")
+            raise ValueError(
+                f"{pattern.name}: expected one tensor produced by an operation"
+            )
 
-        self.name = name
-        self.inputs = dict(inputs)
+        self.name = pattern.name
+        self.inputs = inputs
         self.root = root
         ordered = tuple(self.dependencies_first())
         leaves = {node for node in ordered if not node.operands}
         if leaves != set(self.inputs.values()):
-            raise ValueError(f"{name}: graph must use exactly its declared inputs")
-        if named_nodes is not None:
-            seen = set()
-            for node in named_nodes.values():
-                if node in seen or not seen.issuperset(node.operands):
-                    raise ValueError(
-                        f"{name}: named nodes must be unique and in dependency order"
-                    )
-                seen.add(node)
-            inputs_in_order = tuple(
-                (key, node) for key, node in named_nodes.items() if node in leaves
-            )
-            if seen != set(ordered) or inputs_in_order != tuple(self.inputs.items()):
-                raise ValueError(
-                    f"{name}: named nodes must cover the graph and preserve input order"
-                )
-            self.named_nodes = dict(named_nodes)
-            return
+            raise ValueError(f"{self.name}: graph must use exactly its declared inputs")
         self.named_nodes: dict[str, TensorNode] = dict(self.inputs)
         ordinal = 0
         for node in ordered:
