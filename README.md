@@ -270,6 +270,28 @@ schedule_verifier = tisa.ScheduleVerifier()
 schedule_verifier.verify(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 ```
 
+`verify_all_shapes(schedule)` checks every positive dimension assignment that
+meets the goal and schedule's shape requirements and fits the declared banks.
+It checks all admissible inputs and initial bank states for each shape. The
+goal defines the tensor ranks. A counterexample includes a shape you can pass
+to `verify`, and a schedule with an empty shape domain raises `ValueError`.
+
+The verifier supports symbolic proofs for independent copies and transposes
+and for output-stationary integer matmul with a reset, padded loads, a
+wrapping multiply-accumulate, and a cropped store. The matmul proof checks
+the registered instruction equations and the accumulator's partial dot
+product across the reduction loop, including partial tiles.
+
+For schedules outside those patterns, the verifier proves each admissible
+shape using the concrete-shape verifier. This can be expensive for large
+shape domains. Set `max_shapes` to limit the number of concrete proofs, or use
+`max_shapes=0` to require a symbolic proof. Reaching the limit raises
+`VerificationInconclusive`.
+
+```python
+schedule_verifier.verify_all_shapes(matmul_tiled, max_shapes=0)
+```
+
 Use the same verifier to test a concrete case with supplied integer
 tensors. Each test starts the other bank elements at one.
 

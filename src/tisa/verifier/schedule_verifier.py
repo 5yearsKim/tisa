@@ -16,11 +16,11 @@ from ..schedules.evaluation import (
     place_tensors,
 )
 from ..states.definition import StateFieldType
-from .proof import prove
+from .proof import prove, prove_all_shapes
 
 
 class ScheduleVerifier:
-    """Prove schedules or test them on concrete inputs at a supplied shape."""
+    """Prove schedules over supported shapes or test them on concrete inputs."""
 
     def verify(
         self, schedule: ScheduleDefinition, *, shape: Mapping[str, int] | None = None
@@ -32,6 +32,20 @@ class ScheduleVerifier:
         """
         shape, fields, placements = _prepare(schedule, shape)
         prove(schedule, shape, fields, placements)
+        return True
+
+    def verify_all_shapes(
+        self, schedule: ScheduleDefinition, *, max_shapes: int | None = None
+    ) -> bool:
+        """Prove the goal over every shape supported by the schedule and its banks.
+
+        Try a symbolic proof first, then prove each admissible concrete shape
+        when needed. Limit the latter with max_shapes, or set it to zero to
+        require a symbolic proof. A violation identifies its concrete shape.
+        """
+        if max_shapes is not None and (type(max_shapes) is not int or max_shapes < 0):
+            raise ValueError("max_shapes must be a nonnegative integer")
+        prove_all_shapes(schedule, _fields(schedule), max_shapes)
         return True
 
     def test(
@@ -70,13 +84,17 @@ class ScheduleVerifier:
 def _prepare(
     schedule: ScheduleDefinition, shape: Mapping[str, int] | None
 ) -> tuple[dict[str, int], Mapping[str, StateFieldType], dict[str, PlacedTensor]]:
+    fields = _fields(schedule)
+    shape = {} if shape is None else dict(shape)
+    return shape, fields, place_tensors(schedule, shape, fields)
+
+
+def _fields(schedule: ScheduleDefinition) -> Mapping[str, StateFieldType]:
     if not isinstance(schedule, ScheduleDefinition) or not isinstance(
         schedule.isa.state, type
     ):
         raise ValueError("expected a schedule with a Python state layout")
-    fields = schedule.isa.state.__tisa_fields__
-    shape = {} if shape is None else dict(shape)
-    return shape, fields, place_tensors(schedule, shape, fields)
+    return schedule.isa.state.__tisa_fields__
 
 
 def _load_inputs(

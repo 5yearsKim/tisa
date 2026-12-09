@@ -3,10 +3,22 @@
 from collections.abc import Mapping
 from math import prod
 
+from ..dtype import FloatingType
 from ..goals.evaluation import GoalEvaluation
 from ..schedules.definition import ScheduleDefinition
-from ..schedules.evaluation import PlacedTensor, TileSlot, expand_schedule
+from ..schedules.evaluation import (
+    GoalShapeNotApplicable,
+    PlacedTensor,
+    ScheduleNotApplicable,
+    TileSlot,
+    expand_schedule,
+    place_tensors,
+)
 from ..states.definition import StateFieldType
+from .matmul import MatmulProof
+from .pointwise import PointwiseProof
+from .shape_domain import ShapeDomain
+from .shape_proof import ShapeProofFailure
 from .symbolic_execution import SymbolicExecution, VerificationInconclusive
 
 
@@ -67,3 +79,56 @@ def prove(
             )
         )
     execution.compare(checks, inputs)
+
+
+def prove_all_shapes(
+    schedule: ScheduleDefinition,
+    fields: Mapping[str, StateFieldType],
+    max_shapes: int | None,
+) -> None:
+    if any(isinstance(field.dtype, FloatingType) for field in fields.values()):
+        raise VerificationInconclusive(
+            "symbolic verification of floating-point state is unavailable"
+        )
+    domain = ShapeDomain(schedule, fields)
+    witness = None
+    reasons = []
+    for backend in (PointwiseProof, MatmulProof):
+        try:
+            backend(schedule, fields, domain).prove()
+            return
+        except ShapeProofFailure as error:
+            witness = error.shape
+            reasons.append("symbolic proof obligations need concrete verification")
+        except VerificationInconclusive as error:
+            reasons.append(str(error))
+
+    checked = 0
+
+    def check(shape: dict[str, int]) -> None:
+        nonlocal checked
+        try:
+            placements = place_tensors(schedule, shape, fields)
+        except (GoalShapeNotApplicable, ScheduleNotApplicable):
+            return
+        except (ArithmeticError, ValueError) as error:
+            raise ValueError(f"shape={shape}: {error}") from error
+        if max_shapes is not None and checked >= max_shapes:
+            raise VerificationInconclusive(
+                f"concrete shape limit ({max_shapes}) reached: {', '.join(reasons)}"
+            )
+        try:
+            prove(schedule, shape, fields, placements)
+        except ValueError as error:
+            raise ValueError(f"shape={shape}: {error}") from error
+        except RuntimeError as error:
+            raise VerificationInconclusive(f"shape={shape}: {error}") from error
+        checked += 1
+
+    if witness is not None:
+        check(witness)
+    for shape in domain.shapes():
+        if shape != witness:
+            check(shape)
+    if checked == 0:
+        raise ValueError(f"schedule {schedule.name!r} has no admissible shapes")
