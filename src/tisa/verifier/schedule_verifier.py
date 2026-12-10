@@ -14,7 +14,8 @@ from ..schedules.evaluation import (
     PlacedTensor,
     place_tensors,
 )
-from .proof import prove, prove_all_shapes
+from .proof import prove
+from .symbolic import prove_symbolic
 
 
 class ScheduleVerifier:
@@ -25,25 +26,21 @@ class ScheduleVerifier:
         schedule: ScheduleDefinition,
         *,
         shape: Mapping[str, int] | None = None,
-        max_shapes: int | None = None,
     ) -> bool:
         """Prove correctness at the given shape or across all admissible shapes.
 
-        With shape=None, try a symbolic proof before enumerating shapes when
-        the goal has shape parameters. max_shapes caps that enumeration, and
-        zero requires a symbolic proof in that case.
+        With shape=None, goals with shape parameters use symbolic execution.
+        Supply a shape to explicitly use the fixed-shape executor.
 
         Returns True on proof, raises ValueError for a violation, and raises
         VerificationInconclusive if the proof cannot be completed.
         """
-        if max_shapes is not None and (type(max_shapes) is not int or max_shapes < 0):
-            raise ValueError("max_shapes must be a nonnegative integer")
         if not isinstance(schedule, ScheduleDefinition) or not isinstance(
             schedule.isa.state, type
         ):
             raise ValueError("expected a schedule with a Python state layout")
         if shape is None and schedule.goal.dimensions:
-            prove_all_shapes(schedule, max_shapes)
+            prove_symbolic(schedule)
         else:
             prove(schedule, {} if shape is None else dict(shape))
         return True

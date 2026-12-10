@@ -255,43 +255,44 @@ bounds can remain symbolic. [Portable goal](src/tisa/goals/library/matmul.py) ·
 [Gemmini goal](examples/gemmini/goal.py) ·
 [Gemmini schedules](examples/gemmini/schedule.py)
 
-Create a `tisa.ScheduleVerifier` and pass the schedule to `verify`. By default,
-`verify` covers every positive dimension assignment that meets the goal and
-schedule's shape requirements and fits the declared banks. Pass `shape=` to
-check one concrete shape. The proof covers every valid input and initial bank
-state at each shape in scope. It returns `True` on proof, raises `ValueError`
-for invalid operations, a counterexample, or an empty shape domain, and raises
-`VerificationInconclusive` if the proof cannot be completed. Each solver query
-has a five-second timeout.
+Create a `tisa.ScheduleVerifier` and pass the schedule to `verify`.
+For a goal with shape parameters, omitting `shape` asks for a symbolic proof
+over every positive dimension assignment that meets the goal and schedule
+requirements and fits the declared banks. Supplying `shape` selects the
+fixed-shape executor. Goals with fixed dimensions also use that executor.
+The proof covers every legal input and initial bank state in scope.
 
 ```python
 import tisa
 from examples.sample.schedule import matmul_tiled
 
 schedule_verifier = tisa.ScheduleVerifier()
-schedule_verifier.verify(matmul_tiled)
 schedule_verifier.verify(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 ```
 
-When verifying a schedule with shape parameters across its full domain, a
-counterexample includes a concrete shape you can pass to `verify` to replay it.
+The symbolic verifier lowers the schedule and ISA equations to ordered writes.
+It resolves reads to the last preceding write at the same address. For copies,
+it compares the recovered input elements with the goal. For wrapping sums of
+products, it traces contributions from the final store back to the last reset
+and compares the contributing input pairs for each output. A missing or extra
+pair produces a counterexample with a shape and one-hot inputs. You can replay
+these inputs with `test`.
 
-The verifier supports symbolic proofs for independent copies and transposes
-and for output-stationary integer matmul with a reset, padded loads, a
-wrapping multiply-accumulate, and a cropped store. The matmul proof checks
-the registered instruction equations and the accumulator's partial dot
-product across the reduction loop, including partial tiles.
+The symbolic fragment requires linear integer shape constraints and addresses,
+constant loop steps, immutable inputs, and writes confined to outputs and
+declared scratch. Scratch operands must come from direct input loads or zero
+padding. Reductions require one reaching zero initialization, same-width
+wrapping accumulation, and unique input pairs per output. Pair uniqueness makes
+the comparison exact because setting just the two elements of a differing pair
+to one isolates its contribution. Tiling and traversal order follow from the
+lowered events.
 
-If the symbolic proof cannot establish correctness, the verifier falls back
-to proving each admissible shape. This can be expensive for large shape
-domains. Set `max_shapes` to limit the number of fallback proofs, or use
-`max_shapes=0` to disable enumeration. Reaching the limit raises
-`VerificationInconclusive`. A goal with zero shape parameters goes directly to
-its single proof.
-
-```python
-schedule_verifier.verify(matmul_tiled, max_shapes=0)
-```
+A successful proof returns `True`. An invalid operation, empty shape domain,
+or established counterexample raises `ValueError`. Unsupported schedules and
+solver timeouts raise `VerificationInconclusive`. Symbolic verification uses
+quantified linear integer arithmetic with a five-second timeout per query.
+For a layout with a product of symbolic dimensions or strides, such as the
+fully symbolic sample matmul, pass a concrete `shape` as above.
 
 Use the same verifier to test a concrete case with supplied integer
 tensors. Each test starts the other bank elements at one.

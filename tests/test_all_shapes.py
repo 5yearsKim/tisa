@@ -1,19 +1,18 @@
 """Schedule verification over all admissible dimension assignments."""
 
+import ast
 import re
 import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-import z3
-
 import tisa
 from examples.gemmini.schedule import matmul_weight_stationary
+from examples.sample.instructions import sample
 from examples.sample.schedule import matmul_tiled
-from tisa.nodes import Comparison, Constant, Name, TileLiteral
+from tisa.nodes import Binary, Call, Comparison, Constant, Name
 from tisa.schedules.definition import Invocation
 from tisa.verifier import VerificationInconclusive
-from tisa.verifier.proof import prove
 
 (N,) = tisa.dims("N")
 
@@ -71,7 +70,7 @@ class AllShapesTest(unittest.TestCase):
         self.verifier = tisa.ScheduleVerifier()
 
     def test_rank_five_transpose_uses_a_symbolic_proof(self):
-        self.assertTrue(self.verifier.verify(transpose_schedule, max_shapes=0))
+        self.assertTrue(self.verifier.verify(transpose_schedule))
         for n in range(1, 5):
             self.assertTrue(self.verifier.verify(transpose_schedule, shape={"N": n}))
 
@@ -81,7 +80,7 @@ class AllShapesTest(unittest.TestCase):
             transpose_schedule.unroll(region="rows", factor=3),
             transpose_schedule.reorder(region="rows", order=("j", "i")),
         ):
-            self.assertTrue(self.verifier.verify(schedule, max_shapes=0))
+            self.assertTrue(self.verifier.verify(schedule))
 
     def test_counterexample_shape_can_be_replayed(self):
         self.assertTrue(self.verifier.verify(plain_copy, shape={"N": 1}))
@@ -95,19 +94,16 @@ class AllShapesTest(unittest.TestCase):
     def test_missing_output_and_unsafe_writes(self):
         with self.assertRaisesRegex(ValueError, r"shape=.*unwritten"):
             self.verifier.verify(replace(transpose_schedule, body=()))
-        for target, error in (
-            (32, "operands must satisfy"),
-            (0, r"counterexample at \$bank\[0\]"),
-        ):
-            invalid = Invocation("move_cell", (Constant(target), Constant(1)))
-            broken = replace(
-                transpose_schedule, body=(*transpose_schedule.body, invalid)
+        invalid = Invocation("move_cell", (Constant(32), Constant(1)))
+        with self.assertRaisesRegex(ValueError, "shape=.*operands must satisfy"):
+            self.verifier.verify(
+                replace(transpose_schedule, body=(*transpose_schedule.body, invalid))
             )
-            with (
-                self.subTest(target=target),
-                self.assertRaisesRegex(ValueError, f"shape=.*{error}"),
-            ):
-                self.verifier.verify(broken)
+        protected = Invocation("move_cell", (Constant(0), Constant(1)))
+        with self.assertRaisesRegex(VerificationInconclusive, "declared scratch"):
+            self.verifier.verify(
+                replace(transpose_schedule, body=(*transpose_schedule.body, protected))
+            )
 
     def test_no_admissible_shapes(self):
         impossible = replace(
@@ -116,64 +112,230 @@ class AllShapesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no admissible shapes"):
             self.verifier.verify(impossible)
 
-    def test_tiled_matmul_uses_a_symbolic_reduction_proof(self):
-        with patch("tisa.verifier.shape_proof.z3.Solver", wraps=z3.Solver) as solver:
-            self.assertTrue(self.verifier.verify(matmul_tiled, max_shapes=0))
-            self.assertEqual(solver.call_count, 1)
-        for shape in ({"M": 3, "K": 3, "N": 3}, {"M": 2, "K": 17, "N": 1}):
-            self.assertTrue(self.verifier.verify(matmul_tiled, shape=shape))
+    def test_nonlinear_layouts_require_an_explicit_shape(self):
+        for schedule in (matmul_tiled, matmul_weight_stationary):
+            with (
+                self.subTest(schedule=schedule.name),
+                patch(
+                    "tisa.verifier.schedule_verifier.prove",
+                    side_effect=AssertionError("fixed-shape proof"),
+                ),
+                self.assertRaisesRegex(
+                    VerificationInconclusive, "linear integer arithmetic"
+                ),
+            ):
+                self.verifier.verify(schedule)
+            self.assertTrue(
+                self.verifier.verify(schedule, shape={"M": 3, "K": 3, "N": 3})
+            )
 
-    def test_symbolic_matmul_finds_a_broken_reduction_tail(self):
-        prefix, rows = matmul_tiled.body[:-1], matmul_tiled.body[-1]
-        row_info, columns = rows.body
-        col_info, reset, reduction, store = columns.body
-        depth, *calls = reduction.body
-        full_tiles = replace(
-            reduction, body=(replace(depth, value=Constant(2)), *calls)
-        )
-        columns = replace(columns, body=(col_info, reset, full_tiles, store))
-        broken = replace(
-            matmul_tiled, body=(*prefix, replace(rows, body=(row_info, columns)))
-        )
-        with self.assertRaisesRegex(ValueError, r"shape=\{.*\}.*counterexample"):
-            self.verifier.verify(broken, max_shapes=1)
 
-    def test_symbolic_matmul_checks_the_instruction_equations(self):
-        definitions = matmul_tiled.isa._instructions
-        mma = definitions["mma"]
-        [(target, result)] = mma.equations
-        changed = replace(
-            mma, equations=[(target, replace(result, overflow="saturate"))]
-        )
-        with (
-            patch.dict(definitions, {"mma": changed}),
-            self.assertRaisesRegex(VerificationInconclusive, "a wrapping update"),
+(M,) = tisa.dims("M")
+
+
+@sample.goal
+def affine_matmul(A: tisa.i8[M, 2], B: tisa.i8[2, 2], *, C: tisa.i32[M, 2]):
+    for i in range(M):
+        for j in range(2):
+            tisa.ensure(
+                C[i, j]
+                == tisa.cast(sum(A[i, k] * B[k, j] for k in range(2)), dtype=C.dtype)
+            )
+
+
+@sample.schedule(implements=affine_matmul)
+def affine_tiles(A, B, *, C):
+    m, _ = A.shape
+    s = tisa.get_state()
+    tisa.place(A, B, in_bank=s.host_i8)
+    tisa.place(C, in_bank=s.host_i32)
+    a, b, acc = s.spad[0], s.spad[1], s.acc[0]
+    tisa.may_overwrite(a, b, acc)
+    sample.load(b, tisa.base(B), 2, 2, 2)
+    for row in range(0, m, 2):
+        rows = min(2, m - row)
+        sample.load(a, tisa.base(A) + 2 * row, 2, rows, 2)
+        sample.zero(acc)
+        sample.mma(acc, a, b)
+        sample.store(acc, tisa.base(C) + 2 * row, 2, rows, 2)
+
+
+class SymbolicContractionTest(unittest.TestCase):
+    def test_output_coordinates_and_loop_carried_scratch(self):
+        verifier = tisa.ScheduleVerifier()
+        with patch(
+            "tisa.verifier.schedule_verifier.prove",
+            side_effect=AssertionError("fixed-shape proof"),
         ):
-            self.verifier.verify(matmul_tiled, max_shapes=0)
+            self.assertTrue(verifier.verify(affine_tiles))
+        for m in (1, 2, 3):
+            self.assertTrue(verifier.verify(affine_tiles, shape={"M": m}))
 
-    def test_symbolic_matmul_requires_an_empty_accumulator_prefix(self):
-        definitions = matmul_tiled.isa._instructions
-        zero = definitions["zero"]
-        [(target, _)] = zero.equations
-        changed = replace(zero, equations=[(target, TileLiteral(((1, 1), (1, 1))))])
-        with (
-            patch.dict(definitions, {"zero": changed}),
-            self.assertRaisesRegex(ValueError, r"shape=\{.*\}.*counterexample"),
-        ):
-            self.verifier.verify(matmul_tiled, max_shapes=1)
 
-    def test_tiled_matmul_fallback_checks_all_admissible_shapes(self):
-        bounded = replace(
-            matmul_weight_stationary,
-            requirements=tuple(
-                Comparison(Name(dim), "<=", Constant(3)) for dim in ("M", "K", "N")
+(K,) = tisa.dims("K")
+
+
+@tisa.state
+class DotState:
+    memory: tisa.i8[96]
+    scratch: tisa.i8[2, 1, 2]
+    acc: tisa.i32[1]
+    words: tisa.i32[1]
+
+
+dot_isa = tisa.ISA("dot", state=DotState)
+
+
+@dot_isa.instruction
+def load(slot: tisa.u16, start: tisa.u16, count: tisa.u16):
+    tisa.requires(slot < 2, count <= 2, start + count <= 96)
+    s = tisa.get_state()
+    s.scratch.next[slot] = tisa.pad_tile(s.memory[start : start + count], 1, 2)
+
+
+@dot_isa.instruction
+def clear(dst: tisa.u16):
+    tisa.requires(dst < 1)
+    s = tisa.get_state()
+    s.acc.next[dst] = tisa.scalar(0)
+
+
+@dot_isa.instruction
+def update(lhs: tisa.u16, rhs: tisa.u16):
+    tisa.requires(lhs < 2, rhs < 2)
+    s = tisa.get_state()
+    s.acc.next[0] = tisa.cast(
+        s.acc[0] + tisa.dot_int(s.scratch[lhs], s.scratch[rhs]),
+        dtype="i32",
+        overflow="wrap",
+    )
+
+
+@dot_isa.instruction
+def store(dst: tisa.u16):
+    tisa.requires(dst < 1)
+    s = tisa.get_state()
+    s.words.next[dst] = s.acc[0]
+
+
+@tisa.portable_goal("test.symbolic_dot")
+def dot(A: tisa.i8[K], B: tisa.i8[K], *, total: tisa.i32[()]):
+    tisa.ensure(
+        total[()] == tisa.cast(sum(A[i] * B[i] for i in range(K)), dtype=total.dtype)
+    )
+
+
+@dot_isa.schedule(implements=dot)
+def reverse(A, B, *, total):
+    (k,) = A.shape
+    s = tisa.get_state()
+    tisa.place(A, B, in_bank=s.memory)
+    tisa.place(total, in_bank=s.words)
+    tisa.may_overwrite(s.scratch, s.acc)
+    dot_isa.clear(0)
+    for i in range(k - 1, -1, -1):
+        dot_isa.load(0, tisa.base(A) + i, 1)
+        dot_isa.load(1, tisa.base(B) + i, 1)
+        dot_isa.update(0, 1)
+    dot_isa.store(tisa.base(total))
+
+
+@dot_isa.schedule(implements=dot)
+def tiled(A, B, *, total):
+    (k,) = A.shape
+    s = tisa.get_state()
+    tisa.place(A, B, in_bank=s.memory)
+    tisa.place(total, in_bank=s.words)
+    tisa.may_overwrite(s.scratch, s.acc)
+    dot_isa.clear(0)
+    for i in tisa.named(range(0, k, 2), "tiles"):
+        count = min(2, k - i)
+        dot_isa.load(0, tisa.base(A) + i, count)
+        dot_isa.load(1, tisa.base(B) + i, count)
+        dot_isa.update(1, 0)
+    dot_isa.store(tisa.base(total))
+
+
+class SymbolicDotTest(unittest.TestCase):
+    def setUp(self):
+        self.verifier = tisa.ScheduleVerifier()
+
+    def test_dot_with_symbolic_shape_and_reused_scratch(self):
+        loop, store = reverse.body[-2:]
+        forward = replace(
+            reverse,
+            name="forward",
+            body=(
+                *reverse.body[:-2],
+                replace(loop, start=Constant(0), stop=Name("K"), step=Constant(1)),
+                store,
             ),
         )
-        with patch("tisa.verifier.proof.prove", wraps=prove) as concrete_proof:
-            self.assertTrue(self.verifier.verify(bounded, shape=None, max_shapes=27))
-            self.assertEqual(concrete_proof.call_count, 27)
-        with self.assertRaisesRegex(VerificationInconclusive, "concrete shape limit"):
-            self.verifier.verify(bounded, max_shapes=1)
+        for schedule in (forward, reverse, tiled):
+            with (
+                self.subTest(schedule=schedule.name),
+                patch(
+                    "tisa.verifier.schedule_verifier.prove",
+                    side_effect=AssertionError("fixed-shape proof"),
+                ),
+            ):
+                self.assertTrue(self.verifier.verify(schedule))
+            for k in (1, 2, 3, 5):
+                self.assertTrue(self.verifier.verify(schedule, shape={"K": k}))
+
+    def assert_counterexample_replays(self, schedule):
+        with self.assertRaisesRegex(ValueError, "counterexample at total") as result:
+            self.verifier.verify(schedule)
+        shape, inputs = re.search(
+            r"shape=(\{.*?\}).*inputs=(\{.*\})", str(result.exception)
+        ).groups()
+        with self.assertRaisesRegex(ValueError, "violates"):
+            self.verifier.test(
+                schedule, shape=ast.literal_eval(shape), inputs=ast.literal_eval(inputs)
+            )
+
+    def test_stale_weight(self):
+        loop, store = reverse.body[-2:]
+        load_a, load_b, mac = loop.body
+        slot, _, count = load_b.operands
+        last_weight = Binary(
+            Call("base", (Name("B"),)), "+", Binary(Name("K"), "-", Constant(1))
+        )
+        load_b = replace(load_b, operands=(slot, last_weight, count))
+        stale = replace(
+            reverse,
+            body=(*reverse.body[:-2], load_b, replace(loop, body=(load_a, mac)), store),
+        )
+        self.assert_counterexample_replays(stale)
+
+    def test_later_reset_discards_earlier_contributions(self):
+        loop, store = reverse.body[-2:]
+        reset = reverse.body[-3]
+        broken = replace(
+            reverse,
+            body=(*reverse.body[:-2], replace(loop, body=(reset, *loop.body)), store),
+        )
+        self.assert_counterexample_replays(broken)
+
+    def test_missing_tail(self):
+        loop, store = tiled.body[-2:]
+        broken = replace(
+            tiled, body=(*tiled.body[:-2], replace(loop, stop=Constant(1)), store)
+        )
+        self.assert_counterexample_replays(broken)
+
+    def test_duplicate_contribution_leaves_fragment(self):
+        loop, store = reverse.body[-2:]
+        broken = replace(
+            reverse,
+            body=(
+                *reverse.body[:-2],
+                replace(loop, body=(*loop.body, loop.body[-1])),
+                store,
+            ),
+        )
+        with self.assertRaisesRegex(VerificationInconclusive, "repeat an input pair"):
+            self.verifier.verify(broken)
 
 
 if __name__ == "__main__":
