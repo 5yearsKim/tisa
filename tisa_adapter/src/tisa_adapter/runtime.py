@@ -12,7 +12,7 @@ import tisa
 from tisa.goals.definition import GoalDefinition
 from tisa.schedules.definition import ScheduleDefinition
 from tisa.schedules.evaluation import ScheduleNotApplicable
-from tisa.verifier.symbolic_execution import VerificationInconclusive
+from tisa.verifier import VerificationInconclusive
 
 
 def load_module(path: str | Path) -> ModuleType:

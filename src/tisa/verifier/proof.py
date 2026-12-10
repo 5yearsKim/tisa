@@ -4,39 +4,42 @@ from collections.abc import Mapping
 from math import prod
 
 from ..dtype import FloatingType
-from ..goals.evaluation import GoalEvaluation
+from ..goals.definition import GoalShapeNotApplicable
+from ..goals.evaluation import read_outputs
 from ..schedules.definition import ScheduleDefinition
 from ..schedules.evaluation import (
-    GoalShapeNotApplicable,
     PlacedTensor,
     ScheduleNotApplicable,
     TileSlot,
-    expand_schedule,
     place_tensors,
 )
-from ..states.definition import StateFieldType
 from .matmul import MatmulProof
 from .pointwise import PointwiseProof
 from .shape_domain import ShapeDomain
 from .shape_proof import ShapeProofFailure
-from .symbolic_execution import SymbolicExecution, VerificationInconclusive
+from .symbolic_executor import SymbolicExecutor, VerificationInconclusive
 
 
 def prove(
     schedule: ScheduleDefinition,
     shape: Mapping[str, int],
-    fields: Mapping[str, StateFieldType],
-    placements: Mapping[str, PlacedTensor],
+    *,
+    placements: Mapping[str, PlacedTensor] | None = None,
 ) -> None:
-    execution = SymbolicExecution(fields)
+    fields = schedule.isa.state_fields
+    if placements is None:
+        placements = place_tensors(schedule, shape)
+    execution = SymbolicExecutor(fields)
+    simulator = execution.simulator
     goal = schedule.goal
     inputs = {}
     for tensor in goal.inputs:
         region = placements[tensor.name]
         inputs[tensor.name] = region.read(execution.initial[region.bank])
 
-    values = GoalEvaluation(execution, inputs)
-    for _, holds in values.preconditions(goal, shape):
+    for result in goal.evaluate_preconditions(inputs, shape):
+        execution.check_bounds(result.bounds)
+        _, holds = result.value
         execution.assume(holds)
     allowed_writes = set()
 
@@ -54,9 +57,7 @@ def prove(
                 (location, i) for i in range(len(execution.initial[location]))
             )
 
-    steps = expand_schedule(
-        schedule, shape, fields, placements, on_overwrite=allow_overwrite
-    )
+    steps = schedule.expand(shape, placements, on_overwrite=allow_overwrite)
     for step, (name, operands) in enumerate(steps, 1):
         try:
             execution.execute(schedule.isa._instructions[name], operands)
@@ -67,15 +68,19 @@ def prove(
                 f"instruction {step} ({name}): {error}"
             ) from error
 
-    allowed_writes.update(values.read_outputs(goal, placements))
-    checks = list(values.checks(goal, shape))
+    outputs, output_addresses = read_outputs(simulator, goal, placements)
+    allowed_writes.update(output_addresses)
+    checks = []
+    for result in goal.evaluate_postconditions({**inputs, **outputs}, shape):
+        execution.check_bounds(result.bounds)
+        checks.append(result.value)
 
-    for bank, index in sorted(execution.written - allowed_writes):
+    for bank, index in sorted(simulator.written - allowed_writes):
         checks.append(
             (
                 f"${bank}[{index}]",
                 execution.initial[bank][index],
-                execution.banks[bank][index],
+                simulator.banks[bank][index],
             )
         )
     execution.compare(checks, inputs)
@@ -83,19 +88,21 @@ def prove(
 
 def prove_all_shapes(
     schedule: ScheduleDefinition,
-    fields: Mapping[str, StateFieldType],
     max_shapes: int | None,
 ) -> None:
-    if any(isinstance(field.dtype, FloatingType) for field in fields.values()):
+    if any(
+        isinstance(field.dtype, FloatingType)
+        for field in schedule.isa.state_fields.values()
+    ):
         raise VerificationInconclusive(
             "symbolic verification of floating-point state is unavailable"
         )
-    domain = ShapeDomain(schedule, fields)
+    domain = ShapeDomain(schedule)
     witness = None
     reasons = []
     for backend in (PointwiseProof, MatmulProof):
         try:
-            backend(schedule, fields, domain).prove()
+            backend(domain).prove()
             return
         except ShapeProofFailure as error:
             witness = error.shape
@@ -108,7 +115,7 @@ def prove_all_shapes(
     def check(shape: dict[str, int]) -> None:
         nonlocal checked
         try:
-            placements = place_tensors(schedule, shape, fields)
+            placements = place_tensors(schedule, shape)
         except (GoalShapeNotApplicable, ScheduleNotApplicable):
             return
         except (ArithmeticError, ValueError) as error:
@@ -118,7 +125,7 @@ def prove_all_shapes(
                 f"concrete shape limit ({max_shapes}) reached: {', '.join(reasons)}"
             )
         try:
-            prove(schedule, shape, fields, placements)
+            prove(schedule, shape, placements=placements)
         except ValueError as error:
             raise ValueError(f"shape={shape}: {error}") from error
         except RuntimeError as error:

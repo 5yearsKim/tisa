@@ -4,6 +4,8 @@ import unittest
 from dataclasses import replace
 from fractions import Fraction
 
+import z3
+
 import tisa
 from examples.gemmini.goal import conv2d as gemmini_conv2d
 from examples.gemmini.goal import matmul as gemmini_matmul
@@ -11,13 +13,12 @@ from examples.gemmini.hardware_mapping import chip, gemmini_timing, mapping
 from examples.gemmini.instructions import gemmini
 from examples.gemmini.schedule import conv2d_weight_stationary, matmul_weight_stationary
 from examples.sample.goal import matmul as sample_matmul
-from tisa.goals.evaluation import GoalEvaluation, evaluate
+from tisa.goals.evaluation import evaluate
 from tisa.goals.library.conv2d import conv2d
 from tisa.goals.library.matmul import K, M, N, matmul
-from tisa.instructions.simulation import Simulation, check_element, round_float
+from tisa.instructions.simulator import check_element, round_float
 from tisa.nodes import Constant, TensorDType
 from tisa.schedules.definition import Invocation
-from tisa.schedules.evaluation import validate_goal_shape
 from tisa.verifier import VerificationInconclusive
 
 (L,) = tisa.dims("L")
@@ -71,8 +72,9 @@ class GoalCompositionTest(unittest.TestCase):
         def renamed(A: tisa.i8[i], *, C: tisa.i32[i]):
             integer_copy(A, Y=C)
 
-        values = GoalEvaluation(Simulation({}), {"A": [-128, 127], "C": [-128, 127]})
-        checks = list(values.checks(renamed, {"i": 2}))
+        tensors = {"A": [-128, 127], "C": [-128, 127]}
+        results = renamed.evaluate_postconditions(tensors, {"i": 2})
+        checks = (result.value for result in results)
         self.assertEqual(
             [(wanted, got) for _, wanted, got in checks], [(-128, -128), (127, 127)]
         )
@@ -88,8 +90,7 @@ class GoalCompositionTest(unittest.TestCase):
         def float_copy(A: tisa.f64[L], *, C: tisa.f32[L]):
             numeric_copy(A, Y=C)
 
-        values = GoalEvaluation(Simulation({}), {"A": [255]})
-        self.assertEqual(evaluate(narrow.formula, values, {"i": 0}), -1)
+        self.assertEqual(evaluate(narrow.formula, {"A": [255]}, {"i": 0}).value, -1)
         self.assertEqual(float_copy.formula.overflow, "round")
         # A value just above an f32 midpoint must round upward even when a
         # binary64 intermediate would round it back to the midpoint.
@@ -108,11 +109,9 @@ class GoalCompositionTest(unittest.TestCase):
         def float_matmul(A: tisa.f32[1, 3], B: tisa.f32[3, 1], *, C: tisa.f32[1, 1]):
             matmul(A, B, C=C)
 
-        values = GoalEvaluation(
-            Simulation({}),
-            {"A": [[2.0**24, 1.0, -(2.0**24)]], "B": [[1.0], [1.0], [1.0]]},
-        )
-        self.assertEqual(evaluate(float_matmul.formula, values, {"i": 0, "j": 0}), 1.0)
+        inputs = {"A": [[2.0**24, 1.0, -(2.0**24)]], "B": [[1.0], [1.0], [1.0]]}
+        result = evaluate(float_matmul.formula, inputs, {"i": 0, "j": 0})
+        self.assertEqual(result.value, 1.0)
         self.assertEqual(float_matmul.formula.dtype, tisa.f32)
 
     def test_composed_preconditions_and_multiple_outputs(self):
@@ -132,19 +131,21 @@ class GoalCompositionTest(unittest.TestCase):
         def fixed_total(A: tisa.i8[3], *, result: tisa.i32[()], size: tisa.i32[()]):
             positive_total(A, total=result, count=size)
 
-        values = GoalEvaluation(
-            Simulation({}), {"A": [1, 2, 3], "result": 6, "size": 3}
-        )
+        inputs = {"A": [1, 2, 3]}
+        tensors = {**inputs, "result": 6, "size": 3}
+        results = fixed_total.evaluate_postconditions(tensors, {})
+        checks = (result.value for result in results)
         self.assertEqual(
-            [(wanted, got) for _, wanted, got in values.checks(fixed_total, {})],
+            [(wanted, got) for _, wanted, got in checks],
             [(6, 6), (3, 3)],
         )
-        self.assertTrue(
-            all(result for _, result in values.preconditions(fixed_total, {}))
-        )
-        values.tensors["A"] = [-1, 2, 3]
+        predicates = fixed_total.evaluate_preconditions(inputs, {})
+        self.assertTrue(all(result.value[1] for result in predicates))
         self.assertFalse(
-            all(result for _, result in values.preconditions(fixed_total, {}))
+            all(
+                result.value[1]
+                for result in fixed_total.evaluate_preconditions({"A": [-1, 2, 3]}, {})
+            )
         )
         self.assertEqual(str(fixed_total.requirements[0]), "2 <= 3")
 
@@ -269,14 +270,13 @@ class PortableConv2dTest(unittest.TestCase):
         )
         for image, kernel, output in cases:
             with self.subTest(image=image):
-                values = GoalEvaluation(
-                    Simulation({}), {"X": image, "F": kernel, "Y": output}
+                tensors = {"X": image, "F": kernel, "Y": output}
+                checks = (
+                    result.value
+                    for result in integer_conv2d.evaluate_postconditions(tensors, {})
                 )
                 self.assertTrue(
-                    all(
-                        expected == actual
-                        for _, expected, actual in values.checks(integer_conv2d, {})
-                    )
+                    all(expected == actual for _, expected, actual in checks)
                 )
 
     def test_float_outputs_round_after_exact_accumulation(self):
@@ -284,27 +284,23 @@ class PortableConv2dTest(unittest.TestCase):
         def float_conv2d(X: tisa.f32[3, 3], F: tisa.f32[3, 3], *, Y: tisa.f32[1, 1]):
             conv2d(X, F, Y=Y)
 
-        values = GoalEvaluation(
-            Simulation({}),
-            {
-                "X": [[2.0**24, 1.0, -(2.0**24)], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
-                "F": [[1.0] * 3 for _ in range(3)],
-                "Y": [[1.0]],
-            },
-        )
+        tensors = {
+            "X": [[2.0**24, 1.0, -(2.0**24)], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            "F": [[1.0] * 3 for _ in range(3)],
+            "Y": [[1.0]],
+        }
         self.assertEqual(float_conv2d.formula.dtype, tisa.f32)
         self.assertEqual(float_conv2d.formula.overflow, "round")
+        results = float_conv2d.evaluate_postconditions(tensors, {})
+        checks = (result.value for result in results)
         self.assertEqual(
-            [
-                (expected, actual)
-                for _, expected, actual in values.checks(float_conv2d, {})
-            ],
+            [(expected, actual) for _, expected, actual in checks],
             [(1.0, 1.0)],
         )
 
     def test_geometry_and_conversion_policy_are_checked(self):
         with self.assertRaisesRegex(ValueError, "requires"):
-            validate_goal_shape(conv2d, dict(H=2, W=2, K=2, OH=2, OW=1))
+            conv2d.validate_shape(dict(H=2, W=2, K=2, OH=2, OW=1))
         with self.assertRaisesRegex(ValueError, "inconsistent dimension K"):
 
             @tisa.portable_goal("test.nonsquare_conv2d")
@@ -452,6 +448,7 @@ class RelationalGoalTest(unittest.TestCase):
         @tisa.portable_goal("test.select")
         def select(X: tisa.i32[2], pos: tisa.i32[()], *, index: tisa.i32[()], Y: tisa.i32[2]):
             tisa.requires(0 <= pos[()] < 2)
+            tisa.requires(X[pos[()]] >= -8)
             i = index[()]
             tisa.ensure(i == pos[()])
             tisa.ensure(Y[i] == X[i])
@@ -525,6 +522,14 @@ class RelationalGoalTest(unittest.TestCase):
         @tisa.portable_goal("test.pick")
         def pick(X: tisa.i32[2], pos: tisa.i32[()], *, value: tisa.i32[()]):
             tisa.ensure(value[()] == X[pos[()]])
+
+        pos = z3.Int("pos")
+        tensors = {"X": [10, 20], "pos": pos, "value": 20}
+        (result,) = pick.evaluate_postconditions(tensors, {})
+        ((condition, message),) = result.bounds
+        self.assertEqual(message, "goal reads outside X[pos]")
+        invalid = z3.substitute(condition, (pos, z3.IntVal(2)))
+        self.assertTrue(z3.is_false(z3.simplify(invalid)))
 
         @isa.schedule(implements=pick)
         def pick_first(X, pos, *, value):

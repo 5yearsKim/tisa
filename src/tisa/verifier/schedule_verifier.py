@@ -5,17 +5,15 @@ from numbers import Integral, Real
 
 from ..dtype import FloatingType
 from ..goals.definition import Tensor
-from ..goals.evaluation import GoalEvaluation
-from ..instructions.simulation import Simulation, check_element
+from ..goals.evaluation import read_outputs
+from ..instructions.simulator import Simulator, check_element
 from ..nodes import element_name
 from ..schedules.definition import ScheduleDefinition
 from ..schedules.evaluation import (
     NestedTensor,
     PlacedTensor,
-    expand_schedule,
     place_tensors,
 )
-from ..states.definition import StateFieldType
 from .proof import prove, prove_all_shapes
 
 
@@ -23,29 +21,31 @@ class ScheduleVerifier:
     """Prove schedules over supported shapes or test them on concrete inputs."""
 
     def verify(
-        self, schedule: ScheduleDefinition, *, shape: Mapping[str, int] | None = None
+        self,
+        schedule: ScheduleDefinition,
+        *,
+        shape: Mapping[str, int] | None = None,
+        max_shapes: int | None = None,
     ) -> bool:
-        """Prove schedule correctness for all initial states at the given shape.
+        """Prove correctness at the given shape or across all admissible shapes.
+
+        With shape=None, try a symbolic proof before enumerating shapes when
+        the goal has shape parameters. max_shapes caps that enumeration, and
+        zero requires a symbolic proof in that case.
 
         Returns True on proof, raises ValueError for a violation, and raises
-        RuntimeError if Z3 cannot decide the verification condition.
-        """
-        shape, fields, placements = _prepare(schedule, shape)
-        prove(schedule, shape, fields, placements)
-        return True
-
-    def verify_all_shapes(
-        self, schedule: ScheduleDefinition, *, max_shapes: int | None = None
-    ) -> bool:
-        """Prove the goal over every shape supported by the schedule and its banks.
-
-        Try a symbolic proof first, then prove each admissible concrete shape
-        when needed. Limit the latter with max_shapes, or set it to zero to
-        require a symbolic proof. A violation identifies its concrete shape.
+        VerificationInconclusive if the proof cannot be completed.
         """
         if max_shapes is not None and (type(max_shapes) is not int or max_shapes < 0):
             raise ValueError("max_shapes must be a nonnegative integer")
-        prove_all_shapes(schedule, _fields(schedule), max_shapes)
+        if not isinstance(schedule, ScheduleDefinition) or not isinstance(
+            schedule.isa.state, type
+        ):
+            raise ValueError("expected a schedule with a Python state layout")
+        if shape is None and schedule.goal.dimensions:
+            prove_all_shapes(schedule, max_shapes)
+        else:
+            prove(schedule, {} if shape is None else dict(shape))
         return True
 
     def test(
@@ -56,24 +56,30 @@ class ScheduleVerifier:
         shape: Mapping[str, int] | None = None,
     ) -> bool:
         """Run one concrete input case with other bank elements initialized to one."""
-        shape, fields, placements = _prepare(schedule, shape)
+        if not isinstance(schedule, ScheduleDefinition) or not isinstance(
+            schedule.isa.state, type
+        ):
+            raise ValueError("expected a schedule with a Python state layout")
+        shape = {} if shape is None else dict(shape)
+        placements = place_tensors(schedule, shape)
         goal = schedule.goal
-        simulation = Simulation(fields)
-        original = _load_inputs(simulation, goal.inputs, inputs, placements)
-        values = GoalEvaluation(simulation, original)
-        for predicate, holds in values.preconditions(goal, shape):
-            simulation.require(
+        simulator = Simulator(schedule.isa.state_fields)
+        original = _load_inputs(simulator, goal.inputs, inputs, placements)
+        for result in goal.evaluate_preconditions(original, shape):
+            predicate, holds = result.value
+            simulator.require(
                 holds, f"inputs violate {goal.name} precondition {predicate}"
             )
 
-        for name, operands in expand_schedule(schedule, shape, fields, placements):
+        for name, operands in schedule.expand(shape, placements):
             try:
-                simulation.execute(schedule.isa._instructions[name], operands)
+                simulator.execute(schedule.isa._instructions[name], operands)
             except ValueError as error:
                 raise ValueError(f"{schedule.name}: {name}: {error}") from error
 
-        values.read_outputs(goal, placements)
-        for location, expected, actual in values.checks(goal, shape):
+        outputs, _ = read_outputs(simulator, goal, placements)
+        for result in goal.evaluate_postconditions({**original, **outputs}, shape):
+            location, expected, actual = result.value
             if actual != expected:
                 raise ValueError(
                     f"{schedule.name} violates {goal.name} at {location}: expected {expected}, got {actual}"
@@ -81,24 +87,8 @@ class ScheduleVerifier:
         return True
 
 
-def _prepare(
-    schedule: ScheduleDefinition, shape: Mapping[str, int] | None
-) -> tuple[dict[str, int], Mapping[str, StateFieldType], dict[str, PlacedTensor]]:
-    fields = _fields(schedule)
-    shape = {} if shape is None else dict(shape)
-    return shape, fields, place_tensors(schedule, shape, fields)
-
-
-def _fields(schedule: ScheduleDefinition) -> Mapping[str, StateFieldType]:
-    if not isinstance(schedule, ScheduleDefinition) or not isinstance(
-        schedule.isa.state, type
-    ):
-        raise ValueError("expected a schedule with a Python state layout")
-    return schedule.isa.state.__tisa_fields__
-
-
 def _load_inputs(
-    simulation: Simulation,
+    simulator: Simulator,
     tensors: Sequence[Tensor],
     inputs: Mapping[str, object],
     placements: Mapping[str, PlacedTensor],
@@ -112,7 +102,7 @@ def _load_inputs(
     for tensor in tensors:
         region = placements[tensor.name]
         elements = list(_input_elements(tensor, inputs[tensor.name], region.shape))
-        bank = simulation.banks[region.bank]
+        bank = simulator.banks[region.bank]
         bank[region.base : region.base + len(elements)] = elements
         original[tensor.name] = region.read(bank)
     return original

@@ -1,6 +1,6 @@
 """Tensor placements and ordered schedule statements."""
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -8,10 +8,11 @@ from typing import TYPE_CHECKING
 from ..goals.definition import GoalDefinition
 from ..nodes import BankAccess, Binary, Call, Choice, Comparison, Constant, Name
 from ..tile_ir.rules import Rule
-from ..tile_ir.views import Slot, TileName, ViewExpression
+from ..tile_ir.views import Slot, TileName, ViewExpression, argument_view
 
 if TYPE_CHECKING:
     from ..isa import ISA
+    from .evaluation import Operand, PlacedTensor, TileSlot
 
 
 ScalarExpression = Constant | Name | Binary | Call | Choice
@@ -181,6 +182,24 @@ class ScheduleDefinition:
         from .transforms import replace_loop
 
         return replace_loop(self, region, index, rewrite, name=name)
+
+    def expand(
+        self,
+        shape: Mapping[str, int],
+        placements: Mapping[str, "PlacedTensor"],
+        *,
+        on_overwrite: Callable[["str | TileSlot"], None] | None = None,
+    ) -> Iterator[tuple[str, tuple["Operand", ...]]]:
+        """Yield instruction calls with concrete operands for this shape."""
+        from .evaluation import Expansion
+
+        bases = {name: placement.base for name, placement in placements.items()}
+        expansion = Expansion(self, bases, on_overwrite)
+        values = {
+            name: argument_view(self.isa.locations.banks[placement.bank], placement)
+            for name, placement in placements.items()
+        }
+        yield from expansion.expand(self.body, {**shape, **values})
 
     def export(
         self, path: str | Path, *, shape: Mapping[str, int], symbol: str | None = None

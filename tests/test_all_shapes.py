@@ -71,9 +71,7 @@ class AllShapesTest(unittest.TestCase):
         self.verifier = tisa.ScheduleVerifier()
 
     def test_rank_five_transpose_uses_a_symbolic_proof(self):
-        self.assertTrue(
-            self.verifier.verify_all_shapes(transpose_schedule, max_shapes=0)
-        )
+        self.assertTrue(self.verifier.verify(transpose_schedule, max_shapes=0))
         for n in range(1, 5):
             self.assertTrue(self.verifier.verify(transpose_schedule, shape={"N": n}))
 
@@ -83,19 +81,20 @@ class AllShapesTest(unittest.TestCase):
             transpose_schedule.unroll(region="rows", factor=3),
             transpose_schedule.reorder(region="rows", order=("j", "i")),
         ):
-            self.assertTrue(self.verifier.verify_all_shapes(schedule, max_shapes=0))
+            self.assertTrue(self.verifier.verify(schedule, max_shapes=0))
 
     def test_counterexample_shape_can_be_replayed(self):
+        self.assertTrue(self.verifier.verify(plain_copy, shape={"N": 1}))
         message = r"shape=\{'N': ([2-4])\}.*counterexample"
         with self.assertRaisesRegex(ValueError, message) as result:
-            self.verifier.verify_all_shapes(plain_copy)
+            self.verifier.verify(plain_copy)
         n = int(re.search(message, str(result.exception))[1])
         with self.assertRaisesRegex(ValueError, "counterexample"):
             self.verifier.verify(plain_copy, shape={"N": n})
 
     def test_missing_output_and_unsafe_writes(self):
         with self.assertRaisesRegex(ValueError, r"shape=.*unwritten"):
-            self.verifier.verify_all_shapes(replace(transpose_schedule, body=()))
+            self.verifier.verify(replace(transpose_schedule, body=()))
         for target, error in (
             (32, "operands must satisfy"),
             (0, r"counterexample at \$bank\[0\]"),
@@ -108,18 +107,18 @@ class AllShapesTest(unittest.TestCase):
                 self.subTest(target=target),
                 self.assertRaisesRegex(ValueError, f"shape=.*{error}"),
             ):
-                self.verifier.verify_all_shapes(broken)
+                self.verifier.verify(broken)
 
     def test_no_admissible_shapes(self):
         impossible = replace(
             transpose_schedule, requirements=(Comparison(Name("N"), ">", Constant(4)),)
         )
         with self.assertRaisesRegex(ValueError, "no admissible shapes"):
-            self.verifier.verify_all_shapes(impossible)
+            self.verifier.verify(impossible)
 
     def test_tiled_matmul_uses_a_symbolic_reduction_proof(self):
         with patch("tisa.verifier.shape_proof.z3.Solver", wraps=z3.Solver) as solver:
-            self.assertTrue(self.verifier.verify_all_shapes(matmul_tiled, max_shapes=0))
+            self.assertTrue(self.verifier.verify(matmul_tiled, max_shapes=0))
             self.assertEqual(solver.call_count, 1)
         for shape in ({"M": 3, "K": 3, "N": 3}, {"M": 2, "K": 17, "N": 1}):
             self.assertTrue(self.verifier.verify(matmul_tiled, shape=shape))
@@ -137,7 +136,7 @@ class AllShapesTest(unittest.TestCase):
             matmul_tiled, body=(*prefix, replace(rows, body=(row_info, columns)))
         )
         with self.assertRaisesRegex(ValueError, r"shape=\{.*\}.*counterexample"):
-            self.verifier.verify_all_shapes(broken, max_shapes=1)
+            self.verifier.verify(broken, max_shapes=1)
 
     def test_symbolic_matmul_checks_the_instruction_equations(self):
         definitions = matmul_tiled.isa._instructions
@@ -150,7 +149,7 @@ class AllShapesTest(unittest.TestCase):
             patch.dict(definitions, {"mma": changed}),
             self.assertRaisesRegex(VerificationInconclusive, "a wrapping update"),
         ):
-            self.verifier.verify_all_shapes(matmul_tiled, max_shapes=0)
+            self.verifier.verify(matmul_tiled, max_shapes=0)
 
     def test_symbolic_matmul_requires_an_empty_accumulator_prefix(self):
         definitions = matmul_tiled.isa._instructions
@@ -161,7 +160,7 @@ class AllShapesTest(unittest.TestCase):
             patch.dict(definitions, {"zero": changed}),
             self.assertRaisesRegex(ValueError, r"shape=\{.*\}.*counterexample"),
         ):
-            self.verifier.verify_all_shapes(matmul_tiled, max_shapes=1)
+            self.verifier.verify(matmul_tiled, max_shapes=1)
 
     def test_tiled_matmul_fallback_checks_all_admissible_shapes(self):
         bounded = replace(
@@ -171,10 +170,10 @@ class AllShapesTest(unittest.TestCase):
             ),
         )
         with patch("tisa.verifier.proof.prove", wraps=prove) as concrete_proof:
-            self.assertTrue(self.verifier.verify_all_shapes(bounded, max_shapes=27))
+            self.assertTrue(self.verifier.verify(bounded, shape=None, max_shapes=27))
             self.assertEqual(concrete_proof.call_count, 27)
         with self.assertRaisesRegex(VerificationInconclusive, "concrete shape limit"):
-            self.verifier.verify_all_shapes(bounded, max_shapes=1)
+            self.verifier.verify(bounded, max_shapes=1)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from tisa import commands
 from tisa.commands import COMMAND_CONTEXTS, Part
 from tisa.goals.compile import compile_goal
 from tisa.instructions.compile import compile_instruction
-from tisa.instructions.simulation import Simulation
+from tisa.instructions.simulator import Simulator
 from tisa.parser import ParsedFunction, TisaParser
 from tisa.schedules.compile import compile_schedule
 
@@ -153,7 +153,7 @@ class ParserTest(unittest.TestCase):
             ast.dump(instruction_tree.node, include_attributes=True), original
         )
         self.assertIs(schedule.goal, goal)
-        sim = Simulation(sample.state)
+        sim = Simulator(sample.state)
         sim.execute(instruction, [1])
         self.assertEqual(sim.banks["buf"][1], 7)
 
@@ -251,7 +251,7 @@ class ParserTest(unittest.TestCase):
             s.buf.next[i] = tisa.scalar(select(i))
 
         compiled = compile_instruction(sample, "write", TisaParser.parse(write))
-        sim = Simulation(sample.state)
+        sim = Simulator(sample.state)
         for i in (0, 1):
             sim.execute(compiled, [i])
         self.assertEqual(sim.banks["buf"][:2], [6, 4])

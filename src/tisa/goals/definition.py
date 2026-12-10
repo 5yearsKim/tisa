@@ -1,10 +1,13 @@
 """The signature and contract of a Python goal."""
 
+from __future__ import annotations
+
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from itertools import product
 from typing import TYPE_CHECKING
 
+from ..evaluation import ConditionValue, ScalarValue, comparison, scalar
 from ..nodes import (
     Binary,
     Comparison,
@@ -15,10 +18,11 @@ from ..nodes import (
     element_name,
 )
 from ..states.definition import StateFieldType
-from .evaluation import GoalCheck, GoalEvaluation, element_coordinates, evaluate
+from .evaluation import Evaluated, GoalCheck, evaluate, read_element
 
 if TYPE_CHECKING:
     from ..isa import ISA
+    from ..schedules.evaluation import NestedTensor
 
 
 @dataclass(frozen=True)
@@ -34,15 +38,17 @@ class Condition:
     predicate: Binary
 
     def bindings(self, dimensions: Mapping[str, int]) -> Iterator[dict[str, int]]:
-        ranges = [range(evaluate(bound, None, dimensions)) for _, bound in self.loops]
+        ranges = [range(scalar(bound, dimensions)) for _, bound in self.loops]
         names = [name for name, _ in self.loops]
         for coordinates in product(*ranges):
             yield {**dimensions, **dict(zip(names, coordinates, strict=True))}
 
     def checks(
-        self, values: GoalEvaluation, dimensions: Mapping[str, int]
-    ) -> Iterator[GoalCheck]:
-        """Yield a label, expected value and observed value for each predicate instance."""
+        self,
+        tensors: Mapping[str, NestedTensor[ScalarValue]],
+        dimensions: Mapping[str, int],
+    ) -> Iterator[Evaluated[GoalCheck]]:
+        """Yield each predicate's check and the bounds it needs."""
         for indices in self.bindings(dimensions):
             left, op, right = (
                 self.predicate.left,
@@ -50,16 +56,34 @@ class Condition:
                 self.predicate.right,
             )
             if op == "==" and isinstance(left, Element):
-                coordinates = element_coordinates(left, values, indices)
-                yield (
-                    element_name(left.name, coordinates),
-                    evaluate(right, values, indices),
-                    values.read(left.name, coordinates),
+                subscripts = tuple(
+                    evaluate(index, tensors, indices) for index in left.indices
+                )
+                coordinates = tuple(subscript.value for subscript in subscripts)
+                expected = evaluate(right, tensors, indices)
+                actual = read_element(left.name, tensors[left.name], coordinates)
+                bounds = tuple(
+                    bound
+                    for result in (*subscripts, expected, actual)
+                    for bound in result.bounds
+                )
+                yield Evaluated(
+                    (
+                        element_name(left.name, coordinates),
+                        expected.value,
+                        actual.value,
+                    ),
+                    bounds,
                 )
             else:
                 scope = ", ".join(f"{name}={indices[name]}" for name, _ in self.loops)
                 label = f"{self.predicate} ({scope})" if scope else str(self.predicate)
-                yield label, True, evaluate(self.predicate, values, indices)
+                result = evaluate(self.predicate, tensors, indices)
+                yield Evaluated((label, True, result.value), result.bounds)
+
+
+class GoalShapeNotApplicable(ValueError):
+    """The requested shape falls outside a goal's supported range."""
 
 
 @dataclass(frozen=True)
@@ -74,6 +98,40 @@ class GoalDefinition:
     postconditions: tuple[Condition, ...]
     preconditions: tuple[Condition, ...]
     calls: tuple["GoalDefinition", ...] = ()
+
+    def validate_shape(self, shape: Mapping[str, int]) -> None:
+        """Validate dimension values and the goal's shape requirements."""
+        if shape.keys() != set(self.dimensions):
+            expected = ", ".join(self.dimensions)
+            raise ValueError(
+                f"shape must provide exactly these goal dimensions: {expected}"
+            )
+        if any(type(size) is not int or size <= 0 for size in shape.values()):
+            raise ValueError("shape dimensions must be positive integers")
+        for predicate in self.requirements:
+            if not comparison(predicate, lambda node: scalar(node, shape)):
+                raise GoalShapeNotApplicable(f"goal {self.name!r} requires {predicate}")
+
+    def evaluate_preconditions(
+        self,
+        inputs: Mapping[str, NestedTensor[ScalarValue]],
+        shape: Mapping[str, int],
+    ) -> Iterator[Evaluated[tuple[str, ConditionValue]]]:
+        """Yield each input predicate and the bounds it needs."""
+        for condition in self.preconditions:
+            label = str(condition.predicate)
+            for indices in condition.bindings(shape):
+                result = evaluate(condition.predicate, inputs, indices)
+                yield Evaluated((label, result.value), result.bounds)
+
+    def evaluate_postconditions(
+        self,
+        tensors: Mapping[str, NestedTensor[ScalarValue]],
+        shape: Mapping[str, int],
+    ) -> Iterator[Evaluated[GoalCheck]]:
+        """Yield checks over the original inputs and final outputs."""
+        for condition in self.postconditions:
+            yield from condition.checks(tensors, shape)
 
     @property
     def output(self) -> Tensor:

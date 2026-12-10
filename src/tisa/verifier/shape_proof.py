@@ -10,9 +10,9 @@ import z3
 from ..evaluation import ConditionValue
 from ..instructions.definition import InstructionDefinition
 from ..schedules.definition import ScheduleDefinition
-from ..states.definition import Dimension, StateFieldType
+from ..states.definition import Dimension
 from .shape_domain import Index, ShapeDomain, index_condition
-from .symbolic_execution import VerificationInconclusive
+from .symbolic_executor import VerificationInconclusive
 
 
 class ShapeProofFailure(Exception):
@@ -39,15 +39,11 @@ class TensorRegion:
 
 
 class ShapeProof(ABC):
-    def __init__(
-        self,
-        schedule: ScheduleDefinition,
-        fields: Mapping[str, StateFieldType],
-        domain: ShapeDomain,
-    ) -> None:
+    def __init__(self, domain: ShapeDomain) -> None:
+        schedule = domain.schedule
         self.check_schedule(schedule)
         self.schedule = schedule
-        self.fields = fields
+        self.fields = schedule.isa.state_fields
         self.context = z3.Context()
         self.solver = z3.Solver(ctx=self.context)
         self.solver.set(timeout=5_000)

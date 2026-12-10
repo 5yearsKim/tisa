@@ -17,10 +17,10 @@ from ..goals.definition import GoalDefinition
 from ..instructions.compile import bank_reads
 from ..instructions.definition import GuardedWrite, InstructionDefinition
 from ..instructions.operands import InstructionOperands
-from ..instructions.simulation import check_element
+from ..instructions.simulator import check_element
 from ..nodes import Binary, Cast, Expression
 from ..schedules.definition import ScheduleDefinition
-from ..schedules.evaluation import Operand, expand_schedule, place_tensors
+from ..schedules.evaluation import Operand, place_tensors
 from ..states.access import Access, Address
 from .definition import MacArray, Memory
 from .timing import Footprint, OpTiming, Timeline, TimingFunction, TimingModel
@@ -57,7 +57,7 @@ class Target:
         self._isa = isa
         if not isinstance(isa.state, type):
             raise ValueError("hardware costing requires a Python @tisa.state layout")
-        self._fields = isa.state.__tisa_fields__
+        self._fields = isa.state_fields
         resources = (
             vars(chip).get("__tisa_resources__") if isinstance(chip, type) else None
         )
@@ -142,25 +142,23 @@ class Target:
         ):
             raise ValueError("expected a schedule on this target's ISA")
         shape = {} if shape is None else dict(shape)
-        placements = place_tensors(schedule, shape, self._fields)
+        placements = place_tensors(schedule, shape)
         for placement in placements.values():
             if placement.bank not in self._mapped_banks:
                 raise ValueError(
                     f"no memory mapped for placement bank {placement.bank!r}"
                 )
-        expanded = expand_schedule(schedule, shape, self._fields, placements)
-        return self._build_timeline(expanded, self._timing)
+        expanded = schedule.expand(shape, placements)
+        return self._build_timeline(expanded)
 
-    def _build_timeline(
-        self, expanded: Iterable[ExpandedCall], timing: TimingModel
-    ) -> CostEstimate:
+    def _build_timeline(self, expanded: Iterable[ExpandedCall]) -> CostEstimate:
         calls = Counter()
         latencies = Counter()
         registers: dict[Address, int] = {}
         timeline = Timeline()
         submitted_at = 0
 
-        for group, rule in timing.group(expanded):
+        for group, rule in self._timing.group(expanded):
             footprint = Footprint()
             operand_maps = []
             for name, operands in group:
@@ -180,10 +178,10 @@ class Target:
             # A pair can start after its second command enters the execute queue.
             timeline.schedule(
                 op_timing,
-                submitted_at + (len(group) - 1) * timing.issue_interval_cycles,
+                submitted_at + (len(group) - 1) * self._timing.issue_interval_cycles,
                 footprint,
             )
-            submitted_at += len(group) * timing.issue_interval_cycles
+            submitted_at += len(group) * self._timing.issue_interval_cycles
             latencies[group[-1][0]] += op_timing.latency_cycles
 
         return CostEstimate(

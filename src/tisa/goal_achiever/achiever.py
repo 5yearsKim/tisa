@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal, Mapping
 
 from ..goals.definition import GoalDefinition
 from ..schedules.definition import ScheduleDefinition
-from ..schedules.evaluation import ScheduleNotApplicable, validate_goal_shape
+from ..schedules.evaluation import ScheduleNotApplicable
 from ..verifier import ScheduleVerifier, VerificationInconclusive
 
 if TYPE_CHECKING:
@@ -46,7 +46,7 @@ class GoalAchiever:
         max_cycles: int | None = None,
     ) -> SelectionResult:
         shape = MappingProxyType({} if shape is None else dict(shape))
-        validate_goal_shape(goal, shape)
+        goal.validate_shape(shape)
         if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 0):
             raise ValueError("max_cycles must be a nonnegative integer")
 

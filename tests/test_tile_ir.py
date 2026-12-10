@@ -10,7 +10,7 @@ from examples.gemmini.schedule import matmul_weight_stationary
 from examples.gemmini.schedule_tile_ir import matmul_weight_stationary_tile_ir
 from examples.gemmini.state import GARBAGE
 from tisa.schedules import format_schedule
-from tisa.schedules.evaluation import expand_schedule, place_tensors
+from tisa.schedules.evaluation import place_tensors
 
 
 s = gemmini.locations
@@ -21,14 +21,13 @@ verifier = tisa.ScheduleVerifier()
 class TileIRTest(unittest.TestCase):
     def test_weight_stationary_schedule_proves_lowers_and_exports(self):
         schedule = matmul_weight_stationary_tile_ir
-        fields = gemmini.state.__tisa_fields__
         for rows, depth, columns in ((4, 4, 4), (3, 3, 4)):
             with self.subTest(rows=rows, depth=depth, columns=columns):
                 shape = dict(M=rows, K=depth, N=columns)
                 self.assertTrue(verifier.verify(schedule, shape=shape))
                 self.assertTrue(verifier.verify(matmul_weight_stationary, shape=shape))
-                placements = place_tensors(schedule, shape, fields)
-                calls = list(expand_schedule(schedule, shape, fields, placements))
+                placements = place_tensors(schedule, shape)
+                calls = list(schedule.expand(shape, placements))
                 counts = Counter(name for name, _ in calls)
                 self.assertEqual(counts["mvin"], 12)
                 self.assertEqual(counts["matmul_compute_preloaded"], 4)

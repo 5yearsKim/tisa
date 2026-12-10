@@ -255,26 +255,26 @@ bounds can remain symbolic. [Portable goal](src/tisa/goals/library/matmul.py) ·
 [Gemmini goal](examples/gemmini/goal.py) ·
 [Gemmini schedules](examples/gemmini/schedule.py)
 
-Create a `tisa.ScheduleVerifier` and pass the schedule and its concrete shape
-to each call. `verify` uses Z3 to prove that the schedule meets its goal for
-every valid input and initial bank state at that shape. It returns `True` on
-proof, raises `ValueError` for invalid operations or a counterexample, and
-raises `RuntimeError` if Z3 is inconclusive. Each solver query has a
-five-second timeout.
+Create a `tisa.ScheduleVerifier` and pass the schedule to `verify`. By default,
+`verify` covers every positive dimension assignment that meets the goal and
+schedule's shape requirements and fits the declared banks. Pass `shape=` to
+check one concrete shape. The proof covers every valid input and initial bank
+state at each shape in scope. It returns `True` on proof, raises `ValueError`
+for invalid operations, a counterexample, or an empty shape domain, and raises
+`VerificationInconclusive` if the proof cannot be completed. Each solver query
+has a five-second timeout.
 
 ```python
 import tisa
 from examples.sample.schedule import matmul_tiled
 
 schedule_verifier = tisa.ScheduleVerifier()
+schedule_verifier.verify(matmul_tiled)
 schedule_verifier.verify(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 ```
 
-`verify_all_shapes(schedule)` checks every positive dimension assignment that
-meets the goal and schedule's shape requirements and fits the declared banks.
-It checks all admissible inputs and initial bank states for each shape. The
-goal defines the tensor ranks. A counterexample includes a shape you can pass
-to `verify`, and a schedule with an empty shape domain raises `ValueError`.
+When verifying a schedule with shape parameters across its full domain, a
+counterexample includes a concrete shape you can pass to `verify` to replay it.
 
 The verifier supports symbolic proofs for independent copies and transposes
 and for output-stationary integer matmul with a reset, padded loads, a
@@ -282,14 +282,15 @@ wrapping multiply-accumulate, and a cropped store. The matmul proof checks
 the registered instruction equations and the accumulator's partial dot
 product across the reduction loop, including partial tiles.
 
-For schedules outside those patterns, the verifier proves each admissible
-shape using the concrete-shape verifier. This can be expensive for large
-shape domains. Set `max_shapes` to limit the number of concrete proofs, or use
-`max_shapes=0` to require a symbolic proof. Reaching the limit raises
-`VerificationInconclusive`.
+If the symbolic proof cannot establish correctness, the verifier falls back
+to proving each admissible shape. This can be expensive for large shape
+domains. Set `max_shapes` to limit the number of fallback proofs, or use
+`max_shapes=0` to disable enumeration. Reaching the limit raises
+`VerificationInconclusive`. A goal with zero shape parameters goes directly to
+its single proof.
 
 ```python
-schedule_verifier.verify_all_shapes(matmul_tiled, max_shapes=0)
+schedule_verifier.verify(matmul_tiled, max_shapes=0)
 ```
 
 Use the same verifier to test a concrete case with supplied integer

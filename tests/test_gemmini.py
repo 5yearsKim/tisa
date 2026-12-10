@@ -12,10 +12,10 @@ from examples.gemmini.goal import conv2d
 from examples.gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 from examples.gemmini.schedule import conv2d_weight_stationary, matmul_weight_stationary
 from examples.gemmini.state import ACC, ACCUMULATE, GARBAGE
-from tisa.instructions.simulation import Simulation
+from tisa.instructions.simulator import Simulator
 from tisa.nodes import Call, Constant, Name
 from tisa.schedules.definition import Invocation, Loop, Overwrite, StateFieldReference
-from tisa.schedules.evaluation import expand_schedule, place_tensors
+from tisa.schedules.evaluation import place_tensors
 
 schedule_verifier = tisa.ScheduleVerifier()
 
@@ -166,14 +166,14 @@ class GemminiTest(unittest.TestCase):
                     schedule_verifier.verify(broken, shape={"M": 3, "K": 3, "N": 1})
 
     def test_compute_dimensions_must_match_preload(self):
-        execution = Simulation(gemmini.state)
+        execution = Simulator(gemmini.state)
         instructions = gemmini._instructions
         execution.execute(instructions["matmul_preload"], (2, 2, 2, ACC, 2, 2))
         with self.assertRaisesRegex(ValueError, "operands must satisfy"):
             execution.execute(instructions["matmul_compute_preloaded"], (0, 2, 1, 2))
 
     def test_selected_and_retained_weights(self):
-        initial = Simulation(gemmini.state)
+        initial = Simulator(gemmini.state)
         b1 = [2, 3, 4, 5]
         b2 = [-1, 6, 7, 0]
         initial.banks["spad"][:12] = [1, 0, 0, 1] + b1 + b2
@@ -189,14 +189,14 @@ class GemminiTest(unittest.TestCase):
         for command, expected in (("matmul_compute_preloaded", b2),
                                   ("matmul_compute_accumulated", b1)):
             with self.subTest(command=command):
-                execution = Simulation(initial.fields)
+                execution = Simulator(initial.fields)
                 execution.banks = {name: values.copy() for name, values in initial.banks.items()}
                 execution.execute(instructions[command], (0, 2, 2, 2))
                 self.assertEqual(execution.banks["acc"][4:8], expected)
                 self.assertEqual(execution.banks["weights"], expected)
 
     def test_preload_partial_rows_and_discard(self):
-        execution = Simulation(gemmini.state)
+        execution = Simulator(gemmini.state)
         instructions = gemmini._instructions
         execution.banks["spad"][:6] = [1, 0, 0, 1, 5, 7]
         # Source row 2 contains [5, 7]. Only the first column is requested.
@@ -278,15 +278,14 @@ class GemminiConvTest(unittest.TestCase):
         self.assertIs(selected.schedule, schedule)
         self.assertEqual(selected.estimate.by_instruction["loop_conv_ws"].count, 6)
         self.assertEqual(selected.estimate.cycles, 180)
-        fields = gemmini.state.__tisa_fields__
-        placements = place_tensors(schedule, shape, fields)
-        execution = Simulation(fields)
+        placements = place_tensors(schedule, shape)
+        execution = Simulator(gemmini.state_fields)
         image = [-128, -100, 1, 0, -128, 2, -3, 5, 127, 100, 22, -99]
         kernel = [1, -2, 1, 2]
         for name, data in (("X", image), ("F", kernel)):
             base = placements[name].base
             execution.banks["dram_i8"][base : base + len(data)] = data
-        for name, args in expand_schedule(schedule, shape, fields, placements):
+        for name, args in schedule.expand(shape, placements):
             execution.execute(gemmini._instructions[name], args)
         expected = []
         for row in range(2):
@@ -321,7 +320,7 @@ class GemminiConvTest(unittest.TestCase):
         self.assertIn("((uint8_t *)Y + 5), k_LOOP_CONV_WS_CONFIG_5", c)
 
     def test_latest_configuration_is_used_at_launch(self):
-        execution = Simulation(gemmini.state)
+        execution = Simulator(gemmini.state)
         instructions = gemmini._instructions
         data = execution.banks["dram_i8"]
         data[:8] = [1, 2, 3, 4, 1, 0, -1, 2]

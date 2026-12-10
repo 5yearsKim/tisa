@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import struct
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from fractions import Fraction
 from math import isfinite, isnan, prod
 
@@ -49,8 +50,34 @@ def round_float(value: int | float | Fraction, dtype: FloatingType) -> float:
     ]
 
 
-class Simulation:
-    merge_scalar = None
+@dataclass
+class InstructionEffects:
+    """Pending changes and checks from evaluating one instruction."""
+
+    requirements: list[tuple[ConditionValue, str]] = field(default_factory=list)
+    writes: dict[Address, ScalarValue] = field(default_factory=dict)
+    clobbers: list[Address] = field(default_factory=list)
+    error: ValueError | RuntimeError | None = None
+
+    def require(self, condition: ConditionValue, message: str) -> None:
+        if condition is not True:
+            self.requirements.append((condition, message))
+        if condition is False:
+            raise ValueError(message)
+
+
+class Simulator:
+    """Apply instruction equations to a bank state."""
+
+    def __init__(self, fields: Mapping[str, StateFieldType] | type) -> None:
+        self.fields = fields.__tisa_fields__ if isinstance(fields, type) else fields
+        # A concrete nonzero initial state exposes accidental reliance on cleared tiles.
+        self.banks: dict[str, list[ScalarValue]] = {
+            name: [1.0 if isinstance(field.dtype, FloatingType) else 1]
+            * prod(field.shape or ())
+            for name, field in self.fields.items()
+        }
+        self.written: set[Address] = set()
 
     @classmethod
     def cast(
@@ -70,40 +97,77 @@ class Simulation:
 
     @staticmethod
     def _wrap(value: ScalarValue, minimum: int, modulus: int) -> ScalarValue:
+        if isinstance(value, z3.ArithRef):
+            # Earlier wraps are redundant inside +, - and * under the same modulus.
+            value = _without_inner_modulo(value, modulus)
+            return z3.simplify(
+                (value - minimum) % modulus + minimum, som=True, sort_sums=True
+            )
         return (value - minimum) % modulus + minimum
 
     @staticmethod
     def _saturate(value: ScalarValue, minimum: int, maximum: int) -> ScalarValue:
+        if isinstance(value, z3.ArithRef):
+            return z3.If(
+                value < minimum, minimum, z3.If(value > maximum, maximum, value)
+            )
         return min(maximum, max(minimum, value))
 
-    def __init__(self, fields: Mapping[str, StateFieldType] | type) -> None:
-        self.fields = fields.__tisa_fields__ if isinstance(fields, type) else fields
-        # A concrete nonzero initial state exposes accidental reliance on cleared tiles.
-        self.banks = {
-            name: [1.0 if isinstance(field.dtype, FloatingType) else 1]
-            * prod(field.shape or ())
-            for name, field in self.fields.items()
-        }
-        self.written = set()
+    @staticmethod
+    def select_value(index: z3.ArithRef, choices: Sequence[ScalarValue]) -> ScalarValue:
+        value = choices[-1]
+        for position in reversed(range(len(choices) - 1)):
+            value = z3.If(index == position, choices[position], value)
+        return value
 
     def execute(
         self, definition: InstructionDefinition, operands: Iterable[Operand]
     ) -> None:
+        effects = self.evaluate(definition, operands)
+        for condition, message in effects.requirements:
+            self.require(condition, message)
+        if effects.error is not None:
+            raise effects.error
+        clobbers = {
+            (bank, index): 0.0
+            if isinstance(self.fields[bank].dtype, FloatingType)
+            else 0
+            for bank, index in effects.clobbers
+        }
+        self.commit(effects.writes | clobbers)
+
+    def evaluate(
+        self, definition: InstructionDefinition, operands: Iterable[Operand]
+    ) -> InstructionEffects:
+        """Evaluate an instruction against the current banks without changing them."""
+        effects = InstructionEffects()
+        try:
+            self._evaluate(definition, operands, effects)
+        except (ValueError, RuntimeError) as error:
+            # Report any earlier failed requirement before this evaluation error.
+            effects.error = error
+        return effects
+
+    def _evaluate(
+        self,
+        definition: InstructionDefinition,
+        operands: Iterable[Operand],
+        effects: InstructionEffects,
+    ) -> None:
         args = InstructionOperands(definition, operands, self.fields, self._read_value)
-        blocks = list(args.active_blocks(definition, self.require))
+        blocks = list(args.active_blocks(definition, effects.require))
         bounds = [block.write_bounds for block in blocks if block.write_bounds]
         writable = (
             set.intersection(*(args.footprint(group) for group in bounds))
             if bounds
             else None
         )
-        pending = {}
         for target, expression in (
             eq for block in blocks for eq in args.active_equations(block)
         ):
             dst = args.access(target)
             value = args.equation_value(expression)
-            scalar_value = args.scalar_assignment(value, dst, merge=self.merge_scalar)
+            scalar_value = args.scalar_assignment(value, dst, merge=z3.If)
             tile = (
                 [[scalar_value]]
                 if scalar_value is not None
@@ -118,43 +182,45 @@ class Simulation:
                         raise ValueError(
                             f"write outside declared footprint at {address}"
                         )
-                    if address in pending:
-                        self.require(
-                            pending[address] == value,
+                    if address in effects.writes:
+                        effects.require(
+                            effects.writes[address] == value,
                             f"conflicting writes to {address}",
                         )
-                    self._check_write(value, dst.dtype, address)
-                    pending[address] = value
+                    if isinstance(value, z3.ArithRef) and isinstance(
+                        dst.dtype, IntegerType
+                    ):
+                        minimum, maximum = dst.dtype.bounds
+                        effects.require(
+                            z3.And(minimum <= value, value <= maximum),
+                            f"value outside {dst.dtype} at {address}",
+                        )
+                    else:
+                        check_element(value, dst.dtype)
+                    effects.writes[address] = value
 
         for bank in {bank for block in blocks for bank in block.clobbered_banks}:
             for index in range(len(self.banks[bank])):
                 address = bank, index
                 if writable is not None and address not in writable:
                     raise ValueError(f"clobber outside declared footprint at {address}")
-                if address not in pending:
-                    pending[address] = self._clobber_value(bank)
+                if address not in effects.writes:
+                    effects.clobbers.append(address)
 
-        # Each right-hand side observes the state at instruction entry.
-        for (bank, index), value in pending.items():
+    def commit(self, writes: Mapping[Address, ScalarValue]) -> None:
+        """Apply the checked writes of one instruction together."""
+        for (bank, index), value in writes.items():
             self.banks[bank][index] = value
-        self.written.update(pending)
-
-    def _clobber_value(self, bank: str) -> ScalarValue:
-        # One admissible concrete value. Symbolic execution covers every value.
-        return 0.0 if isinstance(self.fields[bank].dtype, FloatingType) else 0
+        self.written.update(writes)
 
     def _read_value(self, address: Address) -> ScalarValue:
         bank, index = address
         return self.banks[bank][index]
 
-    def require(self, condition: ConditionValue, message: str) -> None:
+    @staticmethod
+    def require(condition: ConditionValue, message: str) -> None:
         if not condition:
             raise ValueError(message)
-
-    def _check_write(
-        self, value: ScalarValue, dtype: IntegerType, address: Address
-    ) -> None:
-        check_element(value, dtype)
 
     def _tile(
         self, node: Expression, operands: InstructionOperands
@@ -209,6 +275,20 @@ class Simulation:
                 )
                 return _resize(tile, rows, cols, operation)
         raise ValueError(f"unsupported tile expression {str(node)!r}")
+
+
+def _without_inner_modulo(value: z3.ArithRef, modulus: int) -> z3.ArithRef:
+    """Return a congruent expression for use inside an outer wrap."""
+    kind = value.decl().kind()
+    if kind == z3.Z3_OP_MOD:
+        inner_modulus = value.arg(1)
+        if z3.is_int_value(inner_modulus) and inner_modulus.as_long() == modulus:
+            return _without_inner_modulo(value.arg(0), modulus)
+    if kind in (z3.Z3_OP_ADD, z3.Z3_OP_SUB, z3.Z3_OP_MUL, z3.Z3_OP_UMINUS):
+        return value.decl()(
+            *(_without_inner_modulo(arg, modulus) for arg in value.children())
+        )
+    return value
 
 
 def _resize(

@@ -38,7 +38,7 @@ from .shape_domain import (
     index_expression,
 )
 from .shape_proof import ShapeProof, TensorRegion
-from .symbolic_execution import VerificationInconclusive
+from .symbolic_executor import VerificationInconclusive
 
 
 def unsupported(detail: str) -> VerificationInconclusive:

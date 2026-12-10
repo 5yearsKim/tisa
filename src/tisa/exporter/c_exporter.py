@@ -6,12 +6,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..dtype import FloatingType
-from ..schedules.evaluation import TileSlot, expand_schedule, place_tensors
+from ..schedules.evaluation import TileSlot, place_tensors
 from ..states.definition import StateFieldType
 from ..utils import validate_identifier
-from .operands import ExportCall, ExportOperand, Pointer, PrepareCalls, slot_address
+from .operands import ExportOperand, Pointer, PrepareCalls, slot_address
 
 if TYPE_CHECKING:
+    from ..instructions.definition import InstructionDefinition
     from ..schedules.definition import ScheduleDefinition
 
 
@@ -38,9 +39,8 @@ class CExporter:
         if symbol is None:
             symbol = self.default_symbol or schedule.name
         validate_identifier(symbol)
-        fields = schedule.isa.state or {}
-        placements = place_tensors(schedule, shape, fields)
-        expanded = expand_schedule(schedule, shape, fields, placements)
+        placements = place_tensors(schedule, shape)
+        expanded = schedule.expand(shape, placements)
         calls = (
             expanded
             if self.prepare_calls is None
@@ -62,8 +62,9 @@ class CExporter:
             lines.extend([self.preamble, ""])
         lines.append(f"void {symbol}({', '.join(parameters) or 'void'}) {{")
         lines.extend(f"    {line}" for line in self.prologue)
-        for call in calls:
-            source = self._render_call(schedule, call, fields, inputs)
+        for name, operands in calls:
+            definition = schedule.isa._instructions[name]
+            source = self._render_call(definition, operands, inputs)
             lines.extend(f"    {line}" for line in source.splitlines())
         lines.extend(f"    {line}" for line in self.epilogue)
         lines.extend(["}", ""])
@@ -71,15 +72,13 @@ class CExporter:
 
     def _render_call(
         self,
-        schedule: "ScheduleDefinition",
-        call: ExportCall,
-        fields: Mapping[str, StateFieldType],
+        definition: "InstructionDefinition",
+        args: tuple[ExportOperand, ...],
         inputs: set[str],
     ) -> str:
-        name, args = call
-        definition = schedule.isa._instructions[name]
         if definition.c is None:
-            raise ValueError(f"{name}: missing C template")
+            raise ValueError(f"{definition.name}: missing C template")
+        fields = definition.isa.state_fields
         operands = {
             parameter: self._operand(operand, fields, inputs)
             for parameter, operand in zip(definition.operands, args, strict=True)

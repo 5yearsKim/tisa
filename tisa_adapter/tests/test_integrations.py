@@ -338,7 +338,7 @@ def test_larger_eligible_region_wins_over_shorter_pattern(tmp_path):
 
 
 def test_inconclusive_schedule_proof_falls_back(generated):
-    from tisa.verifier.symbolic_execution import VerificationInconclusive
+    from tisa.verifier import VerificationInconclusive
 
     def implementation(goal):
         raise VerificationInconclusive("timeout")

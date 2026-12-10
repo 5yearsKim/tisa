@@ -22,7 +22,7 @@ def export_operands(
     calls: Iterable[ExpandedCall],
 ) -> Iterator[ExportCall]:
     """Prepare addresses for C export of a verified Gemmini schedule."""
-    fields = schedule.isa.state
+    fields = schedule.isa.state_fields
     outputs = {tensor.name for tensor in schedule.goal.outputs}
     load_strides = {}
     conv_kernel = conv_width = conv_input = conv_weights = None

@@ -14,6 +14,7 @@ from .instructions import compile_instruction
 from .instructions.definition import InstructionDefinition
 from .schedules.compile import compile_schedule
 from .schedules.definition import ScheduleDefinition
+from .states.definition import StateFieldType
 from .tile_ir.rules import Operations
 from .tile_ir.types import Locations
 from .utils import validate_identifier
@@ -39,10 +40,13 @@ class ISA:
         self._instructions: dict[str, InstructionDefinition] = {}
         self._goals: dict[str, GoalDefinition] = {}
         self._schedules: dict[str, ScheduleDefinition] = {}
-        self.locations = Locations(
-            self, state.__tisa_fields__ if state is not None else {}
-        )
+        self.locations = Locations(self)
         self.ops = Operations(self)
+
+    @property
+    def state_fields(self) -> Mapping[str, StateFieldType]:
+        """Return the bank layouts declared on this ISA."""
+        return self.state.__tisa_fields__ if self.state is not None else {}
 
     def map_hardware(
         self,

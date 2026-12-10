@@ -9,8 +9,8 @@ from ..evaluation import ConditionValue, comparison
 from ..nodes import Binary, Call, Choice, Constant, Expression, Name
 from ..schedules.definition import ScheduleDefinition
 from ..schedules.evaluation import tensor_banks
-from ..states.definition import Dimension, StateFieldType
-from .symbolic_execution import VerificationInconclusive
+from ..states.definition import Dimension
+from .symbolic_executor import VerificationInconclusive
 
 Index = int | z3.ArithRef
 
@@ -89,10 +89,9 @@ def constant_integer(value: Index) -> int | None:
 class ShapeDomain:
     """Derive finite bounds and enumerate feasible placements on demand."""
 
-    def __init__(
-        self, schedule: ScheduleDefinition, fields: Mapping[str, StateFieldType]
-    ) -> None:
-        self.allocations = list(tensor_banks(schedule, fields))
+    def __init__(self, schedule: ScheduleDefinition) -> None:
+        self.schedule = schedule
+        self.allocations = list(tensor_banks(schedule))
         self.bounds: dict[str, int] = {}
         for _, _, layout, capacity in self.allocations:
             fixed_size = prod(dim for dim in layout.shape if type(dim) is int)

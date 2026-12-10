@@ -4,8 +4,9 @@ from tempfile import TemporaryDirectory
 
 import tisa
 from examples.sample.instructions import sample
-from tisa.instructions.simulation import Simulation
+from tisa.instructions.simulator import Simulator
 from tisa.nodes import BankAccess, Binary, Comparison, Constant, Name, TileLiteral
+from tisa.verifier.symbolic_executor import SymbolicExecutor
 
 
 class DefinitionTest(unittest.TestCase):
@@ -219,7 +220,7 @@ class DefinitionTest(unittest.TestCase):
                 tisa.cast(s.buf[offset] + tisa.tile_literal([3]), dtype="i32", overflow="wrap"),
             )
 
-        simulation = Simulation(isa.state)
+        simulation = Simulator(isa.state)
         simulation.banks["buf"] = [10, 20, 30, 40]
         simulation.banks["reg"] = [1]
         definition = isa._instructions["update"]
@@ -251,7 +252,7 @@ class DefinitionTest(unittest.TestCase):
         self.assertEqual({str(read) for read in definition.reads}, {
             "$regs[0]", "$regs[1]", "$regs[2]", "$buf[0]", "$buf[$regs[2]]",
         })
-        simulation = Simulation(isa.state)
+        simulation = Simulator(isa.state)
         simulation.banks["buf"] = [2, 3, 5, 7]
         simulation.execute(definition, [0])
         self.assertEqual(simulation.banks["buf"], [2, 2, 5, 7])
@@ -273,7 +274,7 @@ class DefinitionTest(unittest.TestCase):
             tisa.requires(index <= 2)
             s.buf.next[index] = tisa.write_if(index < 2, s.buf[index])
 
-        simulation = Simulation(isa.state)
+        simulation = Simulator(isa.state)
         simulation.execute(isa._instructions["copy"], [2])
         self.assertEqual(simulation.written, set())
         simulation.execute(isa._instructions["copy"], [1])
@@ -296,7 +297,7 @@ class DefinitionTest(unittest.TestCase):
                 overflow="wrap",
             )
 
-        simulation = Simulation(isa.state)
+        simulation = Simulator(isa.state)
         simulation.execute(isa._instructions["decrement"], [1])
         self.assertEqual(simulation.banks["buf"], [1, -1])
 
@@ -325,7 +326,7 @@ class DefinitionTest(unittest.TestCase):
         self.assertEqual(definition.equations, [
             (BankAccess("regs", Binary(source, "+", Constant(1))), source)
         ])
-        simulation = Simulation(isa.state)
+        simulation = Simulator(isa.state)
         simulation.banks["regs"] = [2, 0, 0, 0]
         simulation.execute(definition, [0, 0])
         self.assertEqual(simulation.banks["regs"], [2, 0, 0, 2])
@@ -346,7 +347,7 @@ class DefinitionTest(unittest.TestCase):
              "    tisa.requires(Comparison(i, '<', Constant(2)))\n"
              "    s.buf.next[i] = s.buf[0]\n", env)
         isa.instruction(env["copy"])
-        simulation = Simulation(isa.state)
+        simulation = Simulator(isa.state)
         simulation.banks["buf"][0] = 5
         simulation.execute(isa._instructions["copy"], [1])
         self.assertEqual(simulation.banks["buf"][1], 5)
@@ -372,7 +373,7 @@ class DefinitionTest(unittest.TestCase):
                 overflow="wrap",
             )
 
-        simulation = Simulation(isa.state)
+        simulation = Simulator(isa.state)
         simulation.execute(isa._instructions["compute"], [0])
         self.assertEqual(simulation.banks["tile"], [4, -5, 10, 13])
 
@@ -401,7 +402,7 @@ class DefinitionTest(unittest.TestCase):
                 tile = s.buf[2]
             s.buf.next[offset] = tisa.cast(tile + s.buf[0], dtype="i32", overflow="wrap")
 
-        simulation = Simulation(isa.state)
+        simulation = Simulator(isa.state)
         instruction = isa._instructions["update"]
         for mode, source, flag, expected in [
             (0, 2, 1, [1, 2, 4, 1]), (0, 2, 0, [1, 2, 4, 4]),
@@ -430,7 +431,7 @@ class DefinitionTest(unittest.TestCase):
             if 0 <= index < 2 and tisa.read_scalar(s.buf[index]) == 1:
                 s.buf.next[1] = s.buf[index] if index == 0 else s.buf[0]
 
-        sim = Simulation(isa.state)
+        sim = Simulator(isa.state)
         for index, expected in ((0, [7, 1]), (1, [7, 3]), (2, [7, 3])):
             sim.banks["buf"] = [1, 3]
             sim.execute(isa._instructions["update"], [index])
@@ -459,7 +460,7 @@ class DefinitionTest(unittest.TestCase):
                 if i == index:
                     s.buf.next[i] = tisa.scalar(i)
 
-        sim = Simulation(isa.state)
+        sim = Simulator(isa.state)
         sim.execute(isa._instructions["update"], [2])
         self.assertEqual(sim.written, {("buf", 2)})
 
@@ -467,7 +468,7 @@ class DefinitionTest(unittest.TestCase):
 
 class SimulationTest(unittest.TestCase):
     def setUp(self):
-        self.simulation = Simulation(sample.state)
+        self.simulation = Simulator(sample.state)
         self.simulation.banks.update({
             "buf": [10, 20, 30, 40, 50, 60],
             "spad": [1, 2, 3, 4, 1, 0, 0, 1],
@@ -482,6 +483,37 @@ class SimulationTest(unittest.TestCase):
     def test_overlapping_slices(self):
         self.execute("slice_copy", [1, 0, 4])
         self.assertEqual(self.simulation.banks["buf"], [10, 10, 20, 30, 40, 60])
+
+    def test_evaluate_stages_writes_until_commit(self):
+        instruction = sample._instructions["slice_copy"]
+        effects = self.simulation.evaluate(instruction, [1, 0, 4])
+
+        self.assertEqual(self.simulation.banks["buf"], [10, 20, 30, 40, 50, 60])
+        self.assertEqual(self.simulation.written, set())
+        self.assertEqual(effects.requirements, [])
+        self.assertIsNone(effects.error)
+
+        self.simulation.commit(effects.writes)
+        self.assertEqual(self.simulation.banks["buf"], [10, 10, 20, 30, 40, 60])
+
+    def test_symbolic_requirement_is_checked_before_a_later_access_fails(self):
+        @tisa.state
+        class Layout:
+            enabled: tisa.i32[1]
+            buf: tisa.i8[2]
+
+        isa = tisa.ISA("guarded_copy", state=Layout)
+
+        @isa.instruction
+        def copy(dst: tisa.u16):
+            state = tisa.get_state()
+            tisa.requires(tisa.read_scalar(state.enabled[0]) == 1)
+            state.buf.next[dst] = state.buf[0]
+
+        executor = SymbolicExecutor(isa.state.__tisa_fields__)
+        with self.assertRaisesRegex(ValueError, "operands must satisfy.*counterexample"):
+            executor.execute(isa._instructions["copy"], [2])
+        self.assertEqual(executor.simulator.written, set())
 
     def test_accumulate_and_wrap(self):
         self.execute("mma", [0, 0, 1])

@@ -19,8 +19,6 @@ from tisa_adapter import (
 from tisa_adapter.ops import add, matmul, nn
 
 import tisa
-from tisa.goals.evaluation import GoalEvaluation
-from tisa.instructions.simulation import Simulation
 
 
 def matmul_relu(a, b):
@@ -62,10 +60,9 @@ def test_symbolic_batched_matmul_relu(
     assert goal.output.layout == tisa.i8[B, M, N]
 
     # The first batch sums to 200, which wraps to -56 before ReLU.
-    values = GoalEvaluation(
-        Simulation({}), {"a": [[[100, 100]], [[3, 4]]], "b": weights, "Y": expected}
-    )
-    checks = values.checks(goal, {"B": 2, "M": 1, "K": 2, "N": 1})
+    tensors = {"a": [[[100, 100]], [[3, 4]]], "b": weights, "Y": expected}
+    results = goal.evaluate_postconditions(tensors, {"B": 2, "M": 1, "K": 2, "N": 1})
+    checks = (result.value for result in results)
     assert [(want, got) for _, want, got in checks] == [
         (batch[0][0], batch[0][0]) for batch in expected
     ]
@@ -113,19 +110,17 @@ def test_fused_convolution_has_same_arithmetic_in_both_goal_formats(
     )
     portable = load_module(generated / "goals.py").conv_bias_relu
 
-    values = GoalEvaluation(
-        Simulation({}),
-        {
-            "x": x.tolist(),
-            "weight": weight.tolist(),
-            "bias": bias.tolist(),
-            "Y": output.tolist(),
-        },
-    )
+    tensors = {
+        "x": x.tolist(),
+        "weight": weight.tolist(),
+        "bias": bias.tolist(),
+        "Y": output.tolist(),
+    }
     expected = [(v, v) for v in output.flatten().tolist()]
     for goal, sizes in ((symbolic, {"B": 1, "C": 2, "O": 1}), (portable, {})):
         assert goal.output.layout.dtype == tisa.i32
-        assert [(want, got) for _, want, got in values.checks(goal, sizes)] == expected
+        checks = (result.value for result in goal.evaluate_postconditions(tensors, sizes))
+        assert [(want, got) for _, want, got in checks] == expected
 
 
 def test_relu_lowers_direct_input_over_its_axes():

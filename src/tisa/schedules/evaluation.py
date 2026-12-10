@@ -8,7 +8,6 @@ from math import prod
 from typing import TypeAlias, TypeVar
 
 from ..evaluation import comparison, scalar
-from ..goals.definition import GoalDefinition
 from ..nodes import BankAccess, Expression, Name
 from ..states.definition import Dimension, StateFieldType, format_dimension
 from ..tile_ir.lowering import lower_rule
@@ -17,7 +16,6 @@ from ..tile_ir.views import (
     TileName,
     View,
     ViewExpression,
-    argument_view,
     resolve_view,
 )
 from .definition import (
@@ -70,29 +68,11 @@ class ScheduleNotApplicable(ValueError):
     """The requested shape falls outside a schedule's supported range."""
 
 
-class GoalShapeNotApplicable(ValueError):
-    """The requested shape falls outside a goal's supported range."""
-
-
-def validate_goal_shape(goal: GoalDefinition, shape: Mapping[str, int]) -> None:
-    if shape.keys() != set(goal.dimensions):
-        expected = ", ".join(goal.dimensions)
-        raise ValueError(
-            f"shape must provide exactly these goal dimensions: {expected}"
-        )
-    if any(type(size) is not int or size <= 0 for size in shape.values()):
-        raise ValueError("shape dimensions must be positive integers")
-    for predicate in goal.requirements:
-        if not comparison(predicate, lambda node: scalar(node, shape)):
-            raise GoalShapeNotApplicable(f"goal {goal.name!r} requires {predicate}")
-
-
 def place_tensors(
     schedule: ScheduleDefinition,
     shape: Mapping[str, int],
-    fields: Mapping[str, StateFieldType],
 ) -> dict[str, PlacedTensor]:
-    validate_goal_shape(schedule.goal, shape)
+    schedule.goal.validate_shape(shape)
     for predicate in schedule.requirements:
         if not comparison(predicate, lambda node: scalar(node, shape)):
             raise ScheduleNotApplicable(
@@ -101,7 +81,7 @@ def place_tensors(
 
     ends = {}
     placements = {}
-    for bank, name, tensor_layout, capacity in tensor_banks(schedule, fields):
+    for bank, name, tensor_layout, capacity in tensor_banks(schedule):
         base = ends.get(bank, 0)
         dimensions = tuple(
             dim if type(dim) is int else shape[format_dimension(dim)]
@@ -117,9 +97,10 @@ def place_tensors(
 
 
 def tensor_banks(
-    schedule: ScheduleDefinition, fields: Mapping[str, StateFieldType]
+    schedule: ScheduleDefinition,
 ) -> Iterator[tuple[str, str, StateFieldType, int]]:
     """Yield validated tensor layouts in their allocation order."""
+    fields = schedule.isa.state_fields
     tensors = {
         tensor.name: tensor
         for tensor in (*schedule.goal.inputs, *schedule.goal.outputs)
@@ -138,34 +119,16 @@ def tensor_banks(
             yield bank, name, tensor.layout, layout.shape[0]
 
 
-def expand_schedule(
-    schedule: ScheduleDefinition,
-    shape: Mapping[str, int],
-    fields: Mapping[str, StateFieldType],
-    placements: Mapping[str, PlacedTensor],
-    *,
-    on_overwrite: Callable[[str | TileSlot], None] | None = None,
-) -> Iterator[tuple[str, tuple[Operand, ...]]]:
-    bases = {name: placement.base for name, placement in placements.items()}
-    context = Expansion(schedule, bases, fields, on_overwrite)
-    values = {
-        name: argument_view(schedule.isa.locations.banks[placement.bank], placement)
-        for name, placement in placements.items()
-    }
-    yield from context.expand(schedule.body, {**shape, **values})
-
-
 class Expansion:
     def __init__(
         self,
         schedule: ScheduleDefinition,
         bases: Mapping[str, int],
-        fields: Mapping[str, StateFieldType],
         on_overwrite: Callable[[str | TileSlot], None] | None,
     ) -> None:
         self.schedule = schedule
         self.bases = bases
-        self.fields = fields
+        self.fields = schedule.isa.state_fields
         self.on_overwrite = on_overwrite
 
     def expand(

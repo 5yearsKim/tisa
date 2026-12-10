@@ -24,7 +24,7 @@ from tisa.goals.utils import format_goal
 from tisa.nodes import Call, Comparison, Constant, Name
 from tisa.schedules import format_schedule
 from tisa.schedules.definition import Invocation, Loop, Overwrite
-from tisa.schedules.evaluation import expand_schedule, place_tensors
+from tisa.schedules.evaluation import place_tensors
 from tisa.verifier import VerificationInconclusive
 
 schedule_verifier = tisa.ScheduleVerifier()
@@ -380,9 +380,8 @@ def reverse_copy(A, *, C):
 
 
 def invocations(schedule, shape):
-    fields = schedule.isa.state.__tisa_fields__
-    placements = place_tensors(schedule, shape, fields)
-    return list(expand_schedule(schedule, shape, fields, placements))
+    placements = place_tensors(schedule, shape)
+    return list(schedule.expand(shape, placements))
 
 
 class LoopRegionTest(unittest.TestCase):

@@ -16,6 +16,7 @@ def element_name(name: str, coordinates: Iterable[object]) -> str:
     return f"{name}[{indices}]"
 
 
+# Integer literal like the 2 in range(0, M, 2).
 @dataclass(frozen=True)
 class Constant:
     value: int
@@ -24,6 +25,7 @@ class Constant:
         return str(self.value)
 
 
+# Reference to a loop variable such as k.
 @dataclass(frozen=True)
 class Name:
     name: str
@@ -32,6 +34,7 @@ class Name:
         return self.name
 
 
+# Tensor element A[i, k] in a goal.
 @dataclass(frozen=True)
 class Element:
     name: str
@@ -41,6 +44,7 @@ class Element:
         return element_name(self.name, self.indices)
 
 
+# Two operands joined by an operator, as in m * K.
 @dataclass(frozen=True)
 class Binary:
     left: Expression
@@ -51,6 +55,7 @@ class Binary:
         return f"({self.left} {self.op} {self.right})"
 
 
+# The referenced result type C.dtype in a goal.
 @dataclass(frozen=True)
 class TensorDType:
     name: str
@@ -59,6 +64,7 @@ class TensorDType:
         return f"{self.name}.dtype"
 
 
+# Conversion such as tisa.cast(dot, dtype=C.dtype).
 @dataclass(frozen=True)
 class Cast:
     operand: Expression
@@ -80,6 +86,7 @@ class Cast:
         return f"cast({self.operand}, dtype={dtype}, {policy})"
 
 
+# Reduction such as sum(A[i, k] * B[k, j] for k in range(K)).
 @dataclass(frozen=True)
 class Sum:
     index: str
@@ -90,6 +97,7 @@ class Sum:
         return f"sum {self.index} in 0..{self.upper} {{ {self.term} }}"
 
 
+# Predicate dst < 2 in tisa.requires(dst < 2).
 @dataclass(frozen=True)
 class Comparison:
     left: Expression
@@ -100,6 +108,7 @@ class Comparison:
         return f"{self.left} {self.op} {self.right}"
 
 
+# Conditional value 0 if rows == 1 else stride.
 @dataclass(frozen=True)
 class Choice:
     condition: Expression
@@ -110,6 +119,7 @@ class Choice:
         return f"({self.when_true} if {self.condition} else {self.when_false})"
 
 
+# Tile selected by tisa.select_tile(condition, a, b).
 class TileChoice(Choice):
     """An explicit tile selection, rendered in instruction syntax."""
 
@@ -123,6 +133,7 @@ class TileChoice(Choice):
         )
 
 
+# Built-in call such as tisa.base(A).
 @dataclass(frozen=True)
 class Call:
     name: str
@@ -132,6 +143,7 @@ class Call:
         return f"{self.name}({', '.join(map(str, self.arguments))})"
 
 
+# Bounds start:stop in s.buf[start:stop].
 @dataclass(frozen=True)
 class Slice:
     start: Expression
@@ -141,6 +153,7 @@ class Slice:
         return f"{self.start} : {self.stop}"
 
 
+# State bank access such as s.spad[a].
 @dataclass(frozen=True)
 class BankAccess:
     bank: str
@@ -150,6 +163,7 @@ class BankAccess:
         return f"${self.bank}[{self.selector}]"
 
 
+# Fixed tile from tisa.tile_literal((0, 0), (0, 0)).
 @dataclass(frozen=True)
 class TileLiteral:
     rows: tuple[tuple[int, ...], ...]

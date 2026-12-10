@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -20,7 +19,7 @@ class Bank:
 
     @property
     def layout(self) -> StateFieldType:
-        return self.isa.state.__tisa_fields__[self.name]
+        return self.isa.state_fields[self.name]
 
     def __or__(self, other: Bank | BankSet) -> BankSet:
         return BankSet(frozenset((self,))) | other
@@ -72,8 +71,8 @@ class LocatedType:
 class Locations:
     """Read-only namespace of the banks declared by an ISA."""
 
-    def __init__(self, isa: ISA, fields: Mapping[str, StateFieldType]) -> None:
-        self.banks = {name: Bank(isa, name) for name in fields}
+    def __init__(self, isa: ISA) -> None:
+        self.banks = {name: Bank(isa, name) for name in isa.state_fields}
 
     def __getattr__(self, name: str) -> Bank:
         try:
