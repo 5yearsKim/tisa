@@ -6,16 +6,16 @@ from importlib.resources import files
 from pathlib import Path
 from string import Template
 
-from tisa import i8, i32
-from tisa.goal_achiever import GoalAchiever
-from tisa.goals.definition import GoalDefinition
-from tisa.hardwares.cost import Target
-from tisa.schedules.definition import ScheduleDefinition
-from tisa.utils import validate_identifier
 from tvm import ir, relax, tirx
 from tvm.relax.backend.patterns import make_matmul_pattern
 from tvm_ffi import get_global_func, register_global_func
 
+from tisa import i8, i32
+from tisa.contracts.definition import ContractDefinition
+from tisa.hardwares.cost import Target
+from tisa.schedule_selection import ScheduleSelector
+from tisa.schedules.definition import ScheduleDefinition
+from tisa.utils import validate_identifier
 
 CODEGEN = "tisa_matmul"
 
@@ -24,8 +24,8 @@ CODEGEN = "tisa_matmul"
 class NativeMatmulBackend:
     """Select schedules and export link inputs for the native matmul ABI.
 
-    Set goal when the target defines its own signed i8 to i32 matmul.
-    By default the adapter selects the portable matmul goal.
+    Set contract when the target defines its own signed i8 to i32 matmul.
+    By default the adapter selects the portable matmul contract.
 
     The export hook receives the selected schedule, its concrete shape, the
     output directory, and the required symbol name. The emitted link inputs
@@ -38,7 +38,7 @@ class NativeMatmulBackend:
     export: Callable[
         [ScheduleDefinition, Mapping[str, int], Path, str], tuple[Path, ...]
     ]
-    goal: GoalDefinition | None = None
+    contract: ContractDefinition | None = None
 
     def __post_init__(self) -> None:
         validate_identifier(self.name)
@@ -53,11 +53,11 @@ def _export_matmul(
 
 
 def make_backend() -> NativeMatmulBackend:
-    from gemmini.goal import matmul
+    from gemmini.contract import matmul
     from gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 
     gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
-    return NativeMatmulBackend("gemmini", gemmini_hw, _export_matmul, goal=matmul)
+    return NativeMatmulBackend("gemmini", gemmini_hw, _export_matmul, contract=matmul)
 
 
 def _resolve_backend(backend):
@@ -66,13 +66,13 @@ def _resolve_backend(backend):
     return make_backend()
 
 
-def _matmul_goal(backend):
-    goal = getattr(backend, "goal", None)
-    if goal is None:
-        from tisa.goals.library.matmul import matmul
+def _matmul_contract(backend):
+    contract = getattr(backend, "contract", None)
+    if contract is None:
+        from tisa.contracts.library.matmul import matmul
 
         return matmul
-    return goal
+    return contract
 
 
 def _matrix_shape(info, dtype):
@@ -142,15 +142,15 @@ def _partition(mod, backend, decisions=None):
             return False
 
         if dims not in selections:
-            goal = _matmul_goal(backend)
+            contract = _matmul_contract(backend)
             candidates = tuple(
                 schedule
-                for schedule in backend.target.schedules(goal)
-                if tuple(tensor.layout.dtype for tensor in schedule.goal.inputs) == (i8, i8)
-                and tuple(tensor.layout.dtype for tensor in schedule.goal.outputs) == (i32,)
+                for schedule in backend.target.schedules(contract)
+                if tuple(tensor.layout.dtype for tensor in schedule.contract.inputs) == (i8, i8)
+                and tuple(tensor.layout.dtype for tensor in schedule.contract.outputs) == (i32,)
             )
-            selections[dims] = GoalAchiever.achieve(
-                backend.target, goal, candidates, shape=_shape(dims)
+            selections[dims] = ScheduleSelector.select(
+                backend.target, contract, candidates, shape=_shape(dims)
             )
         result = selections[dims]
         winner = result.winner
@@ -224,7 +224,7 @@ def emit_kernels(mod, directory, *, backend=None):
     """Export the vendor's link inputs for a partitioned module."""
     backend = _resolve_backend(backend)
     directory = Path(directory)
-    schedules = {schedule.name: schedule for schedule in backend.target.schedules(_matmul_goal(backend))}
+    schedules = {schedule.name: schedule for schedule in backend.target.schedules(_matmul_contract(backend))}
     artifacts = {}
     for function in mod.functions.values():
         if not _is_partition(function):

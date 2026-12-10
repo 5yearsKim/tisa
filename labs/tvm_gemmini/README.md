@@ -14,7 +14,7 @@ adapter expects compact row-major CPU buffers and a separate output.
 
 Create a `NativeMatmulBackend` from `tvm_gemmini.backend` with a unique
 identifier, a configured TISA target, and an export callback. Pass
-`goal=matmul` if the target defines its own signed i8 to i32 matmul goal, as
+`contract=matmul` if the target defines its own signed i8 to i32 matmul contract, as
 Gemmini does. The adapter handles TVM pattern matching, schedule selection,
 and packed-call code generation.
 

@@ -2,8 +2,8 @@
 
 import tisa
 
-from .goal import K, M, N
-from .goal import matmul as matmul_goal
+from .contract import K, M, N
+from .contract import matmul as matmul_contract
 from .instructions import gemmini
 from .state import TILE_SIZE
 from .tile_ir import s
@@ -13,7 +13,7 @@ matmul = gemmini.ops.matmul
 store = gemmini.ops.store
 
 
-@gemmini.schedule(implements=matmul_goal, tile_ir_only=True)
+@gemmini.schedule(implements=matmul_contract, tile_ir_only=True)
 def matmul_weight_stationary_tile_ir(
     A: tisa.i8[M, K] @ s.dram_i8,
     B: tisa.i8[K, N] @ s.dram_i8,

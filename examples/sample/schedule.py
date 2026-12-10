@@ -2,7 +2,7 @@
 
 import tisa
 
-from .goal import K, M, N, matmul
+from .contract import K, M, N, matmul
 from .instructions import sample
 
 

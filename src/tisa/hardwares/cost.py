@@ -9,16 +9,16 @@ from math import prod
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from ..contracts.definition import ContractDefinition
 from ..dtype import IntegerType
 from ..evaluation import bank_selection, call_arguments, tile_alternatives
 from ..exporter.operands import ExpandedCall
-from ..goal_achiever import GoalAchiever, SelectionResult
-from ..goals.definition import GoalDefinition
 from ..instructions.compile import bank_reads
 from ..instructions.definition import GuardedWrite, InstructionDefinition
 from ..instructions.operands import InstructionOperands
 from ..instructions.simulator import check_element
 from ..nodes import Binary, Cast, Expression
+from ..schedule_selection import ScheduleSelector, SelectionResult
 from ..schedules.definition import ScheduleDefinition
 from ..schedules.evaluation import Operand, place_tensors
 from ..states.access import Access, Address
@@ -213,22 +213,22 @@ class Target:
             )
         return timing
 
-    def schedules(self, goal: GoalDefinition) -> tuple[ScheduleDefinition, ...]:
-        """List the schedules registered for a goal on this target."""
-        return self._isa.schedules(goal)
+    def schedules(self, contract: ContractDefinition) -> tuple[ScheduleDefinition, ...]:
+        """List the schedules registered for a contract on this target."""
+        return self._isa.schedules(contract)
 
     def select(
         self,
-        goal: GoalDefinition,
+        contract: ContractDefinition,
         *,
         shape: Mapping[str, int] | None = None,
         max_cycles: int | None = None,
     ) -> SelectionResult:
-        """Choose the lowest-cycle verified schedule registered for this goal."""
-        return GoalAchiever.achieve(
+        """Choose the lowest-cycle verified schedule registered for this contract."""
+        return ScheduleSelector.select(
             self,
-            goal,
-            self.schedules(goal),
+            contract,
+            self.schedules(contract),
             shape=shape,
             max_cycles=max_cycles,
         )

@@ -24,6 +24,7 @@ from .commands import (
     write_if,
     writes_within,
 )
+from .contracts.decorator import portable_contract
 from .dtype import (
     FloatingPoint,
     FloatingType,
@@ -40,7 +41,6 @@ from .dtype import (
     u64,
 )
 from .exporter import CExporter
-from .goals.decorator import portable_goal
 from .hardwares import Engine, MacArray, Memory, OpTiming, TimingModel, hardware
 from .instructions import Width
 from .isa import ISA
@@ -86,7 +86,7 @@ __all__ = [
     "named",
     "pad_tile",
     "place",
-    "portable_goal",
+    "portable_contract",
     "read_scalar",
     "requires",
     "scalar",

@@ -1,4 +1,4 @@
-"""Generate portable TISA goals from the demo's patterns and tensor signatures."""
+"""Generate portable TISA contracts from the demo's patterns and tensor signatures."""
 
 import argparse
 from pathlib import Path
@@ -7,7 +7,7 @@ from tisa_adapter import (
     GraphPattern,
     TensorGraph,
     TensorSpec,
-    generate_portable_goals,
+    generate_portable_contracts,
     ops,
 )
 
@@ -39,8 +39,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR)
     args = parser.parse_args()
-    path = generate_portable_goals(
-        (TensorGraph(pattern) for pattern in PATTERNS), path=args.work_dir / "goals.py"
+    path = generate_portable_contracts(
+        (TensorGraph(pattern) for pattern in PATTERNS), path=args.work_dir / "contracts.py"
     )
     print(f"Generated {path}")
 

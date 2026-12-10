@@ -22,7 +22,7 @@ class DefinitionTest(unittest.TestCase):
         def load(dst: tisa.u32):
             tisa.requires(dst < 2)
 
-        @isa.goal
+        @isa.contract
         def contract(A: tisa.i8[1], *, C: tisa.i8[1]):
             tisa.ensure(C[0] == A[0])
 
@@ -56,7 +56,7 @@ class DefinitionTest(unittest.TestCase):
             s.dst.next[dst] = tisa.cast(s.src[src], dtype="u16", overflow="wrap")
             s.dst.next[dst + 1] = tisa.cast(s.src[src], dtype="u16", overflow="saturate")
 
-        @isa.goal
+        @isa.contract
         def converted(A: tisa.i32[1], *, C: tisa.u16[2]):
             tisa.requires(A[0] == -1)
             tisa.ensure(C[0] == 65535, C[1] == 0)
@@ -106,7 +106,7 @@ class DefinitionTest(unittest.TestCase):
             tisa.requires(src < 2, dst < 2)
             s.dram.next[dst] = s.dram[src]
 
-        @isa.goal
+        @isa.contract
         def contract(A: tisa.i8[1], *, C: tisa.i8[1]):
             tisa.ensure(C[0] == A[0])
 

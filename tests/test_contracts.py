@@ -1,4 +1,4 @@
-"""Goal composition, portable operators, and relational contracts."""
+"""Contract composition, portable operators, and relational contracts."""
 
 import unittest
 from dataclasses import replace
@@ -7,15 +7,15 @@ from fractions import Fraction
 import z3
 
 import tisa
-from examples.gemmini.goal import conv2d as gemmini_conv2d
-from examples.gemmini.goal import matmul as gemmini_matmul
+from examples.gemmini.contract import conv2d as gemmini_conv2d
+from examples.gemmini.contract import matmul as gemmini_matmul
 from examples.gemmini.hardware_mapping import chip, gemmini_timing, mapping
 from examples.gemmini.instructions import gemmini
 from examples.gemmini.schedule import conv2d_weight_stationary, matmul_weight_stationary
-from examples.sample.goal import matmul as sample_matmul
-from tisa.goals.evaluation import evaluate
-from tisa.goals.library.conv2d import conv2d
-from tisa.goals.library.matmul import K, M, N, matmul
+from examples.sample.contract import matmul as sample_matmul
+from tisa.contracts.evaluation import evaluate
+from tisa.contracts.library.conv2d import conv2d
+from tisa.contracts.library.matmul import K, M, N, matmul
 from tisa.instructions.simulator import check_element, round_float
 from tisa.nodes import Constant, TensorDType
 from tisa.schedules.definition import Invocation
@@ -24,18 +24,18 @@ from tisa.verifier import VerificationInconclusive
 (L,) = tisa.dims("L")
 
 
-@tisa.portable_goal("test.numeric_copy")
+@tisa.portable_contract("test.numeric_copy")
 def numeric_copy(X: tisa.Numeric[L], *, Y: tisa.Numeric[L]):
     for i in range(L):
         tisa.ensure(Y[i] == tisa.cast(X[i], dtype=Y.dtype))
 
 
-@tisa.portable_goal("test.integer_copy")
+@tisa.portable_contract("test.integer_copy")
 def integer_copy(X: tisa.Integer[L], *, Y: tisa.Integer[L]):
     numeric_copy(X, Y=Y)
 
 
-class GoalCompositionTest(unittest.TestCase):
+class ContractCompositionTest(unittest.TestCase):
     def test_numeric_families_cover_integer_and_float(self):
         for dtype in (*tisa.IntegerType, *tisa.FloatingType):
             self.assertTrue(tisa.Numeric.accepts(dtype))
@@ -59,7 +59,7 @@ class GoalCompositionTest(unittest.TestCase):
         self.assertEqual(gemmini_matmul.formula.overflow, "wrap")
         self.assertIn(matmul_weight_stationary, gemmini.schedules(matmul))
 
-        @tisa.portable_goal("test.float_matmul_request")
+        @tisa.portable_contract("test.float_matmul_request")
         def incompatible(A: tisa.f32[M, K], B: tisa.f32[K, N], *, C: tisa.f32[M, N]):
             matmul(A, B, C=C)
 
@@ -68,7 +68,7 @@ class GoalCompositionTest(unittest.TestCase):
     def test_call_renames_tensors_and_dimensions_without_capturing_indices(self):
         (i,) = tisa.dims("i")
 
-        @tisa.portable_goal("test.renamed")
+        @tisa.portable_contract("test.renamed")
         def renamed(A: tisa.i8[i], *, C: tisa.i32[i]):
             integer_copy(A, Y=C)
 
@@ -82,11 +82,11 @@ class GoalCompositionTest(unittest.TestCase):
         self.assertEqual(renamed.formula.dtype, tisa.i32)
 
     def test_integer_and_float_conversions(self):
-        @tisa.portable_goal("test.narrow")
+        @tisa.portable_contract("test.narrow")
         def narrow(A: tisa.i32[L], *, C: tisa.i8[L]):
             numeric_copy(A, Y=C)
 
-        @tisa.portable_goal("test.float_copy")
+        @tisa.portable_contract("test.float_copy")
         def float_copy(A: tisa.f64[L], *, C: tisa.f32[L]):
             numeric_copy(A, Y=C)
 
@@ -105,7 +105,7 @@ class GoalCompositionTest(unittest.TestCase):
             check_element(1.1, tisa.f32)
 
     def test_float_matmul_uses_exact_dot_then_output_rounding(self):
-        @tisa.portable_goal("test.float_matmul")
+        @tisa.portable_contract("test.float_matmul")
         def float_matmul(A: tisa.f32[1, 3], B: tisa.f32[3, 1], *, C: tisa.f32[1, 1]):
             matmul(A, B, C=C)
 
@@ -115,7 +115,7 @@ class GoalCompositionTest(unittest.TestCase):
         self.assertEqual(float_matmul.formula.dtype, tisa.f32)
 
     def test_composed_preconditions_and_multiple_outputs(self):
-        @tisa.portable_goal("test.positive_total")
+        @tisa.portable_contract("test.positive_total")
         def positive_total(
             X: tisa.Numeric[L], *, total: tisa.Numeric[()], count: tisa.i32[()]
         ):
@@ -127,7 +127,7 @@ class GoalCompositionTest(unittest.TestCase):
             )
             tisa.ensure(count[()] == L)
 
-        @tisa.portable_goal("test.fixed_total")
+        @tisa.portable_contract("test.fixed_total")
         def fixed_total(A: tisa.i8[3], *, result: tisa.i32[()], size: tisa.i32[()]):
             positive_total(A, total=result, count=size)
 
@@ -152,31 +152,31 @@ class GoalCompositionTest(unittest.TestCase):
     def test_reject_incompatible_calls(self):
         with self.assertRaisesRegex(ValueError, "does not satisfy Integer"):
 
-            @tisa.portable_goal("test.bad_integer")
+            @tisa.portable_contract("test.bad_integer")
             def bad_integer(A: tisa.f32[L], *, C: tisa.f32[L]):
                 integer_copy(A, Y=C)
 
         with self.assertRaisesRegex(ValueError, "inconsistent dimension"):
 
-            @tisa.portable_goal("test.bad_shape")
+            @tisa.portable_contract("test.bad_shape")
             def bad_shape(A: tisa.i8[2], *, C: tisa.i8[3]):
                 numeric_copy(A, Y=C)
 
         with self.assertRaisesRegex(ValueError, "input/output role"):
 
-            @tisa.portable_goal("test.bad_role")
+            @tisa.portable_contract("test.bad_role")
             def bad_role(A: tisa.i8[L], *, C: tisa.i8[L]):
                 numeric_copy(C, Y=A)
 
         with self.assertRaisesRegex(ValueError, "outputs must match"):
 
-            @tisa.portable_goal("test.bad_keyword")
+            @tisa.portable_contract("test.bad_keyword")
             def bad_keyword(A: tisa.i8[L], *, C: tisa.i8[L]):
                 numeric_copy(A, C=C)
 
         with self.assertRaisesRegex(ValueError, "unsupported cast overflow"):
 
-            @tisa.portable_goal("test.float_wrap")
+            @tisa.portable_contract("test.float_wrap")
             def float_wrap(A: tisa.f32[L], *, C: tisa.f32[L]):
                 for i in range(L):
                     tisa.ensure(C[i] == tisa.cast(A[i], dtype=C.dtype, overflow="wrap"))
@@ -195,7 +195,7 @@ class GoalCompositionTest(unittest.TestCase):
             tisa.i32[L] @ s.data
         with self.assertRaisesRegex(ValueError, "owning ISA"):
 
-            @isa.goal
+            @isa.contract
             def wrong_owner(A: tisa.i8[L] @ foreign.data, *, C: tisa.i32[L] @ s.out):
                 numeric_copy(A, Y=C)
 
@@ -205,7 +205,7 @@ class GoalCompositionTest(unittest.TestCase):
             class AbstractState:
                 data: tisa.Numeric[8]
 
-    def test_float_goal_through_simulation_entry_point(self):
+    def test_float_contract_through_simulation_entry_point(self):
         @tisa.state
         class State:
             data: tisa.f32[4]
@@ -219,11 +219,11 @@ class GoalCompositionTest(unittest.TestCase):
             tisa.requires(dst < 4, src < 4)
             state.data.next[dst] = state.data[src]
 
-        @isa.goal
-        def copy_goal(A: tisa.f32[L] @ s.data, *, C: tisa.f32[L] @ s.data):
+        @isa.contract
+        def copy_contract(A: tisa.f32[L] @ s.data, *, C: tisa.f32[L] @ s.data):
             numeric_copy(A, Y=C)
 
-        @isa.schedule(implements=copy_goal)
+        @isa.schedule(implements=copy_contract)
         def copy_values(A, *, C):
             (L,) = A.shape
             for i in range(L):
@@ -260,7 +260,7 @@ class PortableConv2dTest(unittest.TestCase):
         self.assertIs(result.winner.schedule, conv2d_weight_stationary)
 
     def test_integer_outputs_saturate_and_filter_is_cross_correlated(self):
-        @tisa.portable_goal("test.integer_conv2d")
+        @tisa.portable_contract("test.integer_conv2d")
         def integer_conv2d(X: tisa.i32[2, 3], F: tisa.i32[2, 2], *, Y: tisa.i8[1, 2]):
             conv2d(X, F, Y=Y)
 
@@ -280,7 +280,7 @@ class PortableConv2dTest(unittest.TestCase):
                 )
 
     def test_float_outputs_round_after_exact_accumulation(self):
-        @tisa.portable_goal("test.float_conv2d")
+        @tisa.portable_contract("test.float_conv2d")
         def float_conv2d(X: tisa.f32[3, 3], F: tisa.f32[3, 3], *, Y: tisa.f32[1, 1]):
             conv2d(X, F, Y=Y)
 
@@ -303,7 +303,7 @@ class PortableConv2dTest(unittest.TestCase):
             conv2d.validate_shape(dict(H=2, W=2, K=2, OH=2, OW=1))
         with self.assertRaisesRegex(ValueError, "inconsistent dimension K"):
 
-            @tisa.portable_goal("test.nonsquare_conv2d")
+            @tisa.portable_contract("test.nonsquare_conv2d")
             def nonsquare_conv2d(
                 X: tisa.i8[2, 3], F: tisa.i8[1, 2], *, Y: tisa.i8[2, 2]
             ):
@@ -311,7 +311,7 @@ class PortableConv2dTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "either overflow or integer_overflow"):
 
-            @tisa.portable_goal("test.conflicting_conversion")
+            @tisa.portable_contract("test.conflicting_conversion")
             def conflicting_conversion(X: tisa.i8[1], *, Y: tisa.i8[1]):
                 tisa.ensure(
                     Y[0]
@@ -356,7 +356,7 @@ def add(dst: tisa.u16, src: tisa.u16):
     s.data.next[dst] = tisa.cast(s.data[dst] + s.data[src], dtype="i32", overflow="wrap")
 
 
-@tisa.portable_goal("test.sum_and_count")
+@tisa.portable_contract("test.sum_and_count")
 def sum_and_count(X: tisa.i32[N], *, total: tisa.i32[()], count: tisa.i32[()]):
     tisa.ensure(total[()] == tisa.cast(sum(X[j] for j in range(N)), dtype="i32", overflow="wrap"))
     tisa.ensure(count[()] == N)
@@ -374,7 +374,7 @@ def accumulate(X, *, total, count):
     isa.store(tisa.base(count), N)
 
 
-@tisa.portable_goal("test.argmax")
+@tisa.portable_contract("test.argmax")
 def argmax(X: tisa.i32[N], *, index: tisa.i32[()]):
     tisa.requires(N > 0)
     i = index[()]
@@ -409,7 +409,7 @@ def choose_greater(X, *, index):
     isa.argmax_pair(tisa.base(index), tisa.base(X), tisa.base(X) + 1, 0)
 
 
-class RelationalGoalTest(unittest.TestCase):
+class RelationalContractTest(unittest.TestCase):
     def test_sum_and_count(self):
         shape = {"N": 3}
         inputs = {"X": [2**31 - 1, 1, 3]}
@@ -445,7 +445,7 @@ class RelationalGoalTest(unittest.TestCase):
         self.assertTrue(schedule_verifier.verify(choose_first, shape={"N": 1}))
 
     def test_output_dependent_index_and_independent_scopes(self):
-        @tisa.portable_goal("test.select")
+        @tisa.portable_contract("test.select")
         def select(X: tisa.i32[2], pos: tisa.i32[()], *, index: tisa.i32[()], Y: tisa.i32[2]):
             tisa.requires(0 <= pos[()] < 2)
             tisa.requires(X[pos[()]] >= -8)
@@ -473,7 +473,7 @@ class RelationalGoalTest(unittest.TestCase):
             copy_both,
             body=(Invocation("store", (Constant(3), Constant(2))), *copy_both.body[1:]),
         )
-        with self.assertRaisesRegex(ValueError, "goal reads outside"):
+        with self.assertRaisesRegex(ValueError, "contract reads outside"):
             schedule_verifier.verify(bad)
 
     def test_select_multi_output_schedule_across_banks(self):
@@ -484,7 +484,7 @@ class RelationalGoalTest(unittest.TestCase):
 
         mixed = tisa.ISA("mixed", state=MixedState)
 
-        @tisa.portable_goal("test.copy_and_count")
+        @tisa.portable_contract("test.copy_and_count")
         def copy_and_count(X: tisa.i8[2], *, Y: tisa.i8[2], count: tisa.i32[()]):
             for i in range(2):
                 tisa.ensure(Y[i] == X[i])
@@ -519,7 +519,7 @@ class RelationalGoalTest(unittest.TestCase):
         self.assertTrue(schedule_verifier.test(copy_with_length, inputs={"X": [-8, 10]}))
 
     def test_unbounded_input_index_is_an_error(self):
-        @tisa.portable_goal("test.pick")
+        @tisa.portable_contract("test.pick")
         def pick(X: tisa.i32[2], pos: tisa.i32[()], *, value: tisa.i32[()]):
             tisa.ensure(value[()] == X[pos[()]])
 
@@ -527,7 +527,7 @@ class RelationalGoalTest(unittest.TestCase):
         tensors = {"X": [10, 20], "pos": pos, "value": 20}
         (result,) = pick.evaluate_postconditions(tensors, {})
         ((condition, message),) = result.bounds
-        self.assertEqual(message, "goal reads outside X[pos]")
+        self.assertEqual(message, "contract reads outside X[pos]")
         invalid = z3.substitute(condition, (pos, z3.IntVal(2)))
         self.assertTrue(z3.is_false(z3.simplify(invalid)))
 
@@ -538,7 +538,7 @@ class RelationalGoalTest(unittest.TestCase):
             tisa.place(value, in_bank=s.data)
             isa.copy(tisa.base(value), tisa.base(X))
 
-        with self.assertRaisesRegex(ValueError, "goal reads outside"):
+        with self.assertRaisesRegex(ValueError, "contract reads outside"):
             schedule_verifier.test(pick_first, inputs={"X": [0, 0], "pos": -1})
-        with self.assertRaisesRegex(ValueError, "goal reads outside.*counterexample"):
+        with self.assertRaisesRegex(ValueError, "contract reads outside.*counterexample"):
             schedule_verifier.verify(pick_first)

@@ -5,7 +5,7 @@ import tisa
 M, K, N = tisa.dims("M K N")
 
 
-@tisa.portable_goal("tisa.matmul")
+@tisa.portable_contract("tisa.matmul")
 def matmul(
     A: tisa.Numeric[M, K],
     B: tisa.Numeric[K, N],

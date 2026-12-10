@@ -1,4 +1,4 @@
-"""The signature and contract of a Python goal."""
+"""Signatures and conditions for TISA contracts."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from ..nodes import (
     element_name,
 )
 from ..states.definition import StateFieldType
-from .evaluation import Evaluated, GoalCheck, evaluate, read_element
+from .evaluation import ContractCheck, Evaluated, evaluate, read_element
 
 if TYPE_CHECKING:
     from ..isa import ISA
@@ -47,7 +47,7 @@ class Condition:
         self,
         tensors: Mapping[str, NestedTensor[ScalarValue]],
         dimensions: Mapping[str, int],
-    ) -> Iterator[Evaluated[GoalCheck]]:
+    ) -> Iterator[Evaluated[ContractCheck]]:
         """Yield each predicate's check and the bounds it needs."""
         for indices in self.bindings(dimensions):
             left, op, right = (
@@ -82,12 +82,12 @@ class Condition:
                 yield Evaluated((label, True, result.value), result.bounds)
 
 
-class GoalShapeNotApplicable(ValueError):
-    """The requested shape falls outside a goal's supported range."""
+class ContractShapeNotApplicable(ValueError):
+    """The requested shape falls outside a contract's supported range."""
 
 
 @dataclass(frozen=True)
-class GoalDefinition:
+class ContractDefinition:
     isa: "ISA | None"
     name: str
     dimensions: tuple[str, ...]
@@ -97,20 +97,20 @@ class GoalDefinition:
     objective: str | None
     postconditions: tuple[Condition, ...]
     preconditions: tuple[Condition, ...]
-    calls: tuple["GoalDefinition", ...] = ()
+    calls: tuple["ContractDefinition", ...] = ()
 
     def validate_shape(self, shape: Mapping[str, int]) -> None:
-        """Validate dimension values and the goal's shape requirements."""
+        """Validate dimension values and the contract's shape requirements."""
         if shape.keys() != set(self.dimensions):
             expected = ", ".join(self.dimensions)
             raise ValueError(
-                f"shape must provide exactly these goal dimensions: {expected}"
+                f"shape must provide exactly these contract dimensions: {expected}"
             )
         if any(type(size) is not int or size <= 0 for size in shape.values()):
             raise ValueError("shape dimensions must be positive integers")
         for predicate in self.requirements:
             if not comparison(predicate, lambda node: scalar(node, shape)):
-                raise GoalShapeNotApplicable(f"goal {self.name!r} requires {predicate}")
+                raise ContractShapeNotApplicable(f"contract {self.name!r} requires {predicate}")
 
     def evaluate_preconditions(
         self,
@@ -128,14 +128,14 @@ class GoalDefinition:
         self,
         tensors: Mapping[str, NestedTensor[ScalarValue]],
         shape: Mapping[str, int],
-    ) -> Iterator[Evaluated[GoalCheck]]:
+    ) -> Iterator[Evaluated[ContractCheck]]:
         """Yield checks over the original inputs and final outputs."""
         for condition in self.postconditions:
             yield from condition.checks(tensors, shape)
 
     @property
     def output(self) -> Tensor:
-        """The output of a single-output goal."""
+        """The output of a single-output contract."""
         (output,) = self.outputs
         return output
 

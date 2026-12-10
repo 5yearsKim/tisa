@@ -32,7 +32,7 @@ def move_cell(dst: tisa.u16, src: tisa.u16):
     s.bank.next[dst] = s.bank[src]
 
 
-@tisa.portable_goal("test.all_shapes_transpose")
+@tisa.portable_contract("test.all_shapes_transpose")
 def transpose(A: tisa.i8[N, 2, 1, 1, 2], *, C: tisa.i8[2, N, 1, 1, 2]):
     for i in range(N):
         for j in range(2):
@@ -133,7 +133,7 @@ class AllShapesTest(unittest.TestCase):
 (M,) = tisa.dims("M")
 
 
-@sample.goal
+@sample.contract
 def affine_matmul(A: tisa.i8[M, 2], B: tisa.i8[2, 2], *, C: tisa.i32[M, 2]):
     for i in range(M):
         for j in range(2):
@@ -218,7 +218,7 @@ def store(dst: tisa.u16):
     s.words.next[dst] = s.acc[0]
 
 
-@tisa.portable_goal("test.symbolic_dot")
+@tisa.portable_contract("test.symbolic_dot")
 def dot(A: tisa.i8[K], B: tisa.i8[K], *, total: tisa.i32[()]):
     tisa.ensure(
         total[()] == tisa.cast(sum(A[i] * B[i] for i in range(K)), dtype=total.dtype)

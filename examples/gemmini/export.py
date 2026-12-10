@@ -23,7 +23,7 @@ def export_operands(
 ) -> Iterator[ExportCall]:
     """Prepare addresses for C export of a verified Gemmini schedule."""
     fields = schedule.isa.state_fields
-    outputs = {tensor.name for tensor in schedule.goal.outputs}
+    outputs = {tensor.name for tensor in schedule.contract.outputs}
     load_strides = {}
     conv_kernel = conv_width = conv_input = conv_weights = None
     # Each scratchpad row records how many columns were actually loaded.

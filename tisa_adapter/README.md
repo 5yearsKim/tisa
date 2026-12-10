@@ -1,6 +1,6 @@
 # Generate Torch and TVM integrations
 
-Define a pattern with `tisa_adapter.ops`, supply an explicit tensor signature, and generate a portable TISA goal plus Torch and TVM registrations. Both registrations accept the same goal-to-kernel function. The demo compiles a model with external calls to the accelerator implementation.
+Define a pattern with `tisa_adapter.ops`, supply an explicit tensor signature, and generate a portable TISA contract plus Torch and TVM registrations. Both registrations accept the same contract-to-kernel function. The demo compiles a model with external calls to the accelerator implementation.
 
 ## Define and generate
 
@@ -30,9 +30,9 @@ generate_bundle(
 )
 ```
 
-The generated directory contains `patterns.json`, `goals.py`, `torch_adapter.py`, and `tvm_adapter.py`. Goals have concrete shapes and preserve the dtype of each intermediate, including integer wrapping. Their identities include the typed graph and attributes. Regenerate for another signature.
+The generated directory contains `patterns.json`, `contracts.py`, `torch_adapter.py`, and `tvm_adapter.py`. Contracts have concrete shapes and preserve the dtype of each intermediate, including integer wrapping. Their identities include the typed graph and attributes. Regenerate bundles created with the previous API or a different signature.
 
-Use `generate_portable_goals(graphs, path=...)` to write the goals separately. `TorchAdapter.generate(graphs, path=..., goals=...)` and `TVMAdapter.generate(graphs, path=..., goals=...)` accept the loaded goals module and check its contracts before writing the adapter.
+Use `generate_portable_contracts(graphs, path=...)` to write the contracts separately. `TorchAdapter.generate(graphs, path=..., contracts=...)` and `TVMAdapter.generate(graphs, path=..., contracts=...)` accept the loaded module and check each contract against its registered pattern before writing the adapter.
 
 ```python
 import torch
@@ -59,7 +59,7 @@ Run these three commands from the repository root. Use `torch` or `tvm` for the 
 
 ```sh
 uv run --directory tisa_adapter --locked --python 3.11 \
-  python -m examples.generate_goal
+  python -m examples.generate_contract
 
 uv run --directory tisa_adapter --locked --python 3.11 \
   python -m examples.generate_adapter --compiler tvm
@@ -68,7 +68,7 @@ uv run --directory tisa_adapter --locked --python 3.11 \
   python -m examples.compile_model --compiler tvm
 ```
 
-`generate_goal` writes `goals.py` for both patterns. `generate_adapter` checks those goals and writes `torch_adapter.py` or `tvm_adapter.py`. `compile_model` uses hardware-neutral reference schedules, checks that both patterns become external calls, and writes the native host artifact under `build/tisa_adapter/compiled/<compiler>/`.
+`generate_contract` writes `contracts.py` for both patterns. `generate_adapter` checks those contracts and writes `torch_adapter.py` or `tvm_adapter.py`. `compile_model` uses hardware-neutral reference schedules, checks that both patterns become external calls, and writes the native host artifact under `build/tisa_adapter/compiled/<compiler>/`.
 
 | Compiler | Model artifact | Inspection file |
 | --- | --- | --- |
@@ -79,18 +79,18 @@ uv run --directory tisa_adapter --locked --python 3.11 \
 
 ## Supply an accelerator implementation
 
-Pass a function to `install()`. The function receives a portable `GoalDefinition` and returns a `Kernel` for any goal it can execute. For an accelerator with an existing schedule and launcher, the entire implementation can be a lookup.
+Pass a function to `install()`. The function receives a portable `ContractDefinition` and returns a `Kernel` for any contract it can execute. For an accelerator with an existing schedule and launcher, the entire implementation can be a lookup.
 
 ```python
 from tisa_adapter import Kernel
 
-kernels = {matmul_schedule.goal.name: Kernel(schedule=matmul_schedule, run=launch_matmul)}
+kernels = {matmul_schedule.contract.name: Kernel(schedule=matmul_schedule, run=launch_matmul)}
 
-def implementation(goal):
-    return kernels.get(goal.name)
+def implementation(contract):
+    return kernels.get(contract.name)
 ```
 
-`launch_matmul(arrays)` receives ordered, contiguous NumPy input tensors and returns the output with the goal's declared shape and dtype. Use `Kernel(schedule=matmul_schedule)` to emit an external call for the vendor to bind later. Return `None` from `implementation` for goals the accelerator does not support.
+`launch_matmul(arrays)` receives ordered, contiguous NumPy input tensors and returns the output with the contract's declared shape and dtype. Use `Kernel(schedule=matmul_schedule)` to emit an external call for the vendor to bind later. Return `None` from `implementation` for contracts the accelerator does not support.
 
 The shared runtime verifies the schedule before enabling its call. A wrong contract or invalid schedule raises an error. An inapplicable or inconclusive schedule uses framework fallback. Verification covers every valid input at the generated shape under the vendor instruction semantics.
 
@@ -109,4 +109,4 @@ uv run --directory tisa_adapter --locked --python 3.11 --group dev \
   python -m pytest -q tests
 ```
 
-Host tests verify generated schedules against their goals, then exercise both compiler adapters with a reference implementation. They include integer overflow, multiple registrations, partial shapes, missing schedules, overlapping patterns and shared intermediates.
+Host tests verify generated schedules against their contracts, then exercise both compiler adapters with a reference implementation. They include integer overflow, multiple registrations, partial shapes, missing schedules, overlapping patterns and shared intermediates.

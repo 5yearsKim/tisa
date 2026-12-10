@@ -1,4 +1,4 @@
-"""Evaluate a goal over entry inputs and the outputs of one execution."""
+"""Evaluate a contract over entry inputs and the outputs of one execution."""
 
 from __future__ import annotations
 
@@ -27,10 +27,10 @@ if TYPE_CHECKING:
     from ..instructions.simulator import Simulator
     from ..schedules.evaluation import NestedTensor, PlacedTensor
     from ..states.access import Address
-    from .definition import GoalDefinition
+    from .definition import ContractDefinition
 
 
-GoalCheck = tuple[str, ScalarValue | ConditionValue, ScalarValue | ConditionValue]
+ContractCheck = tuple[str, ScalarValue | ConditionValue, ScalarValue | ConditionValue]
 BoundsRequirement = tuple[ConditionValue, str]
 ValueT = TypeVar("ValueT")
 
@@ -61,7 +61,7 @@ def evaluate(
     tensors: Mapping[str, NestedTensor[ScalarValue]],
     indices: Mapping[str, int],
 ) -> Evaluated[ScalarValue | ConditionValue]:
-    """Evaluate a scalar goal expression and collect its symbolic bounds."""
+    """Evaluate a scalar contract expression and collect its symbolic bounds."""
     bounds: list[BoundsRequirement] = []
 
     def visit(
@@ -84,7 +84,7 @@ def evaluate(
 
                 if isinstance(dtype, TensorDType):
                     raise ValueError(
-                        "evaluate a concrete caller goal to resolve tensor.dtype"
+                        "evaluate a concrete caller contract to resolve tensor.dtype"
                     )
                 return Simulator.cast(visit(operand, bindings), dtype, overflow)
             case Sum(index, upper, term):
@@ -92,7 +92,7 @@ def evaluate(
                     visit(term, {**bindings, index: i})
                     for i in range(visit(upper, bindings))
                 )
-        raise TypeError(f"unsupported goal expression {type(expression).__name__}")
+        raise TypeError(f"unsupported contract expression {type(expression).__name__}")
 
     value = visit(node, indices)
     return Evaluated(value, tuple(bounds))
@@ -116,13 +116,13 @@ def read_element(
         if type(index) is int:
             if not 0 <= index < size:
                 raise ValueError(
-                    f"goal reads outside {element_name(name, coordinates)}"
+                    f"contract reads outside {element_name(name, coordinates)}"
                 )
             return gather(elements[index], axis + 1)
 
         from ..instructions.simulator import Simulator
 
-        message = f"goal reads outside {element_name(name, coordinates)}"
+        message = f"contract reads outside {element_name(name, coordinates)}"
         if size == 0:
             raise ValueError(message)
         bounds.append(((index >= 0) & (index < size), message))
@@ -137,13 +137,13 @@ def read_element(
 
 def read_outputs(
     simulator: Simulator,
-    goal: GoalDefinition,
+    contract: ContractDefinition,
     placements: Mapping[str, PlacedTensor],
 ) -> tuple[dict[str, NestedTensor[ScalarValue]], set[Address]]:
     """Read the output tensors and return the addresses they occupy."""
     outputs = {}
     addresses = set()
-    for tensor in goal.outputs:
+    for tensor in contract.outputs:
         region = placements[tensor.name]
         coordinates = product(*(range(size) for size in region.shape))
         for index, position in enumerate(coordinates, region.base):

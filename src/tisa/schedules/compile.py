@@ -9,7 +9,7 @@ from types import FunctionType
 from typing import TYPE_CHECKING
 
 from ..commands import Part
-from ..goals.definition import GoalDefinition, Tensor
+from ..contracts.definition import ContractDefinition, Tensor
 from ..nodes import BankAccess, Binary, Call, Comparison, Constant, Name
 from ..parser import ParsedFunction, TisaParser
 from ..parser.operators import ARITHMETIC, COMPARISONS
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 def compile_schedule(
     isa: ISA,
     name: str,
-    goal: GoalDefinition,
+    contract: ContractDefinition,
     function: FunctionType | ParsedFunction,
     *,
     tile_ir_only: bool = False,
@@ -52,22 +52,22 @@ def compile_schedule(
     parameters = tuple(
         inspect.signature(source.function, eval_str=True).parameters.values()
     )
-    tensors = (*goal.inputs, *goal.outputs)
+    tensors = (*contract.inputs, *contract.outputs)
     if len(parameters) != len(tensors) or any(
         parameter.name != tensor.name
         or parameter.default is not parameter.empty
         or parameter.kind
         not in (
             (parameter.KEYWORD_ONLY,)
-            if tensor in goal.outputs
+            if tensor in contract.outputs
             else (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
         )
         for parameter, tensor in zip(parameters, tensors)
     ):
         raise source.error(
-            source.node, "schedule parameters must match the goal signature"
+            source.node, "schedule parameters must match the contract signature"
         )
-    body = ScheduleBody(isa, goal, source, tile_ir_only=tile_ir_only)
+    body = ScheduleBody(isa, contract, source, tile_ir_only=tile_ir_only)
     for parameter, tensor in zip(parameters, tensors, strict=True):
         body.parameter(parameter, tensor)
     statements = body.compile(
@@ -80,7 +80,7 @@ def compile_schedule(
         )
     return ScheduleDefinition(
         isa,
-        goal,
+        contract,
         name,
         tuple(body.placements),
         statements,
@@ -93,13 +93,13 @@ class ScheduleBody:
     def __init__(
         self,
         isa: ISA,
-        goal: GoalDefinition,
+        contract: ContractDefinition,
         source: ParsedFunction,
         *,
         tile_ir_only: bool,
     ) -> None:
         self.isa = isa
-        self.goal = goal
+        self.contract = contract
         self.source = source
         self.tile_ir_only = tile_ir_only
         self.state = object()
@@ -114,7 +114,7 @@ class ScheduleBody:
             if annotation.layout != tensor.layout:
                 raise self.source.error(
                     self.source.node,
-                    f"{tensor.name}: dtype and shape must match the goal",
+                    f"{tensor.name}: dtype and shape must match the contract",
                 )
             try:
                 bank = annotation.argument_bank(self.isa)
@@ -125,7 +125,7 @@ class ScheduleBody:
             self.place_tensor(tensor, bank, self.source.node)
         elif isinstance(annotation, StateFieldType) and annotation != tensor.layout:
             raise self.source.error(
-                self.source.node, f"{tensor.name}: dtype and shape must match the goal"
+                self.source.node, f"{tensor.name}: dtype and shape must match the contract"
             )
         elif tensor.bank is not None:
             self.place_tensor(tensor, tensor.bank, self.source.node)
@@ -137,9 +137,9 @@ class ScheduleBody:
             raise self.source.error(node, f"duplicate placement for {tensor.name!r}")
         if tensor.bank is not None and tensor.bank != bank:
             raise self.source.error(
-                node, f"{tensor.name}: goal requires bank {tensor.bank!r}"
+                node, f"{tensor.name}: contract requires bank {tensor.bank!r}"
             )
-        kind = "output" if tensor in self.goal.outputs else "input"
+        kind = "output" if tensor in self.contract.outputs else "input"
         self.placements.append(Placement(kind, (tensor.name,), bank))
         self.placed.add(tensor.name)
 
@@ -148,7 +148,7 @@ class ScheduleBody:
             raise self.source.error(
                 call, "expected one or more schedule shape comparisons"
             )
-        dimensions = {name: Name(name) for name in self.goal.dimensions}
+        dimensions = {name: Name(name) for name in self.contract.dimensions}
         for condition in call.args:
             if isinstance(condition, ast.Compare) and len(condition.ops) == 1:
                 op = COMPARISONS.get(type(condition.ops[0]))
@@ -257,7 +257,7 @@ class ScheduleBody:
         if not isinstance(target, ast.Name):
             raise self.source.error(target, "expected a local name")
         name = validate_identifier(target.id)
-        if name in names or (name in self.goal.dimensions and value != Name(name)):
+        if name in names or (name in self.contract.dimensions and value != Name(name)):
             raise self.source.error(target, f"local {name!r} shadows an existing name")
         names[name] = value
         return name
@@ -285,7 +285,7 @@ class ScheduleBody:
             names[name] = TileName(name)
             yield ViewBinding(name, value)
         elif isinstance(value, ScalarExpression):
-            if isinstance(target, ast.Name) and target.id in self.goal.dimensions:
+            if isinstance(target, ast.Name) and target.id in self.contract.dimensions:
                 self.bind(target, value, names)
             else:
                 name = self.bind(target, value, names)
@@ -313,9 +313,9 @@ class ScheduleBody:
             raise self.source.error(
                 call, "placement requires tensors and a state field"
             )
-        kind = "output" if tensors[0] in self.goal.outputs else "input"
+        kind = "output" if tensors[0] in self.contract.outputs else "input"
         for tensor in tensors:
-            if (tensor in self.goal.outputs) != (kind == "output"):
+            if (tensor in self.contract.outputs) != (kind == "output"):
                 raise self.source.error(call, "place inputs and output separately")
             if tensor.name in self.placed:
                 raise self.source.error(
@@ -323,7 +323,7 @@ class ScheduleBody:
                 )
             if tensor.bank is not None and tensor.bank != field.name:
                 raise self.source.error(
-                    call, f"{tensor.name}: goal requires bank {tensor.bank!r}"
+                    call, f"{tensor.name}: contract requires bank {tensor.bank!r}"
                 )
             self.placed.add(tensor.name)
         tensor_names = tuple(tensor.name for tensor in tensors)

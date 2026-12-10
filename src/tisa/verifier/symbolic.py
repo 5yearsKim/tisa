@@ -1,4 +1,4 @@
-"""Prove symbolic schedule effects against the independently lowered goal."""
+"""Prove symbolic schedule effects against the independently lowered contract."""
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -38,7 +38,7 @@ class SymbolicVerification:
             raise VerificationInconclusive(
                 "symbolic verification of floating-point state is unavailable"
             )
-        if schedule.goal.preconditions:
+        if schedule.contract.preconditions:
             raise VerificationInconclusive(
                 "symbolic verification requires shape-only preconditions"
             )
@@ -46,11 +46,11 @@ class SymbolicVerification:
         self.domain = ShapeDomain(schedule)
         self.inputs = {
             tensor.name: self.domain.tensors[tensor.name]
-            for tensor in schedule.goal.inputs
+            for tensor in schedule.contract.inputs
         }
         self.outputs = {
             tensor.name: self.domain.tensors[tensor.name]
-            for tensor in schedule.goal.outputs
+            for tensor in schedule.contract.outputs
         }
         lowering = ScheduleEvents(schedule, self.domain)
         self.flow = Dataflow(self.domain, lowering.lower())
@@ -95,7 +95,7 @@ class SymbolicVerification:
                 region.contains(cell),
                 f"schedule left {name} output unwritten",
             )
-        for condition in self.schedule.goal.postconditions:
+        for condition in self.schedule.contract.postconditions:
             predicate = condition.predicate
             if (
                 predicate.op != "=="
@@ -105,7 +105,7 @@ class SymbolicVerification:
                 raise VerificationInconclusive(
                     "symbolic verification requires output equalities"
                 )
-            for values, guard in self.goal_instances(
+            for values, guard in self.contract_instances(
                 condition.loops, d.dimensions, d.true
             ):
                 target = self.element(predicate.left, values, guard)
@@ -124,10 +124,10 @@ class SymbolicVerification:
                         )
                     elif d.find(when) is not None:
                         raise VerificationInconclusive(
-                            "unsupported symbolic goal expression"
+                            "unsupported symbolic contract expression"
                         )
 
-    def goal_instances(
+    def contract_instances(
         self,
         loops: tuple[tuple[str, Expression], ...],
         values: Mapping[str, Index],
@@ -142,12 +142,12 @@ class SymbolicVerification:
         count = constant_integer(stop)
         if count is not None and count <= 8:
             for index in range(count):
-                yield from self.goal_instances(
+                yield from self.contract_instances(
                     tuple(rest), {**values, name: index}, guard
                 )
         else:
             index = d.integer(name)
-            yield from self.goal_instances(
+            yield from self.contract_instances(
                 tuple(rest),
                 {**values, name: index},
                 d.all(guard, 0 <= index, index < stop),
@@ -168,7 +168,7 @@ class SymbolicVerification:
             d.require(
                 d.all(0 <= coordinate, coordinate < size),
                 guard,
-                f"goal reads outside {element}",
+                f"contract reads outside {element}",
             )
         return region.cell(coordinates)
 
@@ -256,18 +256,18 @@ class SymbolicVerification:
         upper = index_expression(reduction.upper, values, {})
         in_range = d.all(0 <= expected_index, expected_index < upper)
         bindings = {**values, reduction.index: expected_index}
-        goal_left = self.element(term.left, bindings, d.all(when, in_range))
-        goal_right = self.element(term.right, bindings, d.all(when, in_range))
+        contract_left = self.element(term.left, bindings, d.all(when, in_range))
+        contract_right = self.element(term.right, bindings, d.all(when, in_range))
         expected_pair = d.all(
-            in_range, goal_left.matches(left), goal_right.matches(right)
+            in_range, contract_left.matches(left), contract_right.matches(right)
         )
-        goal = z3.Exists(expected_index, expected_pair)
-        other_index = d.integer("other_goal_term")
+        contract = z3.Exists(expected_index, expected_pair)
+        other_index = d.integer("other_contract_term")
         other_pair = z3.substitute(expected_pair, (expected_index, other_index))
         d.admit(
             d.negate(d.all(expected_pair, other_pair, expected_index != other_index)),
             when,
-            "goal reduction may repeat an input pair",
+            "contract reduction may repeat an input pair",
         )
 
         contributions = []
@@ -288,7 +288,7 @@ class SymbolicVerification:
             d.admit(
                 update.dtype == expression.dtype,
                 active,
-                "accumulator and goal moduli differ",
+                "accumulator and contract moduli differ",
             )
             for product in update.products:
                 a = self.flow.origins(product.left, event.order)
@@ -335,7 +335,7 @@ class SymbolicVerification:
         actual = d.any(*(item.event.exists(item.matches) for item in contributions))
         selected = {term.left.name: left.index, term.right.name: right.index}
         for item in contributions:
-            model = d.find(d.all(when, item.event.guard, item.matches, d.negate(goal)))
+            model = d.find(d.all(when, item.event.guard, item.matches, d.negate(contract)))
             if model is not None:
                 self.mismatch(model, output, values, selected, 0, 1)
         model = d.find(d.all(when, expected_pair, d.negate(actual)))

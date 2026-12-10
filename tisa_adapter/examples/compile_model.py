@@ -11,7 +11,7 @@ from tvm import relax
 
 from tisa_adapter import TensorGraph, load_module
 
-from .generate_goal import DEFAULT_WORK_DIR, PATTERNS
+from .generate_contract import DEFAULT_WORK_DIR, PATTERNS
 from .reference_schedule import create_reference_implementation
 
 
@@ -93,7 +93,7 @@ def write_manifest(path: Path, compiler: str, externals: dict[str, dict]) -> Non
             {
                 "symbol": symbol,
                 "pattern": record["name"],
-                "goal": record["contract"],
+                "contract": record["contract"],
                 "inputs": [
                     spec
                     for node, spec in zip(record["nodes"], tensors, strict=True)
@@ -115,9 +115,9 @@ def main() -> None:
     args = parser.parse_args()
 
     adapter_path = args.work_dir / f"{args.compiler}_adapter.py"
-    if not (args.work_dir / "goals.py").is_file():
+    if not (args.work_dir / "contracts.py").is_file():
         parser.error(
-            f"{args.work_dir / 'goals.py'} is missing. Run generate_goal first."
+            f"{args.work_dir / 'contracts.py'} is missing. Run generate_contract first."
         )
     if not adapter_path.is_file():
         parser.error(

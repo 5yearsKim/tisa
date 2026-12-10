@@ -3,7 +3,7 @@
 import argparse
 
 from . import schedule as _schedule  # Register the vendor's schedules.
-from .goal import matmul
+from .contract import matmul
 from .hardware import ExampleChip as chip
 from .hardware import sample_timing
 from .instructions import sample

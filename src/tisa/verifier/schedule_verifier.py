@@ -1,11 +1,11 @@
-"""Check Python schedules against their declared goals."""
+"""Check Python schedules against their declared contracts."""
 
 from collections.abc import Iterator, Mapping, Sequence
 from numbers import Integral, Real
 
+from ..contracts.definition import Tensor
+from ..contracts.evaluation import read_outputs
 from ..dtype import FloatingType
-from ..goals.definition import Tensor
-from ..goals.evaluation import read_outputs
 from ..instructions.simulator import Simulator, check_element
 from ..nodes import element_name
 from ..schedules.definition import ScheduleDefinition
@@ -29,7 +29,7 @@ class ScheduleVerifier:
     ) -> bool:
         """Prove correctness at the given shape or across all admissible shapes.
 
-        With shape=None, goals with shape parameters use symbolic execution.
+        With shape=None, contracts with shape parameters use symbolic execution.
         Supply a shape to explicitly use the fixed-shape executor.
 
         Returns True on proof, raises ValueError for a violation, and raises
@@ -39,7 +39,7 @@ class ScheduleVerifier:
             schedule.isa.state, type
         ):
             raise ValueError("expected a schedule with a Python state layout")
-        if shape is None and schedule.goal.dimensions:
+        if shape is None and schedule.contract.dimensions:
             prove_symbolic(schedule)
         else:
             prove(schedule, {} if shape is None else dict(shape))
@@ -59,13 +59,13 @@ class ScheduleVerifier:
             raise ValueError("expected a schedule with a Python state layout")
         shape = {} if shape is None else dict(shape)
         placements = place_tensors(schedule, shape)
-        goal = schedule.goal
+        contract = schedule.contract
         simulator = Simulator(schedule.isa.state_fields)
-        original = _load_inputs(simulator, goal.inputs, inputs, placements)
-        for result in goal.evaluate_preconditions(original, shape):
+        original = _load_inputs(simulator, contract.inputs, inputs, placements)
+        for result in contract.evaluate_preconditions(original, shape):
             predicate, holds = result.value
             simulator.require(
-                holds, f"inputs violate {goal.name} precondition {predicate}"
+                holds, f"inputs violate {contract.name} precondition {predicate}"
             )
 
         for name, operands in schedule.expand(shape, placements):
@@ -74,12 +74,12 @@ class ScheduleVerifier:
             except ValueError as error:
                 raise ValueError(f"{schedule.name}: {name}: {error}") from error
 
-        outputs, _ = read_outputs(simulator, goal, placements)
-        for result in goal.evaluate_postconditions({**original, **outputs}, shape):
+        outputs, _ = read_outputs(simulator, contract, placements)
+        for result in contract.evaluate_postconditions({**original, **outputs}, shape):
             location, expected, actual = result.value
             if actual != expected:
                 raise ValueError(
-                    f"{schedule.name} violates {goal.name} at {location}: expected {expected}, got {actual}"
+                    f"{schedule.name} violates {contract.name} at {location}: expected {expected}, got {actual}"
                 )
         return True
 

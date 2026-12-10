@@ -1,9 +1,9 @@
-"""Prove that a schedule satisfies its goal and preserves protected bank state."""
+"""Prove that a schedule satisfies its contract and preserves protected bank state."""
 
 from collections.abc import Mapping
 from math import prod
 
-from ..goals.evaluation import read_outputs
+from ..contracts.evaluation import read_outputs
 from ..schedules.definition import ScheduleDefinition
 from ..schedules.evaluation import TileSlot, place_tensors
 from .symbolic_executor import SymbolicExecutor, VerificationInconclusive
@@ -14,13 +14,13 @@ def prove(schedule: ScheduleDefinition, shape: Mapping[str, int]) -> None:
     placements = place_tensors(schedule, shape)
     execution = SymbolicExecutor(fields)
     simulator = execution.simulator
-    goal = schedule.goal
+    contract = schedule.contract
     inputs = {}
-    for tensor in goal.inputs:
+    for tensor in contract.inputs:
         region = placements[tensor.name]
         inputs[tensor.name] = region.read(execution.initial[region.bank])
 
-    for result in goal.evaluate_preconditions(inputs, shape):
+    for result in contract.evaluate_preconditions(inputs, shape):
         execution.check_bounds(result.bounds)
         _, holds = result.value
         execution.assume(holds)
@@ -51,10 +51,10 @@ def prove(schedule: ScheduleDefinition, shape: Mapping[str, int]) -> None:
                 f"instruction {step} ({name}): {error}"
             ) from error
 
-    outputs, output_addresses = read_outputs(simulator, goal, placements)
+    outputs, output_addresses = read_outputs(simulator, contract, placements)
     allowed_writes.update(output_addresses)
     checks = []
-    for result in goal.evaluate_postconditions({**inputs, **outputs}, shape):
+    for result in contract.evaluate_postconditions({**inputs, **outputs}, shape):
         execution.check_bounds(result.bounds)
         checks.append(result.value)
 

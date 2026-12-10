@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Mapping
 
-from ..goals.definition import GoalDefinition
+from ..contracts.definition import ContractDefinition
 from ..schedules.definition import ScheduleDefinition
 from ..schedules.evaluation import ScheduleNotApplicable
 from ..verifier import ScheduleVerifier, VerificationInconclusive
@@ -33,20 +33,20 @@ class SelectionResult:
     candidates: tuple[CandidateResult, ...]
 
 
-class GoalAchiever:
-    """Choose a verified schedule for a goal on a concrete target."""
+class ScheduleSelector:
+    """Choose a verified schedule for a contract on a concrete target."""
 
     @staticmethod
-    def achieve(
+    def select(
         target: Target,
-        goal: GoalDefinition,
+        contract: ContractDefinition,
         candidates: Iterable[ScheduleDefinition],
         *,
         shape: Mapping[str, int] | None = None,
         max_cycles: int | None = None,
     ) -> SelectionResult:
         shape = MappingProxyType({} if shape is None else dict(shape))
-        goal.validate_shape(shape)
+        contract.validate_shape(shape)
         if max_cycles is not None and (type(max_cycles) is not int or max_cycles < 0):
             raise ValueError("max_cycles must be a nonnegative integer")
 

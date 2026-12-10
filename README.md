@@ -1,7 +1,7 @@
 # TISA
 
 TISA defines tensor accelerator instruction semantics in Python. Declare state,
-instructions, goals, schedules, and hardware resources, then simulate concrete
+instructions, contracts, schedules, and hardware resources, then simulate concrete
 inputs, prove schedule correctness with Z3, and estimate hardware cycles.
 The Gemmini example exports callable C kernels.
 
@@ -41,7 +41,7 @@ sample = tisa.ISA("sample", state=SampleState)
 All dimensions are positive, concrete integers. The ISA uses this layout for
 field lookup in instructions, simulation, and schedule verification.
 `tisa.i8`, `tisa.i32`, `tisa.u16`, `tisa.u32`, and `tisa.u64` share the
-`IntegerType` definitions in `tisa.dtype`. State fields and goal tensors accept
+`IntegerType` definitions in `tisa.dtype`. State fields and contract tensors accept
 all five types and expose the enum member as `.dtype`. Instruction operands
 use `u16`, `u32`, and `u64`.
 
@@ -74,7 +74,7 @@ assert COMMAND_CONTEXTS["place"] == {Part.SCHEDULE}
 assert Part.INSTRUCTION in COMMAND_CONTEXTS["requires"]
 ```
 
-Goals, schedules, and instructions share one parser. Its `ParsedFunction` holds
+Contracts, schedules, and instructions share one parser. Its `ParsedFunction` holds
 the Python AST and identifies TISA commands. Call `parsed.command(call)` to get
 the DSL command name, or `None` for an ordinary Python call.
 
@@ -110,7 +110,7 @@ by name, for example `s.spad[a]` and `s.acc.next[c]`.
   against the incoming state and commits them together.
 - Tile expressions support addition and `tisa.matmul_int`.
   `tisa.dot_int` reduces the elementwise products of two equally shaped tiles
-  to one scalar tile. In instructions and goals, use
+  to one scalar tile. In instructions and contracts, use
   `tisa.cast(value, dtype="i32", overflow="wrap")` for signed wraparound or
   `tisa.cast(value, dtype="i8", overflow="saturate")` to clamp to the destination
   range. Both modes accept any registered dtype name, including `"u16"`.
@@ -159,9 +159,9 @@ rejoin before a `return`, `break`, or `continue` leaves it. A scalar assignment 
 data values. Branches that select writes or addresses still require a
 condition that resolves from operands or configured registers.
 
-## Goals and schedules
+## Contracts and schedules
 
-Define a portable goal with `@tisa.portable_goal("vendor.operation")`.
+Define a portable contract with `@tisa.portable_contract("vendor.operation")`.
 Declare inputs before `*` and one or more named outputs after it. Each tensor
 has its own shape and integer dtype. A scalar uses `tisa.i32[()]`
 and is read as `index[()]`.
@@ -172,7 +172,7 @@ outputs produced by one execution. A statement inside `for j in range(N)`
 must hold for every `j`. Each statement can have its own loops. Loop and
 sum bounds can be nonnegative integer literals or declared dimensions.
 
-For example, this goal accepts any index that points to a maximum. For
+For example, this contract accepts any index that points to a maximum. For
 `X = [4, 9, 9]`, a schedule may return either `1` or `2`.
 
 ```python
@@ -180,7 +180,7 @@ import tisa
 
 N, = tisa.dims("N")
 
-@tisa.portable_goal("example.argmax")
+@tisa.portable_contract("example.argmax")
 def argmax(X: tisa.i32[N], *, index: tisa.i32[()]):
     i = index[()]
     tisa.ensure(0 <= i < N)
@@ -197,20 +197,20 @@ Declare index bounds before any input precondition that relies on them.
 Portable contracts can use `tisa.Numeric`, `tisa.Integer`, or
 `tisa.FloatingPoint` as upper dtype bounds. `Numeric` accepts every supported
 integer and floating-point dtype, including `f16`, `f32`, and `f64`.
-Omitting `@` leaves a tensor's state placement unconstrained. ISA goals add
+Omitting `@` leaves a tensor's state placement unconstrained. ISA contracts add
 concrete state banks with their element dtype and layout requirements.
 
-An ISA goal can call a portable goal using its own tensors. The compiler checks
-input/output roles, dtype bounds, shared dimensions, and bank compatibility,
+An ISA contract can call a portable contract using its own tensors. The compiler
+checks input/output roles, dtype bounds, shared dimensions, and bank compatibility,
 then substitutes the portable preconditions and postconditions into the caller.
-Whole-tensor goal calls appear at the top level of the goal body.
+Whole-tensor contract calls appear at the top level of the contract body.
 
 ```python
-from tisa.goals.library.matmul import matmul as portable_matmul
+from tisa.contracts.library.matmul import matmul as portable_matmul
 
 s = gemmini.locations
 
-@gemmini.goal
+@gemmini.contract
 def matmul(
     A: tisa.i8[M, K] @ s.dram_i8,
     B: tisa.i8[K, N] @ s.dram_i8,
@@ -228,20 +228,20 @@ intermediate rounding differences in implementations that accumulate in a
 limited floating-point format. Explicit integer casts can also request
 `overflow="saturate"`. Floating casts accept `overflow="round"`.
 
-The portable `conv2d` goal computes valid, stride-one, single-channel CNN
+The portable `conv2d` contract computes valid, stride-one, single-channel CNN
 cross-correlation with a square filter. It accepts `Numeric` tensors and
 requires `OH + K == H + 1` and `OW + K == W + 1`. Each exact dot product is
 converted once to `Y.dtype`. Its cast specifies `integer_overflow="saturate"`,
 which clips integer results and retains nearest-even rounding for floating-point
-outputs. Gemmini's convolution goal calls this contract with `i8` tensors in
-its DRAM state bank. [Portable convolution](src/tisa/goals/library/conv2d.py)
+outputs. Gemmini's convolution uses the portable contract with `i8` tensors in
+its DRAM state bank. [Portable convolution](src/tisa/contracts/library/conv2d.py)
 
-Floating-point goals support type checking and concrete simulation. The current
+Floating-point contracts support type checking and concrete simulation. The current
 Z3 verifier reports floating-point state as inconclusive. Its proof machinery
 continues to operate on integer state. C export uses `_Float16`, `float`, and
 `double` for the corresponding floating-point tensor arguments.
 
-The sample and Gemmini examples declare concrete ISA goals that call the
+The sample and Gemmini examples declare concrete ISA contracts that call the
 general portable `matmul`. Compiler adapters filter candidate schedules by
 the workload's concrete input and output dtypes.
 Schedules for compatible composed contracts can be discovered through their
@@ -250,16 +250,16 @@ shared portable definition.
 The sample and Gemmini ISAs register their schedules using
 `@isa.schedule(implements=matmul)`. Put target-specific shape restrictions
 in top-level `tisa.requires(...)` comparisons inside the schedule, using the
-goal's dimension names. The decorators translate the Python source so loop
-bounds can remain symbolic. [Portable goal](src/tisa/goals/library/matmul.py) ·
-[Gemmini goal](examples/gemmini/goal.py) ·
+contract's dimension names. The decorators translate the Python source so loop
+bounds can remain symbolic. [Portable contract](src/tisa/contracts/library/matmul.py) ·
+[Gemmini contract](examples/gemmini/contract.py) ·
 [Gemmini schedules](examples/gemmini/schedule.py)
 
 Create a `tisa.ScheduleVerifier` and pass the schedule to `verify`.
-For a goal with shape parameters, omitting `shape` asks for a symbolic proof
-over every positive dimension assignment that meets the goal and schedule
+For a contract with shape parameters, omitting `shape` asks for a symbolic proof
+over every positive dimension assignment that meets the contract and schedule
 requirements and fits the declared banks. Supplying `shape` selects the
-fixed-shape executor. Goals with fixed dimensions also use that executor.
+fixed-shape executor. Contracts with fixed dimensions also use that executor.
 The proof covers every legal input and initial bank state in scope.
 
 ```python
@@ -272,7 +272,7 @@ schedule_verifier.verify(matmul_tiled, shape={"M": 3, "K": 3, "N": 3})
 
 The symbolic verifier lowers the schedule and ISA equations to ordered writes.
 It resolves reads to the last preceding write at the same address. For copies,
-it compares the recovered input elements with the goal. For wrapping sums of
+it compares the recovered input elements with the contract. For wrapping sums of
 products, it traces contributions from the final store back to the last reset
 and compares the contributing input pairs for each output. A missing or extra
 pair produces a counterexample with a shape and one-hot inputs. You can replay
@@ -337,19 +337,19 @@ loops. A rewrite that crosses a named region or changes which indices a loop
 bound can see is rejected. `replace(region="compute", rewrite=rule)` calls a
 vendor function with the selected loop and uses its returned schedule statements,
 such as an `Invocation` of a hardware instruction. Verify and rank resulting
-candidates with `GoalAchiever.achieve` before exporting them for a requested
+candidates with `ScheduleSelector.select` before exporting them for a requested
 shape. `reorder`, `tile`, and `replace` can change instruction order or effects.
 
 ## Estimating hardware cycles
 
-`target.select` verifies and ranks registered schedules for a goal at a concrete
+`target.select` verifies and ranks registered schedules for a contract at a concrete
 shape. It picks the eligible schedule with the lowest estimated cycle count,
 breaking ties by schedule name. Use `max_cycles` to reject candidates above a
 cycle budget. The result includes the shape, each candidate's outcome, and
 `winner`, which is `None` when the caller should fall back.
 
 ```python
-from examples.gemmini.goal import matmul
+from examples.gemmini.contract import matmul
 from examples.gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 
 gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
@@ -358,8 +358,8 @@ if selection.winner is not None:
     print(selection.winner.schedule.name, selection.winner.estimate.cycles)
 ```
 
-To rank an explicit set of candidates, import `GoalAchiever` from
-`tisa.goal_achiever` and call `GoalAchiever.achieve(target, goal, candidates, shape=shape)`.
+To rank an explicit set of candidates, import `ScheduleSelector` from
+`tisa.schedule_selection` and call `ScheduleSelector.select(target, contract, candidates, shape=shape)`.
 Use `target.build` to estimate a specific schedule independently of verification.
 
 Declare memories, MAC arrays, and engines in a `@tisa.hardware` class. Bind
@@ -388,7 +388,7 @@ The estimator expands each schedule and uses its issue order, engine start
 intervals, and dependencies between resolved state accesses to calculate the
 last completion cycle. It assumes unlimited queues. A candidate with a missing
 opcode rule or missing operand lookup is reported as `unpriced`.
-Use `ScheduleVerifier.verify` for goal verification.
+Use `ScheduleVerifier.verify` to check a schedule against its contract.
 [Gemmini timing profile](examples/gemmini/hardware_mapping.py)
 
 ```bash

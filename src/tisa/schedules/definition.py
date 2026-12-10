@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..goals.definition import GoalDefinition
+from ..contracts.definition import ContractDefinition
 from ..nodes import BankAccess, Binary, Call, Choice, Comparison, Constant, Name
 from ..tile_ir.rules import Rule
 from ..tile_ir.views import Slot, TileName, ViewExpression, argument_view
@@ -110,7 +110,7 @@ Statement = (
 @dataclass(frozen=True)
 class ScheduleDefinition:
     isa: "ISA"
-    goal: GoalDefinition
+    contract: ContractDefinition
     name: str
     placements: tuple[Placement, ...]
     body: tuple[Statement, ...]
