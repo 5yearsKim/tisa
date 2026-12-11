@@ -1,5 +1,5 @@
-import unittest
 from dataclasses import replace
+import unittest
 from unittest.mock import patch
 
 import tisa
@@ -10,6 +10,7 @@ from examples.sample.run import mapping
 from examples.sample.schedule import matmul_tiled
 from tisa.nodes import Constant
 from tisa.schedules.definition import Invocation
+
 
 SHAPE = {"M": 3, "K": 3, "N": 3}
 
@@ -95,7 +96,7 @@ class CostTest(unittest.TestCase):
                     sample_timing, operations={**sample_timing.operations, "load": rule}
                 )
                 target = sample.map_hardware(chip, mapping=mapping, timing=profile)
-                candidate = target.select(matmul_tiled.contract, shape=SHAPE).candidates[0]
+                candidate = target.select(matmul_tiled.goal, shape=SHAPE).candidates[0]
                 self.assertEqual(candidate.status, "unpriced")
                 self.assertIn(f"load: timing function {reason}", candidate.reason)
 

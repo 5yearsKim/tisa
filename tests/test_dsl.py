@@ -9,7 +9,7 @@ import tisa
 from examples.sample.instructions import sample
 from tisa import commands
 from tisa.commands import COMMAND_CONTEXTS, Part
-from tisa.contracts.compile import compile_contract
+from tisa.goals.compile import compile_goal
 from tisa.instructions.compile import compile_instruction
 from tisa.instructions.simulator import Simulator
 from tisa.parser import ParsedFunction, TisaParser
@@ -45,7 +45,7 @@ class CommandTest(unittest.TestCase):
 
     def test_command_contexts_and_exports(self):
         self.assertEqual(COMMAND_CONTEXTS["requires"], set(Part))
-        self.assertEqual(COMMAND_CONTEXTS["cast"], {Part.CONTRACT, Part.INSTRUCTION})
+        self.assertEqual(COMMAND_CONTEXTS["cast"], {Part.GOAL, Part.INSTRUCTION})
         self.assertEqual(
             {name for name, parts in COMMAND_CONTEXTS.items() if Part.SCHEDULE in parts},
             {"base", "get_state", "may_overwrite", "named", "place", "requires"},
@@ -55,11 +55,11 @@ class CommandTest(unittest.TestCase):
             self.assertIs(getattr(commands, name), getattr(tisa, name))
 
     def test_cast_rejects_unknown_options(self):
-        def bad_contract(A: tisa.i32[1], *, C: tisa.i32[1]):
+        def bad_goal(A: tisa.i32[1], *, C: tisa.i32[1]):
             tisa.ensure(C[0] == tisa.cast(A[0], dtype="i16", overflow="wrap"))
 
         with self.assertRaisesRegex(ValueError, "unsupported cast dtype 'i16'"):
-            tisa.portable_contract("test.bad_cast")(bad_contract)
+            tisa.portable_goal("test.bad_cast")(bad_goal)
         with self.assertRaisesRegex(ValueError, "unsupported cast overflow 'clamp'"):
             tisa.cast(tisa.tile_literal([1]), dtype="i8", overflow="clamp")
 
@@ -80,11 +80,11 @@ class CommandTest(unittest.TestCase):
     def test_wrong_context_reports_the_call_site(self):
         isa = tisa.ISA("test")
 
-        @isa.contract
+        @isa.goal
         def copy(A: tisa.i8[1], *, C: tisa.i8[1]):
             tisa.ensure(C[0] == A[0])
 
-        def bad_contract(A: tisa.i8[1], *, C: tisa.i8[1]):
+        def bad_goal(A: tisa.i8[1], *, C: tisa.i8[1]):
             commands.place(A)
             tisa.ensure(C[0] == A[0])
 
@@ -95,7 +95,7 @@ class CommandTest(unittest.TestCase):
             commands.minimize(tisa.cycles)
 
         for decorator, body, command, part in (
-            (isa.contract, bad_contract, "place", Part.CONTRACT),
+            (isa.goal, bad_goal, "place", Part.GOAL),
             (isa.schedule(implements=copy), bad_schedule, "ensure", Part.SCHEDULE),
             (isa.instruction, bad_instruction, "minimize", Part.INSTRUCTION),
         ):
@@ -111,11 +111,8 @@ class CommandTest(unittest.TestCase):
 
 class ParserTest(unittest.TestCase):
     def test_compilers_accept_the_parsed_tree(self):
-        from tisa import ensure as postcondition
-        from tisa import get_state as state
-        from tisa import place as put
-        from tisa import requires as require
-        from tisa import scalar as scalar_value
+        from tisa import ensure as postcondition, get_state as state, place as put
+        from tisa import requires as require, scalar as scalar_value
 
         def contract(A: tisa.i8[2], *, C: tisa.i8[2]):
             for i in range(2):
@@ -131,11 +128,11 @@ class ParserTest(unittest.TestCase):
             require(i < 2)
             s.buf.next[i] = scalar_value(3)
 
-        contract_tree, schedule_tree, instruction_tree = map(
+        goal_tree, schedule_tree, instruction_tree = map(
             TisaParser.parse, (contract, placement, write)
         )
-        self.assertIsInstance(contract_tree.node, ast.FunctionDef)
-        (loop,) = contract_tree.node.body
+        self.assertIsInstance(goal_tree.node, ast.FunctionDef)
+        (loop,) = goal_tree.node.body
         self.assertIsInstance(loop, ast.For)
         condition = loop.body[0].value.args[0]
         self.assertIsInstance(condition, ast.Compare)
@@ -149,13 +146,13 @@ class ParserTest(unittest.TestCase):
         with patch(
             "inspect.getsourcelines", side_effect=AssertionError("reparsed source")
         ):
-            contract = compile_contract(sample, "contract", contract_tree)
-            schedule = compile_schedule(sample, "placement", contract, schedule_tree)
+            goal = compile_goal(sample, "contract", goal_tree)
+            schedule = compile_schedule(sample, "placement", goal, schedule_tree)
             instruction = compile_instruction(sample, "write", instruction_tree)
         self.assertEqual(
             ast.dump(instruction_tree.node, include_attributes=True), original
         )
-        self.assertIs(schedule.contract, contract)
+        self.assertIs(schedule.goal, goal)
         sim = Simulator(sample.state)
         sim.execute(instruction, [1])
         self.assertEqual(sim.banks["buf"][1], 7)
@@ -234,7 +231,7 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(access.lineno, first_line + 2)
         self.assertEqual(access.col_offset, lines[2].index("A[i, i]"))
         with self.assertRaises(ValueError) as error:
-            compile_contract(None, "invalid", parsed)
+            compile_goal(None, "invalid", parsed)
         self.assertEqual(
             str(error.exception),
             f"{__file__}:{first_line + 2}: A expects 1 indices, got 2",

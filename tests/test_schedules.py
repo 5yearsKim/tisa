@@ -8,20 +8,20 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import tisa
-from examples.gemmini.contract import matmul as gemmini_matmul
+from examples.gemmini.goal import matmul as gemmini_matmul
 from examples.gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 from examples.gemmini.schedule import matmul_output_stationary, matmul_weight_stationary
-from examples.sample.contract import K, M, N, matmul
-from examples.sample.contract import matmul as sample_matmul
+from examples.sample.goal import K, M, N, matmul
+from examples.sample.goal import matmul as sample_matmul
 from examples.sample.hardware import sample_timing
 from examples.sample.instructions import sample, slice_copy
 from examples.sample.run import chip as sample_chip
 from examples.sample.run import mapping as sample_mapping
 from examples.sample.schedule import matmul_tiled
-from tisa.contracts.library.matmul import matmul as portable_matmul
-from tisa.contracts.utils import format_contract
+from tisa.goal_achiever import GoalAchiever
+from tisa.goals.library.matmul import matmul as portable_matmul
+from tisa.goals.utils import format_goal
 from tisa.nodes import Call, Comparison, Constant, Name
-from tisa.schedule_selection import ScheduleSelector
 from tisa.schedules import format_schedule
 from tisa.schedules.definition import Invocation, Loop, Overwrite
 from tisa.schedules.evaluation import place_tensors
@@ -39,24 +39,24 @@ def remove_zero(statements):
     )
 
 
-class ContractScheduleTest(unittest.TestCase):
-    def test_matmul_contract_signature(self):
+class GoalScheduleTest(unittest.TestCase):
+    def test_goal_signature_and_contract(self):
         self.assertEqual(matmul.dimensions, ("M", "K", "N"))
         self.assertEqual([(tensor.name, tensor.layout.shape) for tensor in matmul.inputs],
                          [("A", (M, K)), ("B", (K, N))])
         self.assertEqual((matmul.output.name, matmul.output.layout.shape), ("C", (M, N)))
         self.assertEqual(matmul.name, "matmul")
-        self.assertIn("sum k in 0..K", format_contract(matmul))
+        self.assertIn("sum k in 0..K", format_goal(matmul))
 
     def test_vector_to_batched_tensor_and_back(self):
-        @tisa.portable_contract("test.batch")
+        @tisa.portable_goal("test.batch")
         def batch(A: tisa.i8[N], *, C: tisa.i8[1, N, 1]):
             for j in range(N):
                 for b in range(1):
                     for k in range(1):
                         tisa.ensure(C[b, j, k] == A[j])
 
-        @tisa.portable_contract("test.unbatch")
+        @tisa.portable_goal("test.unbatch")
         def unbatch(A: tisa.i8[1, N, 1], *, C: tisa.i8[N]):
             tisa.requires(N >= 2)
             for j in range(N):
@@ -64,14 +64,14 @@ class ContractScheduleTest(unittest.TestCase):
 
         self.assertEqual(batch.output_indices, ("b", "j", "k"))
         self.assertEqual(unbatch.output_indices, ("j",))
-        self.assertIn("C[b,j,k] == A[j]", format_contract(batch))
-        self.assertIn("requires 2 <= N", format_contract(unbatch))
-        for contract, values in ((batch, [3, -2, 7]), (unbatch, [[[3], [-2], [7]]])):
+        self.assertIn("C[b,j,k] == A[j]", format_goal(batch))
+        self.assertIn("requires 2 <= N", format_goal(unbatch))
+        for goal, values in ((batch, [3, -2, 7]), (unbatch, [[[3], [-2], [7]]])):
             isa = tisa.ISA("copy", state=sample.state)
 
             isa.instruction(slice_copy)
 
-            @isa.schedule(implements=contract)
+            @isa.schedule(implements=goal)
             def copy_tensor(A, *, C):
                 s = tisa.get_state()
                 tisa.place(A, in_bank=s.buf)
@@ -89,7 +89,7 @@ class ContractScheduleTest(unittest.TestCase):
             schedule_verifier.verify(copy_tensor, shape={"N": 1})
 
     def test_batched_transpose(self):
-        @tisa.portable_contract("test.batch_transpose")
+        @tisa.portable_goal("test.batch_transpose")
         def transpose(A: tisa.i8[2, 2, 3], *, C: tisa.i8[2, 3, 2]):
             for b in range(2):
                 for i in range(2):
@@ -124,7 +124,7 @@ class ContractScheduleTest(unittest.TestCase):
         self.assertTrue(schedule_verifier.verify(transpose_schedule))
 
     def test_scalar_output_reduction(self):
-        @tisa.portable_contract("test.total")
+        @tisa.portable_goal("test.total")
         def total(A: tisa.i8[1], *, C: tisa.i8[()]):
             value = sum(A[k] for k in range(1))
             tisa.ensure(C[()] == value)
@@ -142,7 +142,7 @@ class ContractScheduleTest(unittest.TestCase):
 
     def test_reject_wrong_rank(self):
         with self.assertRaisesRegex(ValueError, "A expects 1 indices"):
-            @tisa.portable_contract("test.wrong_rank")
+            @tisa.portable_goal("test.wrong_rank")
             def bad_read(A: tisa.i8[2], *, C: tisa.i8[2]):
                 for i in range(2):
                     tisa.ensure(C[i] == A[0, i])
@@ -170,7 +170,7 @@ class ContractScheduleTest(unittest.TestCase):
             else:
                 s.data.next[dst] = tisa.scalar(0)
 
-        @isa.contract
+        @isa.goal
         def identity(A: tisa.i32[1, 1], *, C: tisa.i32[1, 1]):
             for i in range(1):
                 for j in range(1):
@@ -193,13 +193,13 @@ class ContractScheduleTest(unittest.TestCase):
 
     def test_reject_unreferenced_output_and_precondition_on_result(self):
         with self.assertRaisesRegex(ValueError, "no postcondition mentions D"):
-            @tisa.portable_contract("test.missing")
+            @tisa.portable_goal("test.missing")
             def missing(A: tisa.i8[2], *, C: tisa.i8[2], D: tisa.i8[2]):
                 for i in range(2):
                     tisa.ensure(C[i] == A[i])
 
         with self.assertRaisesRegex(ValueError, "preconditions may only read inputs"):
-            @tisa.portable_contract("test.circular")
+            @tisa.portable_goal("test.circular")
             def circular(A: tisa.i8[2], *, C: tisa.i8[2]):
                 result = C[0]
                 tisa.requires(result == A[0])
@@ -255,7 +255,7 @@ class ContractScheduleTest(unittest.TestCase):
             s.buf.next[a] = s.buf[b]
             s.buf.next[b] = s.buf[a]
 
-        @isa.contract
+        @isa.goal
         def transpose(A: tisa.i32[2, 2], *, C: tisa.i32[2, 2]):
             for i in range(2):
                 for j in range(2):
@@ -303,7 +303,7 @@ class ContractScheduleTest(unittest.TestCase):
                 s.buf[src] + tisa.tile_literal([2147483647]), dtype="i32", overflow="saturate"
             )
 
-        @isa.contract
+        @isa.goal
         def converted(A: tisa.i32[1], *, C: tisa.i32[2]):
             tisa.requires(A[0] >= 128, A[0] <= 255)
             tisa.ensure(C[0] == A[0] - 256)
@@ -339,7 +339,7 @@ class ContractScheduleTest(unittest.TestCase):
             tisa.requires(dst <= 2)
             s.buf.next[dst] = tisa.cast(s.buf[0] + s.buf[0], dtype="i32", overflow="wrap")
 
-        @isa.contract
+        @isa.goal
         def doubled(A: tisa.i32[1, 1], *, C: tisa.i32[1, 1]):
             for i in range(1):
                 for j in range(1):
@@ -363,7 +363,7 @@ class ContractScheduleTest(unittest.TestCase):
                 schedule_verifier.verify(replace(wrapped, body=(invocation,)))
 
 
-@sample.contract
+@sample.goal
 def copy_vector(A: tisa.i8[N], *, C: tisa.i8[N]):
     for i in range(N):
         tisa.ensure(C[i] == A[i])
@@ -563,21 +563,21 @@ class SelectionTest(unittest.TestCase):
             chip, mapping=mapping, timing=gemmini_timing
         )
 
-    def test_targets_select_schedules_for_their_matmul_contract(self):
+    def test_targets_select_schedules_for_their_matmul_goal(self):
         shape = {"M": 3, "K": 3, "N": 3}
-        self.assertIs(matmul_tiled.contract, sample_matmul)
+        self.assertIs(matmul_tiled.goal, sample_matmul)
         self.assertIs(gemmini_matmul.isa, gemmini)
         self.assertEqual(gemmini_matmul.postconditions, sample_matmul.postconditions)
-        self.assertIs(matmul_weight_stationary.contract, gemmini_matmul)
-        self.assertIs(matmul_output_stationary.contract, gemmini_matmul)
+        self.assertIs(matmul_weight_stationary.goal, gemmini_matmul)
+        self.assertIs(matmul_output_stationary.goal, gemmini_matmul)
         self.assertIn(matmul_weight_stationary, self.gemmini_hw.schedules(portable_matmul))
         self.assertIn(matmul_output_stationary, self.gemmini_hw.schedules(portable_matmul))
         self.assertIs(self.sample.select(replace(portable_matmul), shape=shape).winner.schedule, matmul_tiled)
-        contract = gemmini_matmul
-        result = ScheduleSelector.select(
-            self.gemmini_hw, contract, self.gemmini_hw.schedules(contract), shape=shape
+        goal = gemmini_matmul
+        result = GoalAchiever.achieve(
+            self.gemmini_hw, goal, self.gemmini_hw.schedules(goal), shape=shape
         )
-        self.assertEqual(result, self.gemmini_hw.select(contract, shape=shape))
+        self.assertEqual(result, self.gemmini_hw.select(goal, shape=shape))
         self.assertIs(result.winner.schedule, matmul_weight_stationary)
         estimates = {item.schedule.name: item.estimate.cycles for item in result.candidates}
         self.assertEqual(estimates[matmul_weight_stationary.name], 250)
@@ -608,10 +608,10 @@ class SelectionTest(unittest.TestCase):
                 replace(portable_matmul, requirements=(Comparison(Name("M"), "==", Constant(1)),)),
                 shape={"M": 1, "K": 1, "N": 1},
             )
-        with self.assertRaisesRegex(ValueError, "exactly these contract dimensions"):
+        with self.assertRaisesRegex(ValueError, "exactly these goal dimensions"):
             self.sample.select(portable_matmul, shape={"M": 1})
-        other_contract = replace(portable_matmul, name="vendor.other_matmul", calls=())
-        self.assertEqual(self.sample.schedules(other_contract), ())
+        other_goal = replace(portable_matmul, name="vendor.other_matmul", calls=())
+        self.assertEqual(self.sample.schedules(other_goal), ())
 
     def test_cheapest_incorrect_candidate_cannot_win(self):
         broken = replace(matmul_tiled, name="broken", body=())

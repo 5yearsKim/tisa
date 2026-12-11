@@ -17,7 +17,7 @@ The CLI exports
 `void gemmini_matmul(const int8_t *A, const int8_t *B, int32_t *C)`.
 From Python, call `schedule.export(path, shape=shape)` on a Gemmini schedule.
 The C function uses the schedule name by default. Set `symbol=` to choose
-another name. TISA takes the arguments from the schedule's contract and renders
+another name. TISA takes the arguments from the schedule's goal and renders
 each instruction's `@gemmini.instruction(c=...)` template.
 Gemmini declares a stride of two rows per scratchpad or accumulator slot.
 The compute calls pass
@@ -28,7 +28,7 @@ When calling `schedule.export()` directly, use a schedule verified for that
 shape. The runner verifies schedules during selection before exporting.
 
 The [project README](../../README.md#export-a-gemmini-kernel) describes compilation
-and the buffer contract. [Instructions](instructions.py), [contract](contract.py),
+and the buffer contract. [Instructions](instructions.py), [goal](goal.py),
 [schedule](schedule.py), and [hardware resources](hardware.py) define the example.
 
 ## Compare generated matmul schedules
@@ -59,7 +59,7 @@ See [Measure engine timing](#measure-engine-timing) for the probe and validation
 
 ## Native convolution loop
 
-The `conv2d` contract calls the portable convolution contract with signed int8
+The `conv2d` goal calls the portable convolution contract with signed int8
 tensors bound to Gemmini's DRAM state bank. It computes valid, stride-one CNN
 cross-correlation of an image and square filter. Each output is the signed sum
 of the products, clipped to [−128, 127]. The schedule supports one batch, one input and output
@@ -67,7 +67,7 @@ channel, 1×1 or 2×2 filters, identity scaling, and no bias, activation, or poo
 The input, filter, and output together must fit the 32-byte modeled DRAM bank.
 A 2×2 window and its filter use eight scratchpad rows, exactly half of the
 DIM=2 scratchpad available for double buffering.
-[Portable convolution](../../src/tisa/contracts/library/conv2d.py)
+[Portable convolution](../../src/tisa/goals/library/conv2d.py)
 
 Run from the repository root with input height, input width, and filter size.
 

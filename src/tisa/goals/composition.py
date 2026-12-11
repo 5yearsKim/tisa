@@ -1,4 +1,4 @@
-"""Type-check contract calls and substitute their conditions into the caller."""
+"""Type-check goal calls and substitute their contracts into the caller."""
 
 from collections.abc import Mapping
 from dataclasses import replace
@@ -17,16 +17,16 @@ from ..nodes import (
     TensorDType,
 )
 from ..states.definition import Dimension
-from .definition import Condition, ContractDefinition, Tensor
+from .definition import Condition, GoalDefinition, Tensor
 
 
 def instantiate(
-    contract: ContractDefinition,
+    goal: GoalDefinition,
     arguments: Mapping[str, Tensor],
     used_names: set[str],
-) -> ContractDefinition:
+) -> GoalDefinition:
     dimensions = {}
-    formals = (*contract.inputs, *contract.outputs)
+    formals = (*goal.inputs, *goal.outputs)
     for formal in formals:
         actual = arguments[formal.name]
         expected = formal.layout.dtype
@@ -43,7 +43,7 @@ def instantiate(
         if formal.bank is not None and actual.bank != formal.bank:
             raise ValueError(f"{formal.name}: requires bank {formal.bank!r}")
         if len(formal.layout.shape) != len(actual.layout.shape):
-            raise ValueError(f"{formal.name}: tensor rank must match the called contract")
+            raise ValueError(f"{formal.name}: tensor rank must match the called goal")
         for expected_size, actual_size in zip(
             formal.layout.shape, actual.layout.shape, strict=True
         ):
@@ -95,7 +95,7 @@ def instantiate(
                 )
             case Constant():
                 return node
-        raise TypeError(f"unsupported contract expression {type(node).__name__}")
+        raise TypeError(f"unsupported goal expression {type(node).__name__}")
 
     def condition(value: Condition) -> Condition:
         indices = {}
@@ -108,12 +108,12 @@ def instantiate(
         return Condition(tuple(loops), substitute(value.predicate, indices))
 
     return replace(
-        contract,
-        inputs=tuple(arguments[t.name] for t in contract.inputs),
-        outputs=tuple(arguments[t.name] for t in contract.outputs),
-        requirements=tuple(substitute(p, {}) for p in contract.requirements),
-        preconditions=tuple(condition(c) for c in contract.preconditions),
-        postconditions=tuple(condition(c) for c in contract.postconditions),
+        goal,
+        inputs=tuple(arguments[t.name] for t in goal.inputs),
+        outputs=tuple(arguments[t.name] for t in goal.outputs),
+        requirements=tuple(substitute(p, {}) for p in goal.requirements),
+        preconditions=tuple(condition(c) for c in goal.preconditions),
+        postconditions=tuple(condition(c) for c in goal.postconditions),
     )
 
 
@@ -124,24 +124,24 @@ def fresh_index(name: str, used: set[str]) -> str:
     return candidate
 
 
-def portable_origins(contract: ContractDefinition) -> dict[str, ContractDefinition]:
-    origins = {contract.name: contract} if contract.isa is None else {}
-    for callee in contract.calls:
+def portable_origins(goal: GoalDefinition) -> dict[str, GoalDefinition]:
+    origins = {goal.name: goal} if goal.isa is None else {}
+    for callee in goal.calls:
         for name, definition in portable_origins(callee).items():
             if name in origins and origins[name] != definition:
-                raise ValueError(f"conflicting definitions for contract {name!r}")
+                raise ValueError(f"conflicting definitions for goal {name!r}")
             origins[name] = definition
     return origins
 
 
-def matches_composed_contract(contract: ContractDefinition, requested: ContractDefinition) -> bool:
+def matches_composed_goal(contract: GoalDefinition, requested: GoalDefinition) -> bool:
     """Match concrete contracts descended from the same portable definition."""
     left = portable_origins(contract)
     right = portable_origins(requested)
     common = left.keys() & right.keys()
     for name in common:
         if left[name] != right[name]:
-            raise ValueError(f"conflicting definitions for contract {name!r}")
+            raise ValueError(f"conflicting definitions for goal {name!r}")
     if not common or contract.dimensions != requested.dimensions:
         return False
     actuals = {t.name: t for t in (*contract.inputs, *contract.outputs)}

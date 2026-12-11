@@ -5,7 +5,7 @@ from dataclasses import replace
 import tisa
 from tisa.schedules.definition import Overwrite, ScheduleDefinition, StateFieldReference
 
-from .contract import OH, OW, H, K, M, N, W, conv2d, matmul
+from .goal import OH, OW, H, K, M, N, W, conv2d, matmul
 from .instructions import gemmini
 from .state import ACC, ACCUMULATE, GARBAGE, TILE_SIZE
 

@@ -95,7 +95,7 @@ def candidate_name(schedule: ScheduleDefinition, suffix: str, name: str | None) 
 def block_loop(schedule: ScheduleDefinition, loop: Loop, factor: int) -> Loop:
     if type(factor) is not int or factor < 2:
         raise ValueError("loop factor must be an integer of at least 2")
-    names = set(schedule.contract.dimensions)
+    names = set(schedule.goal.dimensions)
     for statement in walk(schedule.body):
         if isinstance(statement, (Loop, UnrolledIterations)):
             names.add(statement.index)

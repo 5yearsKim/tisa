@@ -4,13 +4,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import tisa
-from examples.gemmini.contract import K, M, N, matmul
+from examples.gemmini.goal import K, M, N, matmul
 from examples.gemmini.instructions import gemmini
 from examples.gemmini.schedule import matmul_weight_stationary
 from examples.gemmini.schedule_tile_ir import matmul_weight_stationary_tile_ir
 from examples.gemmini.state import GARBAGE
 from tisa.schedules import format_schedule
 from tisa.schedules.evaluation import place_tensors
+
 
 s = gemmini.locations
 multiply = gemmini.ops.matmul
@@ -79,7 +80,7 @@ class TileIRTest(unittest.TestCase):
                 if 1 == 1:
                     gemmini.config_mvin(1, 0)
 
-    def test_argument_placement_must_match_contract(self):
+    def test_argument_placement_must_match_goal(self):
         @tisa.state
         class Banks:
             left: tisa.i8[4]
@@ -88,11 +89,11 @@ class TileIRTest(unittest.TestCase):
         isa = tisa.ISA("placement_test", state=Banks)
         banks = isa.locations
 
-        @isa.contract
+        @isa.goal
         def copy(A: tisa.i8[1] @ banks.left, *, B: tisa.i8[1] @ banks.right):
             tisa.ensure(B[0] == A[0])
 
-        with self.assertRaisesRegex(ValueError, "A: contract requires bank 'left'"):
+        with self.assertRaisesRegex(ValueError, "A: goal requires bank 'left'"):
 
             @isa.schedule(implements=copy)
             def wrong_placement(

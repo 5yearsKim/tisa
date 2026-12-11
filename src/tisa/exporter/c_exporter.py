@@ -47,9 +47,9 @@ class CExporter:
             else self.prepare_calls(schedule, placements, expanded)
         )
 
-        inputs = {tensor.name for tensor in schedule.contract.inputs}
+        inputs = {tensor.name for tensor in schedule.goal.inputs}
         parameters = []
-        for tensor in (*schedule.contract.inputs, *schedule.contract.outputs):
+        for tensor in (*schedule.goal.inputs, *schedule.goal.outputs):
             qualifier = "const " if tensor.name in inputs else ""
             dtype = tensor.layout.dtype
             if isinstance(dtype, FloatingType):

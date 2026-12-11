@@ -6,10 +6,10 @@ from math import prod
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tisa.contracts.definition import ContractDefinition
+from tisa.goals.definition import GoalDefinition
 
 from tisa_adapter import Implementation, Kernel, TensorGraph, TensorSpec, load_module
-from tisa_adapter.contract_generator.generator import contract_parameters
+from tisa_adapter.goal_generator.generator import goal_parameters
 from tisa_adapter.graph.lowering import CONCRETE_TISA_EXPRESSIONS, Index, coordinates
 from tisa_adapter.graph.records import compiler_pattern_records
 
@@ -19,23 +19,23 @@ def create_reference_implementation(
 ) -> Implementation:
     """Supply reference schedules for compilation and save their TISA source."""
     graphs = tuple(graphs)
-    graphs_by_contract = {
+    graphs_by_goal = {
         record["contract"]: graph
         for record, graph in zip(compiler_pattern_records(graphs), graphs, strict=True)
     }
     work_dir = Path(work_dir)
 
-    def implementation(contract: ContractDefinition) -> Kernel | None:
-        graph = graphs_by_contract.get(contract.name)
+    def implementation(goal: GoalDefinition) -> Kernel | None:
+        graph = graphs_by_goal.get(goal.name)
         if graph is None:
             return None
-        path = work_dir / contract.name.rsplit(".", 1)[-1] / "schedule.py"
+        path = work_dir / goal.name.rsplit(".", 1)[-1] / "schedule.py"
         path.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=path.parent) as directory:
             temporary = Path(directory) / path.name
             temporary.write_text(_schedule_source(graph), encoding="utf-8")
             temporary.replace(path)
-        return Kernel(load_module(path).bind(contract))
+        return Kernel(load_module(path).bind(goal))
 
     return implementation
 
@@ -78,9 +78,9 @@ def _schedule_source(graph: TensorGraph) -> str:
         lines.append(f"    s.b_Y.next[{offset}] = {value}")
     lines += [
         "",
-        "def bind(contract):",
-        f"    @{isa_name}.schedule(implements=contract)",
-        f"    def reference({contract_parameters(graph.inputs, graph.root)}):",
+        "def bind(goal):",
+        f"    @{isa_name}.schedule(implements=goal)",
+        f"    def reference({goal_parameters(graph.inputs, graph.root)}):",
     ]
     for name in (*graph.inputs, "Y"):
         lines.append(

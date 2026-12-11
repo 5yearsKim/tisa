@@ -1,4 +1,4 @@
-"""Write symbolic Python contracts that register when imported."""
+"""Write symbolic Python goals that register when imported."""
 
 from collections.abc import Iterable, Mapping
 from itertools import count
@@ -18,29 +18,29 @@ def annotation(value: TensorNode) -> str:
     return f"tisa.i{value.spec.dtype[3:]}[{shape}]"
 
 
-def contract_parameters(inputs: Mapping[str, TensorNode], output: TensorNode) -> str:
+def goal_parameters(inputs: Mapping[str, TensorNode], output: TensorNode) -> str:
     args = [f"{key}: {annotation(value)}" for key, value in inputs.items()]
     args.extend(("*", f"Y: {annotation(output)}"))
     return ", ".join(args)
 
 
-def contract_source(graph: TensorGraph, *, portable_contract: str | None = None) -> str:
+def goal_source(graph: TensorGraph, *, portable_contract: str | None = None) -> str:
     reserved = graph.inputs.keys() | set(graph.dimensions) | {"Y"}
     candidates = (f"i{number}" for number in count())
     names = (index for index in candidates if index not in reserved)
-    signature = f"def {graph.name}({contract_parameters(graph.inputs, graph.root)}):"
+    signature = f"def {graph.name}({goal_parameters(graph.inputs, graph.root)}):"
 
     def ensure(indices: tuple[Index, ...], value: str) -> str:
         return f"tisa.ensure({element_name('Y', indices)} == {value})"
 
     if portable_contract is not None:
         loop_nest = graph.root.lower(CONCRETE_TISA_EXPRESSIONS)
-        lines = [f"@tisa.portable_contract({portable_contract!r})", signature]
+        lines = [f"@tisa.portable_goal({portable_contract!r})", signature]
         for indices in coordinates(loop_nest.axes):
             lines.append(f"    {ensure(indices, loop_nest.element(indices, names))}")
         return "\n".join(lines)
 
-    lines = ["@isa.contract", signature]
+    lines = ["@isa.goal", signature]
     indent = "    "
     loop_nest = graph.root.lower()
     indices = tuple(next(names) for _ in loop_nest.axes)
@@ -51,8 +51,8 @@ def contract_source(graph: TensorGraph, *, portable_contract: str | None = None)
     return "\n".join(lines)
 
 
-class ContractGenerator:
-    """Write importable contract modules for an ISA specified as 'module:attribute'."""
+class GoalGenerator:
+    """Write importable goal modules for an ISA specified as 'module:attribute'."""
 
     def __init__(self, *, isa_import: str) -> None:
         module, _, attribute = isa_import.partition(":")
@@ -68,7 +68,7 @@ class ContractGenerator:
     def generate(
         self, patterns: Iterable[GraphPattern | TensorGraph], *, path: str | Path
     ) -> Path:
-        """Write the contract module and return its path."""
+        """Write the goal module and return its path."""
         source = self._module_source(tuple(patterns))
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -80,16 +80,16 @@ class ContractGenerator:
 
     def _module_source(self, patterns: tuple[GraphPattern | TensorGraph, ...]) -> str:
         names = [validate_identifier(pattern.name) for pattern in patterns]
-        contract_names = set(names)
+        goal_names = set(names)
         reserved = {"isa", "tisa", "range", "sum"}
         if (
             not names
-            or len(names) != len(contract_names)
+            or len(names) != len(goal_names)
             or any(name in reserved or iskeyword(name) for name in names)
         ):
-            raise ValueError("provide unique, nonreserved Python contract names")
+            raise ValueError("provide unique, nonreserved Python goal names")
 
-        contracts = []
+        goals = []
         dimensions = {}
         for pattern in patterns:
             graph = (
@@ -100,22 +100,22 @@ class ContractGenerator:
                 validate_identifier(name)
             if (graph.inputs.keys() | symbols.keys()) & (reserved | {"Y"}):
                 raise ValueError(f"{graph.name}: reserved tensor or dimension name")
-            if graph.inputs.keys() & symbols.keys() or symbols.keys() & contract_names:
+            if graph.inputs.keys() & symbols.keys() or symbols.keys() & goal_names:
                 raise ValueError(
-                    f"{graph.name}: dimension names must differ from tensor and contract names"
+                    f"{graph.name}: dimension names must differ from tensor and goal names"
                 )
             dimensions.update(symbols)
-            contracts.append(contract_source(graph))
+            goals.append(goal_source(graph))
 
         sections = [f"import tisa\n{self._isa_import_line}"]
         if dimensions:
             assignments = ", ".join(dimensions) + ("," if len(dimensions) == 1 else "")
             sections.append(f"{assignments} = tisa.dims({' '.join(dimensions)!r})")
-        return "\n\n\n".join([*sections, *contracts]) + "\n"
+        return "\n\n\n".join([*sections, *goals]) + "\n"
 
 
-def generate_contracts(
+def generate_goals(
     patterns: Iterable[GraphPattern | TensorGraph], *, isa_import: str, path: str | Path
 ) -> Path:
-    """Write contracts for the ISA identified by a 'module:attribute' import path."""
-    return ContractGenerator(isa_import=isa_import).generate(patterns, path=path)
+    """Write goals for the ISA identified by a 'module:attribute' import path."""
+    return GoalGenerator(isa_import=isa_import).generate(patterns, path=path)

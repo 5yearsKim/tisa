@@ -1,4 +1,4 @@
-"""Place tensors and expand captured schedules for concrete contract dimensions."""
+"""Place tensors and expand captured schedules for concrete goal dimensions."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def place_tensors(
     schedule: ScheduleDefinition,
     shape: Mapping[str, int],
 ) -> dict[str, PlacedTensor]:
-    schedule.contract.validate_shape(shape)
+    schedule.goal.validate_shape(shape)
     for predicate in schedule.requirements:
         if not comparison(predicate, lambda node: scalar(node, shape)):
             raise ScheduleNotApplicable(
@@ -103,7 +103,7 @@ def tensor_banks(
     fields = schedule.isa.state_fields
     tensors = {
         tensor.name: tensor
-        for tensor in (*schedule.contract.inputs, *schedule.contract.outputs)
+        for tensor in (*schedule.goal.inputs, *schedule.goal.outputs)
     }
     for placement in schedule.placements:
         bank = placement.bank

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from gemmini.contract import conv2d
+from gemmini.goal import conv2d
 from gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 from tvm import relax, tirx
 from tvm.relax.dpl import is_op, rewrite_call, wildcard

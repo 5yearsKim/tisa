@@ -9,7 +9,7 @@ from types import ModuleType
 
 import numpy as np
 import tisa
-from tisa.contracts.definition import ContractDefinition
+from tisa.goals.definition import GoalDefinition
 from tisa.schedules.definition import ScheduleDefinition
 from tisa.schedules.evaluation import ScheduleNotApplicable
 from tisa.verifier import VerificationInconclusive
@@ -25,12 +25,12 @@ def load_module(path: str | Path) -> ModuleType:
     return module
 
 
-def contract_for_record(contracts: ModuleType, record: dict) -> ContractDefinition:
+def goal_for_record(goals: ModuleType, record: dict) -> GoalDefinition:
     name = record["name"]
-    contract = getattr(contracts, name, None)
-    if not isinstance(contract, ContractDefinition) or contract.name != record["contract"]:
-        raise ValueError(f"{name}: contract does not match the registered pattern")
-    return contract
+    goal = getattr(goals, name, None)
+    if not isinstance(goal, GoalDefinition) or goal.name != record["contract"]:
+        raise ValueError(f"{name}: matcher and goal have different contracts")
+    return goal
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,7 @@ class Kernel:
     run: Callable[[list[np.ndarray]], np.ndarray] | None = None
 
 
-Implementation = Callable[[ContractDefinition], Kernel | None]
+Implementation = Callable[[GoalDefinition], Kernel | None]
 
 
 class Bundle:
@@ -53,7 +53,7 @@ class Bundle:
         records: list[dict],
     ) -> None:
         self.records = deepcopy(records)
-        self.contracts = load_module(Path(directory) / "contracts.py")
+        self.goals = load_module(Path(directory) / "goals.py")
         self.implementation = implementation
         self.report = []
         self.kernels = {}
@@ -62,14 +62,14 @@ class Bundle:
     def select(self, record: dict) -> Kernel | None:
         name = record["name"]
         if name not in self.kernels:
-            contract = contract_for_record(self.contracts, record)
+            goal = goal_for_record(self.goals, record)
             reason = None
             try:
-                kernel = self.implementation(contract)
+                kernel = self.implementation(goal)
                 if kernel is not None:
-                    if kernel.schedule.contract != contract:
+                    if kernel.schedule.goal != goal:
                         raise ValueError(
-                            "implementation schedule has a different contract"
+                            "implementation schedule has a different goal contract"
                         )
                     tisa.ScheduleVerifier().verify(kernel.schedule, shape={})
                 else:
@@ -80,7 +80,7 @@ class Bundle:
             self.report.append(
                 dict(
                     pattern=name,
-                    contract=contract.name,
+                    goal=goal.name,
                     status="offloaded" if kernel else "fallback",
                     schedule=kernel.schedule.name if kernel else None,
                     inputs=[

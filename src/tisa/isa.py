@@ -4,10 +4,10 @@ from collections.abc import Callable, Mapping
 from types import FunctionType
 from typing import TypeVar, overload
 
-from .contracts.compile import compile_contract
-from .contracts.composition import matches_composed_contract
-from .contracts.definition import ContractDefinition
 from .exporter import CExporter
+from .goals.compile import compile_goal
+from .goals.composition import matches_composed_goal
+from .goals.definition import GoalDefinition
 from .hardwares import MacArray, Memory, TimingModel
 from .hardwares.cost import Target
 from .instructions import compile_instruction
@@ -38,7 +38,7 @@ class ISA:
         self.state = state
         self.c_exporter = c_exporter if c_exporter is not None else CExporter()
         self._instructions: dict[str, InstructionDefinition] = {}
-        self._contracts: dict[str, ContractDefinition] = {}
+        self._goals: dict[str, GoalDefinition] = {}
         self._schedules: dict[str, ScheduleDefinition] = {}
         self.locations = Locations(self)
         self.ops = Operations(self)
@@ -80,12 +80,12 @@ class ISA:
 
         return register if function is None else register(function)
 
-    def contract(self, function: FunctionType) -> ContractDefinition:
+    def goal(self, function: FunctionType) -> GoalDefinition:
         name = validate_identifier(function.__name__)
-        if name in self._contracts:
-            raise ValueError(f"duplicate contract {name}")
-        definition = compile_contract(self, name, function)
-        self._contracts[name] = definition
+        if name in self._goals:
+            raise ValueError(f"duplicate goal {name}")
+        definition = compile_goal(self, name, function)
+        self._goals[name] = definition
         return definition
 
     def tile_ir(
@@ -100,16 +100,16 @@ class ISA:
         return register
 
     def schedule(
-        self, *, implements: ContractDefinition, tile_ir_only: bool = False
+        self, *, implements: GoalDefinition, tile_ir_only: bool = False
     ) -> Callable[[FunctionType], ScheduleDefinition]:
-        if not isinstance(implements, ContractDefinition):
-            raise ValueError("implements must be a TISA contract")
+        if not isinstance(implements, GoalDefinition):
+            raise ValueError("implements must be a TISA goal")
         if implements.isa is not None and (
             implements.isa is not self
-            or self._contracts.get(implements.name) is not implements
+            or self._goals.get(implements.name) is not implements
         ):
             raise ValueError(
-                "implements must be a portable contract or a contract registered on this ISA"
+                "implements must be a portable goal or a goal registered on this ISA"
             )
 
         def register_schedule(function: FunctionType) -> ScheduleDefinition:
@@ -124,27 +124,21 @@ class ISA:
 
         return register_schedule
 
-    def schedules(self, contract: ContractDefinition) -> tuple[ScheduleDefinition, ...]:
-        """Return schedules for a contract and detect conflicting portable contracts."""
-        if not isinstance(contract, ContractDefinition):
-            raise TypeError("expected a TISA contract")
+    def schedules(self, goal: GoalDefinition) -> tuple[ScheduleDefinition, ...]:
+        """Return schedules for a goal and detect conflicting portable contracts."""
+        if not isinstance(goal, GoalDefinition):
+            raise TypeError("expected a TISA goal")
         candidates = []
         for schedule in self._schedules.values():
-            schedule_contract = schedule.contract
-            if schedule_contract is contract:
+            contract = schedule.goal
+            if contract is goal:
                 candidates.append(schedule)
             elif (
-                contract.isa is None
-                and schedule_contract.isa is None
-                and schedule_contract.name == contract.name
+                goal.isa is None and contract.isa is None and contract.name == goal.name
             ):
-                if schedule_contract != contract:
-                    raise ValueError(
-                        f"conflicting definitions for contract {contract.name!r}"
-                    )
+                if contract != goal:
+                    raise ValueError(f"conflicting definitions for goal {goal.name!r}")
                 candidates.append(schedule)
-            elif contract.isa is None and matches_composed_contract(
-                schedule_contract, contract
-            ):
+            elif goal.isa is None and matches_composed_goal(contract, goal):
                 candidates.append(schedule)
         return tuple(candidates)

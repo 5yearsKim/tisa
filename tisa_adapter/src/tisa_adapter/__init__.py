@@ -1,19 +1,19 @@
-"""Generate TISA contracts and compiler adapters from typed patterns."""
+"""Generate TISA goals and compiler adapters from typed patterns."""
 
-from .contract_generator import ContractGenerator, generate_contracts
-from .generate import generate_bundle, generate_portable_contracts
+from .generate import generate_bundle, generate_portable_goals
+from .goal_generator import GoalGenerator, generate_goals
 from .graph import GraphPattern, TensorGraph, TensorSpec
 from .runtime import Implementation, Kernel, load_module
 
 __all__ = [
-    "ContractGenerator",
+    "GoalGenerator",
     "GraphPattern",
     "Implementation",
     "Kernel",
     "TensorGraph",
     "TensorSpec",
     "generate_bundle",
-    "generate_contracts",
-    "generate_portable_contracts",
+    "generate_goals",
+    "generate_portable_goals",
     "load_module",
 ]

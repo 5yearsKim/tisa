@@ -7,9 +7,9 @@ from collections.abc import Iterable, Mapping, Sequence
 import z3
 from z3.z3util import get_vars
 
-from ..contracts.evaluation import BoundsRequirement, ContractCheck
 from ..dtype import FloatingType
 from ..evaluation import ConditionValue, ScalarValue
+from ..goals.evaluation import BoundsRequirement, GoalCheck
 from ..instructions.definition import InstructionDefinition
 from ..instructions.simulator import Simulator
 from ..schedules.evaluation import NestedTensor, Operand
@@ -87,7 +87,7 @@ class SymbolicExecutor:
             )
 
     def check_bounds(self, bounds: Iterable[BoundsRequirement]) -> None:
-        """Prove the bounds required by an evaluated contract expression."""
+        """Prove the bounds required by an evaluated goal expression."""
         for condition, message in bounds:
             self.require(condition, message)
 
@@ -98,7 +98,7 @@ class SymbolicExecutor:
 
     def compare(
         self,
-        checks: Sequence[ContractCheck],
+        checks: Sequence[GoalCheck],
         inputs: Mapping[str, NestedTensor[ScalarValue]],
     ) -> None:
         if not checks:

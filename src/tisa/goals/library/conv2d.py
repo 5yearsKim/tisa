@@ -5,7 +5,7 @@ import tisa
 H, W, K, OH, OW = tisa.dims("H W K OH OW")
 
 
-@tisa.portable_contract("tisa.conv2d")
+@tisa.portable_goal("tisa.conv2d")
 def conv2d(
     X: tisa.Numeric[H, W],
     F: tisa.Numeric[K, K],

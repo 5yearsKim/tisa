@@ -1,4 +1,4 @@
-"""Scalar TISA expressions shared by contracts and schedule proofs."""
+"""Scalar TISA expressions shared by goals and schedule proofs."""
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass

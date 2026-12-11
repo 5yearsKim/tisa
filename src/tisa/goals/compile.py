@@ -1,4 +1,4 @@
-"""Lower Python contract definitions over symbolic tensors."""
+"""Lower goal functions to contracts over symbolic tensors."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from ..states.definition import Dimension, StateFieldType
 from ..tile_ir.types import LocatedType
 from ..utils import validate_identifier
 from .composition import instantiate
-from .definition import Condition, ContractDefinition, Tensor
+from .definition import Condition, GoalDefinition, Tensor
 
 if TYPE_CHECKING:
     from ..isa import ISA
@@ -46,13 +46,13 @@ def _expression_nodes(expression: Expression) -> Iterator[Expression]:
             yield from _expression_nodes(operand)
 
 
-def compile_contract(
+def compile_goal(
     isa: ISA | None,
     name: str,
     function: FunctionType | ParsedFunction,
-) -> ContractDefinition:
+) -> GoalDefinition:
     source = TisaParser.parse(function)
-    source.validate_commands(Part.CONTRACT)
+    source.validate_commands(Part.GOAL)
     inputs = []
     outputs = []
     dimensions = {}
@@ -103,14 +103,14 @@ def compile_contract(
     if tensors.keys() & dimensions.keys():
         raise source.error(source.node, "tensor names must differ from dimension names")
     output_names = {tensor.name for tensor in outputs}
-    body = ContractBody(source, tensors, dimensions, output_names)
+    body = GoalBody(source, tensors, dimensions, output_names)
     body.compile(source.node.body)
     missing = output_names - body.referenced_outputs
     if missing:
         raise source.error(
             source.node, f"no postcondition mentions {', '.join(sorted(missing))}"
         )
-    return ContractDefinition(
+    return GoalDefinition(
         isa,
         name,
         tuple(dimensions),
@@ -124,7 +124,7 @@ def compile_contract(
     )
 
 
-class ContractBody:
+class GoalBody:
     def __init__(
         self,
         source: ParsedFunction,
@@ -161,7 +161,7 @@ class ContractBody:
             if isinstance(value, Dimension) and value.name in self.dimensions:
                 return Name(value.name)
         raise self.source.error(
-            node, "expected a contract dimension or nonnegative integer"
+            node, "expected a goal dimension or nonnegative integer"
         )
 
     def range_bound(self, node: ast.expr) -> Constant | Name:
@@ -225,7 +225,7 @@ class ContractBody:
                 and self.source.is_builtin(node.func, "sum", self.local_names)
             ):
                 return self.reduction(node.args[0])
-        raise self.source.error(node, "unsupported contract expression")
+        raise self.source.error(node, "unsupported goal expression")
 
     def cast(self, node: ast.Call) -> Cast:
         options = {option.arg: option.value for option in node.keywords}
@@ -275,45 +275,45 @@ class ContractBody:
         except ValueError as error:
             raise self.source.error(node, str(error)) from error
 
-    def contract_call(self, node: ast.Call, contract: ContractDefinition) -> None:
-        if contract.isa is not None:
-            raise self.source.error(node, "contract calls require a portable contract")
-        if len(node.args) > len(contract.inputs):
+    def goal_call(self, node: ast.Call, goal: GoalDefinition) -> None:
+        if goal.isa is not None:
+            raise self.source.error(node, "goal calls require a portable goal")
+        if len(node.args) > len(goal.inputs):
             raise self.source.error(
-                node, "contract call inputs must match the portable signature"
+                node, "goal call inputs must match the portable signature"
             )
         arguments = {
-            formal.name: actual for formal, actual in zip(contract.inputs, node.args)
+            formal.name: actual for formal, actual in zip(goal.inputs, node.args)
         }
-        expected = {t.name for t in (*contract.inputs, *contract.outputs)}
+        expected = {t.name for t in (*goal.inputs, *goal.outputs)}
         for keyword in node.keywords:
             if keyword.arg not in expected or keyword.arg in arguments:
                 raise self.source.error(
                     node,
-                    "contract call inputs and outputs must match the portable signature",
+                    "goal call inputs and outputs must match the portable signature",
                 )
             arguments[keyword.arg] = keyword.value
         if arguments.keys() != expected:
             raise self.source.error(
-                node, "contract call inputs and outputs must match the portable signature"
+                node, "goal call inputs and outputs must match the portable signature"
             )
         actuals = {}
-        for formal in (*contract.inputs, *contract.outputs):
+        for formal in (*goal.inputs, *goal.outputs):
             actual = arguments[formal.name]
             if not isinstance(actual, ast.Name) or actual.id not in self.tensors:
-                raise self.source.error(node, "contract arguments must be caller tensors")
-            if (formal in contract.outputs) != (actual.id in self.outputs):
+                raise self.source.error(node, "goal arguments must be caller tensors")
+            if (formal in goal.outputs) != (actual.id in self.outputs):
                 raise self.source.error(
-                    node, f"{formal.name}: input/output role must match the called contract"
+                    node, f"{formal.name}: input/output role must match the called goal"
                 )
             actuals[formal.name] = self.tensors[actual.id]
         if len({t.name for t in actuals.values() if t.name in self.outputs}) != len(
-            contract.outputs
+            goal.outputs
         ):
-            raise self.source.error(node, "contract outputs must be distinct tensors")
+            raise self.source.error(node, "goal outputs must be distinct tensors")
         try:
             instance = instantiate(
-                contract, actuals, self.local_names | self.dimensions.keys()
+                goal, actuals, self.local_names | self.dimensions.keys()
             )
         except ValueError as error:
             raise self.source.error(node, str(error)) from error
@@ -321,7 +321,7 @@ class ContractBody:
         self.preconditions.extend(instance.preconditions)
         self.postconditions.extend(instance.postconditions)
         self.referenced_outputs.update(t.name for t in instance.outputs)
-        self.calls.append(contract)
+        self.calls.append(goal)
 
     def reduction(self, node: ast.expr) -> Sum:
         if not isinstance(node, ast.GeneratorExp) or len(node.generators) != 1:
@@ -410,12 +410,12 @@ class ContractBody:
                     and call.func.id not in self.local_names
                     else None
                 )
-                if isinstance(callee, ContractDefinition):
+                if isinstance(callee, GoalDefinition):
                     if loops:
                         raise self.source.error(
-                            call, "whole-tensor contract calls must be at top level"
+                            call, "whole-tensor goal calls must be at top level"
                         )
-                    self.contract_call(call, callee)
+                    self.goal_call(call, callee)
                     continue
                 if (
                     command in ("requires", "ensure")
@@ -434,5 +434,5 @@ class ContractBody:
                     self.objective = cycles
                     continue
             raise self.source.error(
-                statement, "expected a range loop, local assignment or contract command"
+                statement, "expected a range loop, local assignment or goal command"
             )

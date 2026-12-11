@@ -1,4 +1,4 @@
-"""Python operators supported in contract and schedule expressions."""
+"""Python operators supported in goal and schedule expressions."""
 
 import ast
 

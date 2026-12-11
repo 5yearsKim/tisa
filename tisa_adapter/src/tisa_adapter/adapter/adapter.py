@@ -9,7 +9,7 @@ from types import ModuleType
 
 from ..graph import TensorGraph
 from ..graph.records import compiler_pattern_records
-from ..runtime import Bundle, contract_for_record
+from ..runtime import Bundle, goal_for_record
 
 
 class Adapter(ABC):
@@ -26,13 +26,13 @@ class Adapter(ABC):
         graphs: Iterable[TensorGraph],
         *,
         path: str | Path,
-        contracts: ModuleType | None = None,
+        goals: ModuleType | None = None,
     ) -> Path:
-        """Write a registration module, checking supplied contracts against its patterns."""
+        """Write a registration module, checking supplied goals against its patterns."""
         records = compiler_pattern_records(graphs)
-        if contracts is not None:
+        if goals is not None:
             for record in records:
-                contract_for_record(contracts, record)
+                goal_for_record(goals, record)
         source = (
             "from pathlib import Path\n\n"
             f"from {cls.__module__} import {cls.__name__}\n"

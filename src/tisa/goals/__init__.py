@@ -1,0 +1,1 @@
+"""Capture Python goal contracts."""

@@ -1,4 +1,4 @@
-"""Expression nodes for contracts, instructions, and schedules."""
+"""Expression nodes for goals, instructions, and schedules."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ class Name:
         return self.name
 
 
-# Tensor element A[i, k] in a contract.
+# Tensor element A[i, k] in a goal.
 @dataclass(frozen=True)
 class Element:
     name: str
@@ -55,7 +55,7 @@ class Binary:
         return f"({self.left} {self.op} {self.right})"
 
 
-# The referenced result type C.dtype in a contract.
+# The referenced result type C.dtype in a goal.
 @dataclass(frozen=True)
 class TensorDType:
     name: str

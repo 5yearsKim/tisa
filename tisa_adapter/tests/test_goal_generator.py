@@ -1,4 +1,4 @@
-"""Check symbolic contract generation, arithmetic, and ISA registration."""
+"""Check symbolic goal generation, arithmetic, and ISA registration."""
 
 import sys
 from dataclasses import replace
@@ -6,19 +6,19 @@ from importlib import import_module
 from types import ModuleType
 
 import pytest
-import tisa
 import torch
-
 from tisa_adapter import (
-    ContractGenerator,
+    GoalGenerator,
     GraphPattern,
     TensorGraph,
     TensorSpec,
     generate_bundle,
-    generate_contracts,
+    generate_goals,
     load_module,
 )
 from tisa_adapter.ops import add, matmul, nn
+
+import tisa
 
 
 def matmul_relu(a, b):
@@ -26,8 +26,8 @@ def matmul_relu(a, b):
 
 
 @pytest.fixture
-def contract_vendor(monkeypatch):
-    vendor = ModuleType("symbolic_contract_test_vendor")
+def goal_vendor(monkeypatch):
+    vendor = ModuleType("symbolic_goal_test_vendor")
     vendor.accelerator = tisa.ISA("test_isa")
     monkeypatch.setitem(sys.modules, vendor.__name__, vendor)
     return vendor
@@ -41,35 +41,35 @@ def contract_vendor(monkeypatch):
     ],
 )
 def test_symbolic_batched_matmul_relu(
-    tmp_path, monkeypatch, contract_vendor, weight_shape, weights, expected
+    tmp_path, monkeypatch, goal_vendor, weight_shape, weights, expected
 ):
-    path = tmp_path / "build" / f"symbolic_contracts_rank_{len(weight_shape)}.py"
+    path = tmp_path / "build" / f"symbolic_goals_rank_{len(weight_shape)}.py"
     pattern = GraphPattern(
         "fused",
         matmul_relu,
         {"a": TensorSpec(("B", "M", "K")), "b": TensorSpec(weight_shape)},
     )
-    generator = ContractGenerator(isa_import="symbolic_contract_test_vendor:accelerator")
+    generator = GoalGenerator(isa_import="symbolic_goal_test_vendor:accelerator")
     assert generator.generate([pattern], path=path) == path
     monkeypatch.syspath_prepend(str(path.parent))
-    contract = import_module(path.stem).fused
-    assert contract.isa is contract_vendor.accelerator
-    assert contract.dimensions == ("B", "M", "K", "N")
+    goal = import_module(path.stem).fused
+    assert goal.isa is goal_vendor.accelerator
+    assert goal.dimensions == ("B", "M", "K", "N")
     B, M, K, N = tisa.dims("B M K N")
-    assert contract.inputs[0].layout == tisa.i8[B, M, K]
-    assert contract.output.layout == tisa.i8[B, M, N]
+    assert goal.inputs[0].layout == tisa.i8[B, M, K]
+    assert goal.output.layout == tisa.i8[B, M, N]
 
     # The first batch sums to 200, which wraps to -56 before ReLU.
     tensors = {"a": [[[100, 100]], [[3, 4]]], "b": weights, "Y": expected}
-    results = contract.evaluate_postconditions(tensors, {"B": 2, "M": 1, "K": 2, "N": 1})
+    results = goal.evaluate_postconditions(tensors, {"B": 2, "M": 1, "K": 2, "N": 1})
     checks = (result.value for result in results)
     assert [(want, got) for _, want, got in checks] == [
         (batch[0][0], batch[0][0]) for batch in expected
     ]
 
 
-def test_fused_convolution_has_same_arithmetic_in_both_contract_formats(
-    tmp_path, monkeypatch, contract_vendor
+def test_fused_convolution_has_same_arithmetic_in_both_goal_formats(
+    tmp_path, monkeypatch, goal_vendor
 ):
     def conv_bias_relu(x, weight, bias):
         return nn.relu(add(nn.conv2d(x, weight), bias))
@@ -87,12 +87,12 @@ def test_fused_convolution_has_same_arithmetic_in_both_contract_formats(
         },
     )
     path = tmp_path / "symbolic_convolution.py"
-    ContractGenerator(isa_import="symbolic_contract_test_vendor:accelerator").generate(
+    GoalGenerator(isa_import="symbolic_goal_test_vendor:accelerator").generate(
         [TensorGraph(pattern)], path=path
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     symbolic = import_module(path.stem).conv_bias_relu
-    assert symbolic.isa is contract_vendor.accelerator
+    assert symbolic.isa is goal_vendor.accelerator
 
     x = torch.arange(18, dtype=torch.int8).reshape(1, 2, 3, 3)
     weight = torch.tensor([[[[2, 0], [-1, 1]], [[0, 1], [1, 0]]]], dtype=torch.int8)
@@ -108,7 +108,7 @@ def test_fused_convolution_has_same_arithmetic_in_both_contract_formats(
         compilers=["torch"],
         output_dir=tmp_path / "portable",
     )
-    portable = load_module(generated / "contracts.py").conv_bias_relu
+    portable = load_module(generated / "goals.py").conv_bias_relu
 
     tensors = {
         "x": x.tolist(),
@@ -117,14 +117,14 @@ def test_fused_convolution_has_same_arithmetic_in_both_contract_formats(
         "Y": output.tolist(),
     }
     expected = [(v, v) for v in output.flatten().tolist()]
-    for contract, sizes in ((symbolic, {"B": 1, "C": 2, "O": 1}), (portable, {})):
-        assert contract.output.layout.dtype == tisa.i32
-        checks = (result.value for result in contract.evaluate_postconditions(tensors, sizes))
+    for goal, sizes in ((symbolic, {"B": 1, "C": 2, "O": 1}), (portable, {})):
+        assert goal.output.layout.dtype == tisa.i32
+        checks = (result.value for result in goal.evaluate_postconditions(tensors, sizes))
         assert [(want, got) for _, want, got in checks] == expected
 
 
 def test_relu_lowers_direct_input_over_its_axes():
-    pattern = GraphPattern("relu_contract", nn.relu, {"value": TensorSpec(("M", "N"))})
+    pattern = GraphPattern("relu_goal", nn.relu, {"value": TensorSpec(("M", "N"))})
     graph = TensorGraph(pattern)
     loop_nest = graph.root.lower()
 
@@ -157,31 +157,31 @@ def test_matmul_rejects_incompatible_dimensions(tmp_path):
         matmul_relu,
         {"a": TensorSpec(("B", "M", "K")), "b": TensorSpec(("L", "N"))},
     )
-    path = tmp_path / "contracts.py"
+    path = tmp_path / "goals.py"
     with pytest.raises(ValueError, match="matmul reduction dimensions must match"):
-        generate_contracts([pattern], isa_import="vendor:accelerator", path=path)
+        generate_goals([pattern], isa_import="vendor:accelerator", path=path)
     assert not path.exists()
 
 
-def test_generate_preserves_file_if_duplicate_contract_is_rejected(tmp_path):
-    pattern = GraphPattern("relu_contract", nn.relu, {"value": TensorSpec(("N",))})
-    path = tmp_path / "contracts.py"
+def test_generate_preserves_file_if_duplicate_goal_is_rejected(tmp_path):
+    pattern = GraphPattern("relu_goal", nn.relu, {"value": TensorSpec(("N",))})
+    path = tmp_path / "goals.py"
     # The ISA module only needs to be available when the generated file is imported.
-    generate_contracts([pattern], isa_import="not_installed_vendor:isa", path=path)
+    generate_goals([pattern], isa_import="not_installed_vendor:isa", path=path)
     original = path.read_text()
 
-    with pytest.raises(ValueError, match="unique, nonreserved Python contract names"):
-        generate_contracts(
+    with pytest.raises(ValueError, match="unique, nonreserved Python goal names"):
+        generate_goals(
             [pattern, pattern], isa_import="not_installed_vendor:isa", path=path
         )
     assert path.read_text() == original
 
 
 def test_generate_rejects_invalid_isa_import(tmp_path):
-    pattern = GraphPattern("relu_contract", nn.relu, {"value": TensorSpec(("N",))})
-    path = tmp_path / "contracts.py"
+    pattern = GraphPattern("relu_goal", nn.relu, {"value": TensorSpec(("N",))})
+    path = tmp_path / "goals.py"
     with pytest.raises(
         ValueError, match="isa_import must be a Python module and attribute"
     ):
-        generate_contracts([pattern], isa_import="gemmini.instructions", path=path)
+        generate_goals([pattern], isa_import="gemmini.instructions", path=path)
     assert not path.exists()

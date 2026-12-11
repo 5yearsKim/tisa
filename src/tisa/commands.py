@@ -21,13 +21,13 @@ from .nodes import (
 from .states import Grid, Location, StateFieldType
 
 if TYPE_CHECKING:
-    from .contracts.definition import Tensor
+    from .goals.definition import Tensor
     from .instructions.definition import GuardedWrite
     from .instructions.state_view import StateViewer, _StateField
 
 
 class Part(Enum):
-    CONTRACT = "contract"
+    GOAL = "goal"
     SCHEDULE = "schedule"
     INSTRUCTION = "instruction"
 
@@ -46,14 +46,14 @@ def valid_in(*parts: Part) -> Callable[[Command], Command]:
     return register
 
 
-@valid_in(Part.CONTRACT)
+@valid_in(Part.GOAL)
 def ensure(*conditions: bool) -> NoReturn:
-    raise RuntimeError("ensure is available inside contract definitions")
+    raise RuntimeError("ensure is available inside goal definitions")
 
 
-@valid_in(Part.CONTRACT)
+@valid_in(Part.GOAL)
 def minimize(metric: str) -> NoReturn:
-    raise RuntimeError("minimize is available inside contract definitions")
+    raise RuntimeError("minimize is available inside goal definitions")
 
 
 cycles = "cycles"
@@ -100,7 +100,7 @@ def write_if(condition: Expression, value: Location | Expression) -> GuardedWrit
     return GuardedWrite(condition, tile_node(value))
 
 
-@valid_in(Part.CONTRACT, Part.SCHEDULE, Part.INSTRUCTION)
+@valid_in(Part.GOAL, Part.SCHEDULE, Part.INSTRUCTION)
 def requires(*conditions: Expression) -> None:
     from .instructions.control import active_instruction
     from .instructions.validation import is_predicate
@@ -225,7 +225,7 @@ def make_cast(
     return Cast(operand, concrete, overflow)
 
 
-@valid_in(Part.CONTRACT, Part.INSTRUCTION)
+@valid_in(Part.GOAL, Part.INSTRUCTION)
 def cast(
     value: Expression | Location,
     /,

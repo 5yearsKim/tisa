@@ -7,6 +7,20 @@ import numpy as np
 import pytest
 import torch
 import tvm
+from tisa_adapter import (
+    GraphPattern,
+    Kernel,
+    TensorGraph,
+    TensorSpec,
+    generate_bundle,
+    generate_portable_goals,
+    load_module,
+)
+from tisa_adapter.adapter.torch import TorchAdapter
+from tisa_adapter.adapter.tvm import TVMAdapter
+from tisa_adapter.graph.records import compiler_pattern_records
+from tisa_adapter.ops import matmul, nn
+from tisa_adapter.ops.nn.relu import Relu
 from tvm import relax
 from tvm_ffi import get_global_func
 
@@ -15,27 +29,13 @@ from examples.compile_model import (
     torch_model,
     tvm_model,
 )
-from examples.generate_contract import (
+from examples.generate_goal import (
     CONV_BIAS_RELU_PATTERN,
     MM_PATTERN,
 )
 from examples.reference_schedule import (
     create_reference_implementation,
 )
-from tisa_adapter import (
-    GraphPattern,
-    Kernel,
-    TensorGraph,
-    TensorSpec,
-    generate_bundle,
-    generate_portable_contracts,
-    load_module,
-)
-from tisa_adapter.adapter.torch import TorchAdapter
-from tisa_adapter.adapter.tvm import TVMAdapter
-from tisa_adapter.graph.records import compiler_pattern_records
-from tisa_adapter.ops import matmul, nn
-from tisa_adapter.ops.nn.relu import Relu
 
 DEMO_GRAPHS = (TensorGraph(MM_PATTERN), TensorGraph(CONV_BIAS_RELU_PATTERN))
 PARTIAL_MM_PATTERN = replace(
@@ -62,11 +62,11 @@ class ReferenceImplementation:
         self.missing = missing
         self.launches = []
 
-    def __call__(self, contract):
-        record = self.records[contract.name]
+    def __call__(self, goal):
+        record = self.records[goal.name]
         if record["name"] in self.missing:
             return None
-        kernel = self.reference(contract)
+        kernel = self.reference(goal)
         assert kernel is not None
 
         def run(arrays):
@@ -93,11 +93,11 @@ class ReferenceImplementation:
 
 @pytest.fixture
 def generated(tmp_path):
-    contracts = load_module(
-        generate_portable_contracts(DEMO_GRAPHS, path=tmp_path / "contracts.py")
+    goals = load_module(
+        generate_portable_goals(DEMO_GRAPHS, path=tmp_path / "goals.py")
     )
-    TorchAdapter.generate(DEMO_GRAPHS, path=tmp_path / "torch_adapter.py", contracts=contracts)
-    TVMAdapter.generate(DEMO_GRAPHS, path=tmp_path / "tvm_adapter.py", contracts=contracts)
+    TorchAdapter.generate(DEMO_GRAPHS, path=tmp_path / "torch_adapter.py", goals=goals)
+    TVMAdapter.generate(DEMO_GRAPHS, path=tmp_path / "tvm_adapter.py", goals=goals)
     return tmp_path
 
 
@@ -170,7 +170,7 @@ def test_generate_bundle_from_tensor_graph(tmp_path):
         expected.numpy(),
     )
     assert implementation.launches == ["fused", "fused"]
-    assert backend.bundle.report[0]["contract"] == partition.bundle.report[0]["contract"]
+    assert backend.bundle.report[0]["goal"] == partition.bundle.report[0]["goal"]
 
 
 def test_missing_schedule_falls_back_in_both_compilers(generated):
@@ -207,11 +207,11 @@ def test_changed_contract_has_new_identity(tmp_path):
     first = json.loads((path / "patterns.json").read_text())[0]["contract"]
     old_adapter = path / "old_torch_adapter.py"
     old_adapter.write_text((path / "torch_adapter.py").read_text())
-    with pytest.raises(ValueError, match="contract does not match the registered pattern"):
+    with pytest.raises(ValueError, match="matcher and goal have different contracts"):
         TorchAdapter.generate(
             [TensorGraph(PARTIAL_MM_PATTERN)],
             path=path / "torch_adapter.py",
-            contracts=load_module(path / "contracts.py"),
+            goals=load_module(path / "goals.py"),
         )
     assert (path / "torch_adapter.py").read_text() == old_adapter.read_text()
     path = generate_bundle(
@@ -219,8 +219,8 @@ def test_changed_contract_has_new_identity(tmp_path):
     )
     second = json.loads((path / "patterns.json").read_text())[0]["contract"]
     assert first != second
-    stale_bundle = load_module(old_adapter).install(lambda contract: None).bundle
-    with pytest.raises(ValueError, match="contract does not match the registered pattern"):
+    stale_bundle = load_module(old_adapter).install(lambda goal: None).bundle
+    with pytest.raises(ValueError, match="matcher and goal have different contracts"):
         stale_bundle.select(stale_bundle.records[0])
 
 
@@ -340,7 +340,7 @@ def test_larger_eligible_region_wins_over_shorter_pattern(tmp_path):
 def test_inconclusive_schedule_proof_falls_back(generated):
     from tisa.verifier import VerificationInconclusive
 
-    def implementation(contract):
+    def implementation(goal):
         raise VerificationInconclusive("timeout")
 
     bundle = load_module(generated / "tvm_adapter.py").install(implementation).bundle
@@ -411,7 +411,7 @@ def test_tvm_partial_shape_and_unsupported_shape(tmp_path):
     assert implementation.launches == ["mm"]
 
 
-def test_reference_implementation_accepts_configured_concrete_contracts(tmp_path):
+def test_reference_implementation_accepts_configured_concrete_goals(tmp_path):
     def relu(isa):
         return nn.relu(isa)
 
@@ -427,7 +427,7 @@ def test_reference_implementation_accepts_configured_concrete_contracts(tmp_path
     bundle = load_module(path / "torch_adapter.py").install(implementation).bundle
     activation_record, other_record = bundle.records
     kernel = bundle.select(activation_record)
-    assert kernel.schedule.contract == bundle.contracts.activation
+    assert kernel.schedule.goal == bundle.goals.activation
     assert kernel.run is None
     assert bundle.select(other_record) is None
     (source,) = work_dir.glob("*/schedule.py")

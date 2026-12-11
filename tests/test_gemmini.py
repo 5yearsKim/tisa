@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import tisa
-from examples.gemmini.contract import conv2d
+from examples.gemmini.goal import conv2d
 from examples.gemmini.hardware_mapping import chip, gemmini, gemmini_timing, mapping
 from examples.gemmini.schedule import conv2d_weight_stationary, matmul_weight_stationary
 from examples.gemmini.state import ACC, ACCUMULATE, GARBAGE
@@ -43,8 +43,8 @@ class GemminiTest(unittest.TestCase):
         self.assertIn("((uint8_t *)C + 24)", stores[1])
         self.assertIn("((uint8_t *)C + 8)", stores[2])
 
-    def test_export_uses_the_schedules_contract_signature(self):
-        @gemmini.contract
+    def test_export_uses_the_schedules_goal_signature(self):
+        @gemmini.goal
         def square_value(X: tisa.i8[1], *, Y: tisa.i32[1]):
             tisa.ensure(Y[0] == X[0] * X[0])
 

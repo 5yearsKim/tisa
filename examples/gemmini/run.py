@@ -3,9 +3,9 @@
 import argparse
 from pathlib import Path
 
-from tisa.schedule_selection import ScheduleSelector
+from tisa.goal_achiever import GoalAchiever
 
-from .contract import conv2d, matmul
+from .goal import conv2d, matmul
 from .hardware_mapping import chip, gemmini, gemmini_timing, mapping
 from .schedule import matmul_candidates
 
@@ -44,23 +44,23 @@ def main() -> None:
     if args.op == "conv2d":
         h, w, k = args.shape or (3, 3, 2)
         shape = dict(H=h, W=w, K=k, OH=h - k + 1, OW=w - k + 1)
-        contract = conv2d
+        goal = conv2d
     else:
         shape = dict(zip(("M", "K", "N"), args.shape or (3, 3, 3)))
-        contract = matmul
+        goal = matmul
     gemmini_hw = gemmini.map_hardware(chip, mapping=mapping, timing=gemmini_timing)
 
     if args.compare or args.schedule is not None:
         from .schedule_tile_ir import matmul_weight_stationary_tile_ir
 
-        selection = ScheduleSelector.select(
+        selection = GoalAchiever.achieve(
             gemmini_hw,
-            contract,
+            goal,
             (*matmul_candidates(), matmul_weight_stationary_tile_ir),
             shape=shape,
         )
     else:
-        selection = gemmini_hw.select(contract, shape=shape)
+        selection = gemmini_hw.select(goal, shape=shape)
 
     print("Using Gemmini engine timings")
     if args.compare:

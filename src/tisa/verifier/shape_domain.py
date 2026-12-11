@@ -126,7 +126,7 @@ class TensorRegion:
 
 
 class ShapeDomain:
-    """Check obligations under the contract, schedule, and placement constraints."""
+    """Check obligations under the goal, schedule, and placement constraints."""
 
     def __init__(self, schedule: ScheduleDefinition) -> None:
         self.context = z3.Context()
@@ -135,7 +135,7 @@ class ShapeDomain:
         self.true = z3.BoolVal(True, ctx=self.context)
         self.false = z3.BoolVal(False, ctx=self.context)
         self.dimensions = {
-            name: self.integer(name) for name in schedule.contract.dimensions
+            name: self.integer(name) for name in schedule.goal.dimensions
         }
         self.solver.add(*(value > 0 for value in self.dimensions.values()))
 
@@ -154,7 +154,7 @@ class ShapeDomain:
             ends[bank] = base + size
             self.solver.add(ends[bank] <= capacity)
         self.bases = {name: region.base for name, region in self.tensors.items()}
-        for predicate in (*schedule.contract.requirements, *schedule.requirements):
+        for predicate in (*schedule.goal.requirements, *schedule.requirements):
             self.solver.add(index_condition(predicate, self.dimensions, {}))
         if self.find(self.true) is None:
             raise ValueError(f"schedule {schedule.name!r} has no admissible shapes")
